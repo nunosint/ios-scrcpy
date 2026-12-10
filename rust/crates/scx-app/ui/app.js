@@ -315,8 +315,9 @@ function rendreNav() {
     }
     h += `<div class="ligne-nav">${ligne}${m.ok ? fleche(k) : ""}</div>`;
     // nouveaux iPhones en cours d'arrivée : en jaune sous la machine, visibles même groupe replié
-    for (const a of arrivees().filter((x) => x.machine === m.machine && x.adoption && x.adoption.accord !== false)) {
-      const geste = demandeGeste(a), quoi = /Se fier/.test(a.adoption.texte || "") ? "« Se fier »" : /mode développeur/.test(a.adoption.texte || "") ? "mode développeur" : "préparation";
+    // aussi ceux qui attendent ton accord (Mac personnel) : rien ne se fait dessus, mais on les voit
+    for (const a of arrivees().filter((x) => x.machine === m.machine && x.adoption)) {
+      const geste = demandeGeste(a), quoi = a.adoption.accord === false ? "à ajouter" : /Se fier/.test(a.adoption.texte || "") ? "« Se fier »" : /mode développeur/.test(a.adoption.texte || "") ? "mode développeur" : "préparation";
       h += `<a class="nouveau-nav ${geste ? "geste" : ""} ${etat.vue === "arrivee" && etat.arrivee === a.cle ? "actif" : ""}" data-arrivee="${esc(a.cle)}" title="${esc((a.nom || "Nouvel iPhone") + " : " + (a.adoption.texte || ""))}"><span class="pt"></span><span>${esc(a.nom || "Nouvel iPhone")}</span><small>${esc(quoi)}</small></a>`;
     }
     if (m.ok) h += listeNav(k, liste.map((t) => ({ ...t, machine: m.machine })), false);
