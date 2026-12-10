@@ -381,12 +381,12 @@ fn arguments_options_fusionnees_et_dernier_video() {
     let args_a = a.arguments(&chef);
     assert_eq!(
         args_a,
-        ["-u", "A", "--sans-fenetre", "--ecoute", "127.0.0.1", "--port", "8750", "--jeton", "ja",
+        ["-u", "A", "--sans-fenetre", "--ecoute", "127.0.0.1", "--port", "8750", "--jeton=ja",
          "--video", "quicktime", "--h264", "--ips", "30", "--video", "quicktime"]
     );
     let args_b = b.arguments(&chef);
-    assert_eq!(&args_b[9..14], ["--video", "quicktime", "--h264", "--ips", "30"], "options de la ferme d'abord");
-    assert_eq!(&args_b[14..18], ["--port-wda", "8101", "--video", "wda"], "puis celles du téléphone");
+    assert_eq!(&args_b[8..13], ["--video", "quicktime", "--h264", "--ips", "30"], "options de la ferme d'abord");
+    assert_eq!(&args_b[13..17], ["--port-wda", "8101", "--video", "wda"], "puis celles du téléphone");
     assert_eq!(video_retenue(&args_b), "captures", "le choix fait pour ce téléphone l'emporte");
 
     // Image par défaut choisie dans l'app : passe devant les options de la ferme, pas devant le choix du téléphone
@@ -559,10 +559,7 @@ async fn etats_recherche_debranche_panne_apple_ferme() {
     assert!(message.starts_with("WDA absent · nouvel essai dans "), "{message}");
     assert!(t.etat.lock().unwrap().absent_depuis.is_none());
 
-    // Absent du profil de WDA : attend Apple au lieu d'échouer
-    chef.attente_apple.lock().unwrap().insert(t.cle.clone(), json!({"texte": "pas dans le profil de WDA : inscription chez Apple"}));
-    assert!(attendre(Duration::from_secs(4), || etat_de(&t).0 == "attend Apple").await);
-    assert_eq!(etat_de(&t).1, "pas dans le profil de WDA : inscription chez Apple");
+    // En attente d'Apple, il n'est plus bloqué : il tourne sans WDA (CoreDevice ou captures, voir video_effective)
 
     t.fermer();
     assert!(attendre(Duration::from_secs(3), || etat_de(&t).0 == "fermé").await, "fermer réveille la boucle tout de suite");
@@ -1461,4 +1458,15 @@ fn coredevice_remplace_avant_ios_26() {
     assert_eq!(tel(&chef, 0).resume(&chef)["video"], "captures", "l'app voit le mode vraiment lancé");
     assert_eq!(video_retenue(&tel(&chef, 1).arguments(&chef)), "coredevice");
     assert_eq!(video_retenue(&tel(&chef, 2).arguments(&chef)), "coredevice", "version pas encore relevée : on essaie");
+}
+
+/// Un jeton passé à `scx session` ne commence jamais par « - » : clap le prendrait pour une option (vu le 10/12/2026 :
+/// « unexpected argument '-f' found »).
+#[test]
+fn jeton_sans_tiret_en_tete() {
+    for _ in 0..5000 {
+        let j = crate::jeton_aleatoire();
+        assert!(!j.starts_with(['-', '_']), "{j}");
+        assert_eq!(j.len(), 12);
+    }
 }

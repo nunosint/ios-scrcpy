@@ -244,6 +244,20 @@ async fn retirer_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String)
     etat.appel(&m, reqwest::Method::POST, "retirer", Some(json!({"tel": tel}))).await
 }
 
+/// Fait signer WDA pour un iPhone (inscription chez Apple puis re-signature) : quand la ferme ne le fait pas d'office.
+#[tauri::command]
+async fn signer_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "signer", Some(json!({"tel": tel}))).await
+}
+
+/// Signer d'office les nouveaux iPhones de cette ferme (oui par défaut), ou seulement à la demande.
+#[tauri::command]
+async fn signer_auto(etat: tauri::State<'_, Etat>, machine: String, actif: bool) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "signer_auto", Some(json!({"actif": actif}))).await
+}
+
 /// Nouvel iPhone en attente d'accord : « adopter » (l'ajouter à la ferme) ou « ignorer » (pour toujours).
 #[tauri::command]
 async fn arrivee(etat: tauri::State<'_, Etat>, machine: String, udid: String, ajouter: bool) -> Result<Value, String> {
@@ -358,6 +372,26 @@ fn uid() -> String {
     std::process::Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
 }
 
+/// À l'ouverture de l'app : la ferme de ce Mac, si elle est activée (plist présent), démarre avec elle.
+/// Déjà en marche : on n'y touche pas (pas de coupure des sessions).
+fn demarrer_ferme_locale() {
+    if !plist_local().is_file() {
+        return;
+    }
+    std::thread::spawn(|| {
+        if !agent_local_actif() {
+            let _ = ferme_locale_sync(true);
+        }
+    });
+}
+
+/// En quittant l'app : la ferme de ce Mac s'arrête avec elle (elle reste activée, et repart à la prochaine ouverture).
+fn arreter_ferme_locale() {
+    if plist_local().is_file() {
+        let _ = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{AGENT_LOCAL}", uid())]).output();
+    }
+}
+
 fn agent_local_actif() -> bool {
     std::process::Command::new("launchctl")
         .args(["print", &format!("gui/{}/{AGENT_LOCAL}", uid())])
@@ -376,7 +410,8 @@ fn ferme_locale_etat_sync() -> Value {
 }
 
 /// Active ou coupe la ferme de ce Mac. À l'activation : jeton et ferme.json créés s'ils manquent (les iPhones
-/// listés dans « ignorer » ne sont jamais touchés), puis le LaunchAgent chargé ; il redémarre seul avec la session.
+/// listés dans « ignorer » ne sont jamais touchés), puis le LaunchAgent chargé et lancé. Elle vit avec l'app :
+/// lancée à son ouverture (demarrer_ferme_locale), arrêtée quand on la quitte ; relancée seulement si elle plante.
 #[tauri::command]
 async fn ferme_locale(activer: bool) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || ferme_locale_sync(activer)).await.map_err(|e| e.to_string())?
@@ -443,8 +478,8 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
   <key>Label</key><string>{AGENT_LOCAL}</string>
   <key>ProgramArguments</key><array><string>{}</string><string>ferme</string><string>{}</string><string>--port</string><string>8700</string><string>--ecoute</string><string>127.0.0.1</string><string>--ipa-wda</string><string>{}</string></array>
   <key>EnvironmentVariables</key><dict><key>SCX_JETON</key><string>{}</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>RunAtLoad</key><false/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>StandardOutPath</key><string>{}</string>
   <key>StandardErrorPath</key><string>{}</string>
 </dict></plist>
@@ -470,6 +505,8 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
     if !sortie.status.success() {
         return Err(format!("launchctl : {}", String::from_utf8_lossy(&sortie.stderr).trim()));
     }
+    // RunAtLoad coupé (pas de ferme à l'ouverture de session sans l'app) : on la lance nous-mêmes
+    let _ = std::process::Command::new("launchctl").args(["kickstart", &format!("{domaine}/{AGENT_LOCAL}")]).output();
     // la ferme doit tenir debout : sinon on la coupe (pas de relance en boucle) et on dit pourquoi
     std::thread::sleep(Duration::from_millis(1500));
     let info = std::process::Command::new("launchctl").args(["print", &format!("{domaine}/{AGENT_LOCAL}")]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
@@ -970,6 +1007,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(Etat::default())
         .setup(|app| {
+            demarrer_ferme_locale();
             // SCX_VUE=apple|traiter|serveurs|tutoriels : ouvre l'app sur cette page (essais, liens).
             let vue = std::env::var("SCX_VUE").unwrap_or_default();
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
@@ -984,7 +1022,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil
         ])
@@ -994,6 +1032,7 @@ fn main() {
             use tauri::Manager;
             // Les tunnels SSH du direct s'arrêtent avec l'app (sinon ils restent ouverts pour rien).
             if let tauri::RunEvent::Exit = ev {
+                arreter_ferme_locale();
                 if let Ok(mut d) = app.state::<Etat>().directs.try_lock() {
                     for (_, (_, ssh)) in d.iter_mut() {
                         let _ = ssh.start_kill();

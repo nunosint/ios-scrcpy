@@ -45,6 +45,8 @@
     },
     geste: (a) => json(a.action, { tel: a.tel, nom: a.nom }),
     retirer_tel: (a) => json("retirer", { tel: a.tel }),
+    signer_tel: (a) => json("signer", { tel: a.tel }),
+    signer_auto: (a) => json("signer_auto", { actif: a.actif }),
     arrivee: (a) => json(a.ajouter ? "adopter" : "ignorer", { udid: a.udid }),
     video: (a) => json("video", { tel: a.tel, mode: a.mode }),
     video_defaut: (a) => json("video_defaut", { mode: a.mode }),
