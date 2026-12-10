@@ -54,6 +54,7 @@ pub async fn lister() -> Result<Vec<Iphone>> {
 }
 
 pub mod details;
+pub mod usb;
 
 #[derive(Debug, Default, Serialize)]
 pub struct Infos {
@@ -115,7 +116,7 @@ impl Iphone {
                 }
                 Err(IdeviceError::PasswordProtected) => "déverrouille l'iPhone : « Se fier » n'apparaît que déverrouillé",
                 // iOS garde ce refus pour cet ordinateur : il ne repose la question qu'au prochain branchement
-                Err(IdeviceError::UserDeniedPairing) => "refus « Ne pas se fier » gardé par l'iPhone : débranche et rebranche le câble pour que la question revienne",
+                Err(IdeviceError::UserDeniedPairing) => "refus « Ne pas se fier » gardé par l'iPhone : « Redemander « Se fier » » dans l'app (ou rebrancher le câble)",
                 Err(e) => return Err(e.into()),
             };
             if message != dernier {
