@@ -5,7 +5,7 @@
 
 use crate::memoire;
 use crate::session::{chemin_maison, dossier_config, journal};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use idevice::provider::IdeviceProvider;
 use serde_json::json;
 use std::io::Read;
@@ -128,14 +128,29 @@ pub async fn verifier_wda_installe(
         Some(b) => installes.iter().any(|x| x == b),
         None => !installes.is_empty(),
     };
+    // Installé mais pas depuis le WDA signé actuel (ancien certificat, profil re-généré, installé par la V1) :
+    // iOS refuse un WDA dont le certificat a été révoqué dès qu'on le relance. On le remplace avant de lancer.
+    let ipa = ipa_wda(option_ipa);
+    let empreinte = ipa.as_deref().and_then(empreinte_ipa);
     if present {
-        return Ok(());
+        let note = memoire::lire(&format!("wda:{udid}"));
+        if empreinte.is_none() || note.as_str() == empreinte.as_deref() {
+            return Ok(());
+        }
     }
-    let ipa = ipa_wda(option_ipa).ok_or_else(|| anyhow!(message_absent(udid)))?;
+    let ipa = ipa.ok_or_else(|| anyhow!(message_absent(udid)))?;
     if let Some(p) = profil_ipa(&ipa) {
         verifier_profil(&p, udid, &ipa, SystemTime::now())?;
     }
-    signaler(&format!("WDA absent de l'iPhone : installation de {}…", ipa.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    if present {
+        signaler("WDA de l'iPhone pas signé comme celui de la ferme : remplacement…");
+        let mut proxy = <idevice::installation_proxy::InstallationProxyClient as idevice::IdeviceService>::connect(provider).await?;
+        for b in installes.iter().filter(|x| bundle.is_none_or(|b| b == x.as_str())) {
+            proxy.uninstall(b, None).await.with_context(|| format!("désinstallation de {b}"))?;
+        }
+    } else {
+        signaler(&format!("WDA absent de l'iPhone : installation de {}…", ipa.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    }
     if let Err(e) = idevice::utils::installation::install_package(provider, &ipa, None).await {
         let detail = format!("{e} ({e:?})");
         if let Some(m) = message_refus(udid, &detail) {
@@ -144,8 +159,19 @@ pub async fn verifier_wda_installe(
         bail!("installation de WDA : {detail}");
     }
     signaler("WDA installé");
-    memoire::ecrire(&format!("wda:{udid}"), json!(""));
+    memoire::ecrire(&format!("wda:{udid}"), json!(empreinte.unwrap_or_default()));
     Ok(())
+}
+
+/// Empreinte du WDA signé (FNV-1a 64 bits du fichier) : notée à l'installation, comparée avant chaque lancement.
+pub fn empreinte_ipa(ipa: &Path) -> Option<String> {
+    let octets = std::fs::read(ipa).ok()?;
+    let mut h: u64 = 0xcbf29ce484222325;
+    for o in octets {
+        h ^= o as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    Some(format!("{h:016x}"))
 }
 
 #[cfg(test)]
