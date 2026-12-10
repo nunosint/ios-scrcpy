@@ -1247,3 +1247,13 @@ nav { scrollbar-width: none; }
 .sig-lignes div { display: flex; justify-content: space-between; gap: 12px; }
 .sig-lignes span { color: var(--dim); }
 .sig-bulle small { color: var(--dim); line-height: 1.4; display: block; }
+
+/* réglages d'une machine (clic droit › Réglages de la machine…) */
+.modale.modale-machine { width: min(560px, 92vw); max-height: 84vh; overflow: auto; padding: 18px 20px 20px; }
+.modale-machine .tete-modale { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.modale-machine .tete-modale h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.modale-machine .tete-modale h3 svg { width: 17px; height: 17px; color: var(--accent); }
+.modale-machine .fermer-modale { background: none; border: 0; color: var(--muted); font-size: 14px; width: 28px; height: 28px; border-radius: 8px; cursor: pointer; }
+.modale-machine .fermer-modale:hover { background: var(--hover); color: var(--text); }
+.modale-machine .titre-section:first-of-type { margin-top: 8px; }
+.modale-machine .panneau { margin-bottom: 0; }
