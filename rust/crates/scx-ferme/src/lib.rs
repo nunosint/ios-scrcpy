@@ -1109,6 +1109,19 @@ impl Chef {
             _ = tokio::signal::ctrl_c() => {}
             _ = terme.recv() => {}
         }
+        // Un iPhone verrouillé sans session ouverte refuse tous ses services (« device is locked ») : la ferme
+        // relancée (mise à jour) ne pouvait plus le reprendre. On déverrouille les iPhones prêts tant que leur
+        // session tourne ; la nouvelle session les reverrouille dès qu'elle est prête.
+        let prets: Vec<Arc<Telephone>> =
+            self.telephones.lock().unwrap().iter().filter(|t| t.etat.lock().unwrap().etat == "prêt").cloned().collect();
+        if !prets.is_empty() {
+            println!("Arrêt de la ferme : {} iPhone(s) déverrouillé(s) pour la reprise…", prets.len());
+            let mut taches = tokio::task::JoinSet::new();
+            for t in prets {
+                taches.spawn(async move { t.deverrouiller(true).await });
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(20), taches.join_all()).await;
+        }
         println!("Arrêt de la ferme : sessions fermées poliment…");
         self.arret.store(true, Ordering::Relaxed);
         self.arret_signal.notify_waiters();
