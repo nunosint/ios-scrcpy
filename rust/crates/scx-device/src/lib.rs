@@ -53,11 +53,15 @@ pub async fn lister() -> Result<Vec<Iphone>> {
     Ok(liste)
 }
 
+pub mod details;
+
 #[derive(Debug, Default, Serialize)]
 pub struct Infos {
     pub nom: String,
     pub modele: String,
     pub ios: String,
+    /// couleur, puce, stockage, région… (vide pour ce qu'iOS ne dit pas)
+    pub details: details::Details,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -71,7 +75,11 @@ pub struct Batterie {
 }
 
 fn texte(v: plist::Value) -> String {
-    v.as_string().map(str::to_owned).unwrap_or_default()
+    match v {
+        plist::Value::String(s) => s,
+        plist::Value::Integer(i) => i.as_signed().map(|n| n.to_string()).or(i.as_unsigned().map(|n| n.to_string())).unwrap_or_default(),
+        _ => String::new(),
+    }
 }
 
 impl Iphone {
@@ -118,7 +126,44 @@ impl Iphone {
         let mut lockdown = LockdownClient::connect(&*self.provider).await?;
         lockdown.start_session(&self.provider.get_pairing_file().await?).await?;
         let mut lire = async |cle: &str| lockdown.get_value(Some(cle), None).await.map(texte).unwrap_or_default();
-        Ok(Infos { nom: lire("DeviceName").await, modele: lire("ProductType").await, ios: lire("ProductVersion").await })
+        let (nom, modele, ios) = (lire("DeviceName").await, lire("ProductType").await, lire("ProductVersion").await);
+        let (boitier, avant, numero, region, serie) =
+            (lire("DeviceEnclosureColor").await, lire("DeviceColor").await, lire("ModelNumber").await, lire("RegionInfo").await, lire("SerialNumber").await);
+        let disque = lockdown
+            .get_value(Some("TotalDiskCapacity"), Some("com.apple.disk_usage"))
+            .await
+            .ok()
+            .and_then(|v| v.as_unsigned_integer().or(v.as_signed_integer().map(|n| n as u64)));
+        let details = details::decrire(&details::Brut {
+            modele: &modele,
+            udid: &self.udid,
+            couleur_boitier: &boitier,
+            couleur_avant: &avant,
+            numero_modele: &numero,
+            region: &region,
+            serie: &serie,
+            disque_octets: disque,
+        });
+        Ok(Infos { nom, modele, ios, details })
+    }
+
+    /// Avant « Se fier » : ce qu'iOS dit sans jumelage (modèle, version, parfois la couleur).
+    pub async fn infos_sans_confiance(&self) -> Result<Infos> {
+        let mut lockdown = LockdownClient::connect(&*self.provider).await?;
+        let mut lire = async |cle: &str| lockdown.get_value(Some(cle), None).await.map(texte).unwrap_or_default();
+        let (nom, modele, ios) = (lire("DeviceName").await, lire("ProductType").await, lire("ProductVersion").await);
+        let (boitier, avant) = (lire("DeviceEnclosureColor").await, lire("DeviceColor").await);
+        let details = details::decrire(&details::Brut {
+            modele: &modele,
+            udid: &self.udid,
+            couleur_boitier: &boitier,
+            couleur_avant: &avant,
+            numero_modele: "",
+            region: "",
+            serie: "",
+            disque_octets: None,
+        });
+        Ok(Infos { nom, modele, ios, details })
     }
 
     pub async fn mode_developpeur(&self) -> Result<bool> {

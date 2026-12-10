@@ -175,6 +175,21 @@ function arrivees() {
 const demandeGeste = (a) => !!(a.adoption && /Se fier|mode développeur/.test(a.adoption.texte || "") && !/touché|activé/.test(a.adoption.texte || ""));
 
 // Bas du clic droit : ports (demandé / reçu, et celui de l'adresse s'il diffère), moteur, iOS, UDID, processus.
+// Couleur, capacité, puce, référence… : ce que la ferme a lu de l'iPhone (lockdown + UDID)
+function lignesDetails(d) {
+  if (!d) return [];
+  const l = [];
+  const nomCouleur = d.couleur || (d.couleur_code ? "code " + d.couleur_code : "");
+  if (nomCouleur) l.push(["Couleur", `${d.couleur_hex ? `<i class="pastille-couleur" style="background:${esc(d.couleur_hex)}"></i>` : ""}${esc(nomCouleur)}`]);
+  const cap = d.stockage_go ?? d.capacite_go;
+  if (cap) l.push(["Capacité", `${cap >= 1024 ? cap / 1024 + " To" : cap + " Go"}`]);
+  if (d.puce) l.push(["Puce", esc(d.puce)]);
+  if (d.reference) l.push(["Référence", esc(d.reference) + (d.vente ? ` · ${esc(d.vente)}` : "")]);
+  if (d.region) l.push(["Vendu pour", esc(d.region)]);
+  if (d.fabrication) l.push(["Fabriqué", esc(d.fabrication)]);
+  if (d.serie) l.push(["N° de série", `<span class="selectionnable">${esc(d.serie)}</span>`]);
+  return l;
+}
 function infosTel(t) {
   const l = [];
   const mes = t.mesures || {};
@@ -187,6 +202,7 @@ function infosTel(t) {
   if (adresse && adresse.port && +adresse.port !== t.port) l.push(["Adresse", `${esc(adresse.protocol.replace(":", ""))} :${esc(adresse.port)}`]);
   l.push(["Session", `${t.moteur === "python" ? "Python (V1)" : "Rust"}${t.pid ? ` · pid ${t.pid}` : ""}`]);
   if (mes.modele || mes.ios) l.push(["iPhone", [MODELES[mes.modele] || mes.modele, mes.ios && `iOS ${mes.ios}`].filter(Boolean).map(esc).join(" · ")]);
+  l.push(...lignesDetails((etat.infos[t.machine + "/" + t.nom] || {}).infos));
   if (t.udid) l.push(["UDID", `<span class="udid" title="${esc(t.udid)}">${esc(t.udid)}</span>`]);
   if (t.relances) l.push(["Relances", `${t.relances}`]);
   return `<div class="infos-tel">${l.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join("")}</div>`;
@@ -550,6 +566,10 @@ const dureeRepos = (s) => (+s === 0 ? "Jamais" : s < 60 ? `${s} s` : `${Math.rou
 function pageParametres() {
   const onglet = etat.onglet || "general";
   const onglets = [["general", "Général"], ["image", "Image"], ["serveurs", "Serveurs"], ["apple", "Compte Apple"], ["codes", "Codes"]];
+  // clic droit sur une machine › « Réglages de la machine… » : un onglet de plus, rien que pour elle
+  const seule = etat.reglagesMachine && machinesOk().find((m) => m.machine === etat.reglagesMachine);
+  if (seule) onglets.push(["machine", seule.machine]);
+  else if (onglet === "machine") etat.onglet = "general";
   let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Paramètres</h1></div></div>
     <div class="onglets">${onglets.map(([k, l]) => `<button data-onglet="${k}" class="${k === onglet ? "actif" : ""}">${l}</button>`).join("")}</div><div class="contenu-onglet">`;
   const sansTete = (html) => html.replace(/^<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>[^<]*<\/h1>(<p class="sous">[^<]*<\/p>)?<\/div><\/div>/, (_, sous) => sous ? `<p class="sous intro">${sous.replace(/<\/?p[^>]*>/g, "")}</p>` : "");
@@ -557,6 +577,7 @@ function pageParametres() {
   if (onglet === "codes") return h + sansTete(pageCodes()) + `</div>`;
   if (onglet === "serveurs") return h + sansTete(pageServeurs()) + `</div>`;
   if (onglet === "image") return h + ongletImage() + `</div>`;
+  if (onglet === "machine" && seule) return h + `<p class="sous intro">Réglages propres à ${esc(seule.machine)}. Les mêmes, pour toutes les machines, sont dans Général.</p>` + panneauNouveaux(seule.machine) + `</div>`;
   const langue = localStorage.getItem("pref:langue") || "auto";
   h += `<div class="panneau prefs"><div class="pref"><div><b>${ic("globe")} Langue · Language</b><p>Auto suit la langue du système.</p></div>
     <div class="bascule-apple bascule-langue">${[["auto", "Auto"], ["fr", "Français"], ["en", "English"]].map(([k, l]) =>
@@ -647,7 +668,7 @@ function pageArrivee() {
     // signature coupée sur cette ferme : il s'arrête prêt en CoreDevice, la signature se fait à la demande
     if (sansSignature && i > 4) return;
     if (sansSignature && i === 4) {
-      h += `<span class="coche"></span><div class="titre-e futur">Prêt en CoreDevice <span>· signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »</span></div><span class="heure"></span>`;
+      h += `<span class="coche"></span><div class="titre-e futur">Prêt en CoreDevice<p class="sous-e">Signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »</p></div><span class="heure"></span>`;
       return;
     }
     const fait = i < n;
@@ -658,12 +679,14 @@ function pageArrivee() {
     // à faire sur l'iPhone, invisible pour la ferme : une coche à cocher soi-même
     if (i === 1) {
       const ok = accessoiresOk().includes(a.cle);
-      h += `<span class="coche ${ok ? "ok" : "main"}">${ok ? ic("coche") : ""}</span><div class="titre-e ${ok ? "" : "futur"}">Accessoires USB : « Toujours autoriser »
-        <span>· Réglages › Confidentialité et sécurité › Accessoires. Sinon l'iPhone coupe l'USB une heure après le verrouillage. La ferme ne peut pas le vérifier.</span></div>
+      h += `<span class="coche ${ok ? "ok" : ""}">${ok ? ic("coche") : ""}</span><div class="titre-e ${ok ? "" : "futur"}">Accessoires USB : « Toujours autoriser »
+        <p class="sous-e">Réglages › Confidentialité et sécurité › Accessoires. Sinon l'iPhone coupe l'USB une heure après le verrouillage. À cocher toi-même : la ferme ne peut pas le vérifier.</p></div>
         <span class="heure">${ok ? "" : `<button class="btn petit" data-accessoires="${esc(a.cle)}">C'est fait</button>`}</span>`;
     }
   });
   h += `</div></div>`;
+  const det = lignesDetails(a.adoption?.details);
+  if (det.length) h += `<div class="panneau"><div class="infos-tel">${det.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join("")}</div></div>`;
   // Nom et notification (le nom se change dès que l'iPhone est dans la ferme)
   const veut = etat.notifier.includes(a.machine + "/" + a.cle);
   h += `<div class="panneau pied-arrivee">
@@ -1101,15 +1124,17 @@ function pageServeurs() {
 
 // ---------------------------------------------------------------- compte Apple
 // Ce que la ferme fait seule quand on branche un nouvel iPhone : un interrupteur par ferme et par réglage
-const interrupteurFerme = (m, cle, attr) => { const on = m.ferme[cle] !== false; return `<button type="button" class="interrupteur ${on ? "on" : ""}" ${attr}="${esc(m.machine)}" role="switch" aria-checked="${on}"><i></i></button>`; };
-function panneauNouveaux() {
-  const fermes = machinesOk();
+const interrupteurFerme = (m, cle, attr, defaut = true) => { const on = defaut ? m.ferme[cle] !== false : m.ferme[cle] === true; return `<button type="button" class="interrupteur ${on ? "on" : ""}" ${attr}="${esc(m.machine)}" role="switch" aria-checked="${on}"><i></i></button>`; };
+function panneauNouveaux(seule) {
+  const fermes = machinesOk().filter((m) => !seule || m.machine === seule);
   if (!fermes.length) return "";
   // une ferme : l'interrupteur à droite ; plusieurs : une pastille par machine sous le texte
-  const ligne = (titre, texte, cle, attr) => `<div class="pref"><div><b>${titre}</b><p>${texte}</p>${fermes.length > 1 ? `<div class="puces-machines">${fermes.map((m) => `<span class="puce-machine">${esc(m.machine)}${interrupteurFerme(m, cle, attr)}</span>`).join("")}</div>` : ""}</div>${fermes.length === 1 ? interrupteurFerme(fermes[0], cle, attr) : ""}</div>`;
+  const ligne = (titre, texte, cle, attr, defaut = true) => `<div class="pref"><div><b>${titre}</b><p>${texte}</p>${fermes.length > 1 ? `<div class="puces-machines">${fermes.map((m) => `<span class="puce-machine">${esc(m.machine)}${interrupteurFerme(m, cle, attr, defaut)}</span>`).join("")}</div>` : ""}</div>${fermes.length === 1 ? interrupteurFerme(fermes[0], cle, attr, defaut) : ""}</div>`;
   return `<div class="titre-section">Quand un nouvel iPhone est branché</div><div class="panneau prefs">
     ${ligne("Activer le mode développeur", "À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». Seulement sur un iPhone sans code ; sinon l'option apparaît dans Réglages.", "mode_dev_auto", "data-mode-dev-auto")}
-    ${ligne("Signer automatiquement", "Inscrit au compte Apple et WDA signé d'office. Coupé : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».", "signer_auto", "data-signer-auto")}</div>`;
+    ${ligne("Signer automatiquement", "Inscrit au compte Apple et WDA signé d'office. Coupé : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».", "signer_auto", "data-signer-auto")}</div>
+    <div class="titre-section">Quand un iPhone est débranché</div><div class="panneau prefs">
+    ${ligne("Le retirer automatiquement", "Après 10 min hors de l'USB, la ferme l'oublie (rien n'est effacé sur l'iPhone). Les 10 min laissent passer un redémarrage. Rebranché, il revient comme un nouvel iPhone. Sinon : clic droit sur la machine › « Retirer les iPhones débranchés ».", "oublier_debranches", "data-oublier-debranches", false)}</div>`;
 }
 function pageApple() {
   let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Compte Apple</h1><p class="sous">Compte développeur : iPhones inscrits, certificats et profils de signature.</p></div></div>`;
@@ -2108,6 +2133,9 @@ function ouvrirMenuServeur(x, y, nom) {
       const masques = pref("masquerAttente"), nonMontes = tels.filter(enAttente).length;
       h += item("voir", "grille", "Voir ses iPhones") + (prets ? item("deverrouiller", "ouvert", "Tout déverrouiller") : "");
       if (nonMontes || masques) h += item("masquer_attente", masques ? "oeil_ouvert" : "oeil", masques ? "Montrer les iPhones non montés" : `Masquer les iPhones non montés (${nonMontes})`);
+      const debranches = tels.filter((t) => t.etat === "débranché").length;
+      if (debranches) h += item("retirer_debranches", "corbeille", `Retirer les iPhones débranchés (${debranches})`);
+      h += item("reglages", "reglages", "Réglages de la machine…");
       h += `<hr>`;
     }
     h += `<div class="titre-sec">Ferme</div>`;
@@ -2188,6 +2216,17 @@ async function actionServeur(nom, action) {
   if (action === "allumer") return allumerMachine(nom);
   if (action === "reveil") return activerReveil(nom);
   if (action === "tailscale") return configurerTailscale(nom);
+  if (action === "reglages") { etat.reglagesMachine = nom; etat.onglet = "machine"; return aller("parametres"); }
+  if (action === "retirer_debranches") {
+    const liste = (m.ferme.telephones || []).filter((t) => t.etat === "débranché");
+    const ok = await confirmer({ titre: `Retirer ${liste.length} iPhone${liste.length > 1 ? "s" : ""} débranché${liste.length > 1 ? "s" : ""} de ${nom} ?`,
+      texte: `${liste.map((t) => t.nom).join(", ")}. La ferme les oublie ; rien n'est effacé sur les iPhones. Rebranchés, ils reviendront comme de nouveaux iPhones.`, bouton: "Retirer" });
+    if (!ok) return;
+    let faits = 0;
+    for (const t of liste) { try { await invoke("retirer_tel", { machine: nom, tel: t.nom }); faits++; } catch (e) { toast(`${t.nom} : ${e}`, 6000); } }
+    toast(`${faits} iPhone${faits > 1 ? "s" : ""} retiré${faits > 1 ? "s" : ""} de ${nom}`);
+    await lireFlotte(); return rendre();
+  }
   if (action === "masquer_attente") { await garderImagesCartes(); localStorage.setItem("pref:masquerAttente", pref("masquerAttente") ? "non" : "oui"); return rendre(); }
   if (action === "deverrouiller") { const avant = etat.machine; etat.machine = nom; await toutDeverrouiller(); etat.machine = avant; return; }
   if (action === "copier") { await navigator.clipboard.writeText(m.hote); return toast("Adresse SSH copiée"); }
@@ -2663,7 +2702,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-mode-dev-auto],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -2686,6 +2725,13 @@ document.addEventListener("click", async (ev) => {
   if (d.accessoires) {
     localStorage.setItem("accessoiresOk", JSON.stringify([...new Set([...accessoiresOk(), d.accessoires])]));
     return rendre();
+  }
+  if (d.oublierDebranches) {
+    const actif = !el.classList.contains("on");
+    el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
+    try { await invoke("oublier_debranches", { machine: d.oublierDebranches, actif }); toast(actif ? "Les iPhones débranchés plus de 10 min seront retirés" : "Les iPhones débranchés restent dans la ferme"); }
+    catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
+    return lireFlotte();
   }
   if (d.modeDevAuto) {
     const actif = !el.classList.contains("on");

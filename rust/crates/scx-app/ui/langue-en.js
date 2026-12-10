@@ -1083,5 +1083,20 @@ window.TRADUCTION_EN = {
 "· signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »": "· signing on demand: right-click the iPhone › “Sign this iPhone (WDA)…”",
 "Accessoires USB : « Toujours autoriser »": "USB Accessories: “Always Allow”",
 "· Réglages › Confidentialité et sécurité › Accessoires. Sinon l'iPhone coupe l'USB une heure après le verrouillage. La ferme ne peut pas le vérifier.": "· Settings › Privacy & Security › Accessories. Otherwise the iPhone cuts USB an hour after locking. The farm can't check it.",
-"L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code.": "The iPhone restarts by itself. Then unlock it, confirm “Turn On” and enter the passcode."
+"L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code.": "The iPhone restarts by itself. Then unlock it, confirm “Turn On” and enter the passcode.",
+"Signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »": "Signing on demand: right-click the iPhone › “Sign this iPhone (WDA)…”",
+"Réglages › Confidentialité et sécurité › Accessoires. Sinon l'iPhone coupe l'USB une heure après le verrouillage. À cocher toi-même : la ferme ne peut pas le vérifier.": "Settings › Privacy & Security › Accessories. Otherwise the iPhone cuts USB an hour after locking. Tick it yourself: the farm can't check it.",
+"Quand un iPhone est débranché": "When an iPhone is unplugged",
+"Le retirer automatiquement": "Remove it automatically",
+"Après 10 min hors de l'USB, la ferme l'oublie (rien n'est effacé sur l'iPhone). Les 10 min laissent passer un redémarrage. Rebranché, il revient comme un nouvel iPhone. Sinon : clic droit sur la machine › « Retirer les iPhones débranchés ».": "After 10 min off USB, the farm forgets it (nothing is erased on the iPhone). The 10 min let a restart go through. Plugged back in, it returns as a new iPhone. Otherwise: right-click the machine › “Remove unplugged iPhones”.",
+"Les iPhones débranchés plus de 10 min seront retirés": "iPhones unplugged for more than 10 min will be removed",
+"Les iPhones débranchés restent dans la ferme": "Unplugged iPhones stay in the farm",
+"Réglages de la machine…": "Machine settings…",
+"Couleur": "Color",
+"Capacité": "Capacity",
+"Puce": "Chip",
+"Référence": "Reference",
+"Vendu pour": "Sold for",
+"Fabriqué": "Made",
+"N° de série": "Serial no."
 };

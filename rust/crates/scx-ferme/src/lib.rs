@@ -33,6 +33,8 @@ const PRET_MAX: Duration = Duration::from_secs(45);
 /// s : en panne (santé mauvaise ou injoignable) pendant ça, on relance
 const MUET_MAX: Duration = Duration::from_secs(45);
 /// s : absent de l'USB moins longtemps qu'un clignotement ne compte pas
+/// Avec « oublier_debranches » : absent de l'USB depuis ce temps, l'iPhone est retiré de la ferme.
+const OUBLI_DEBRANCHE: Duration = Duration::from_secs(600);
 const GRACE_USB: Duration = Duration::from_secs(10);
 /// s : avant de relancer après 1, 2, 3, 4+ échecs d'affilée
 const ATTENTES: [u64; 4] = [0, 15, 30, 60];
@@ -122,6 +124,9 @@ pub struct Chef {
     /// Activer le mode développeur des nouveaux iPhones à distance (« mode_dev_auto », oui par défaut). iOS ne le
     /// permet que sans code : sinon, ou coupé, l'option est montrée dans Réglages et la personne l'active.
     mode_dev_auto: std::sync::atomic::AtomicBool,
+    /// Oublier un iPhone resté débranché plus de OUBLI_DEBRANCHE (« oublier_debranches », non par défaut). Le délai
+    /// laisse passer un redémarrage (iOS coupe l'USB jusqu'au premier déverrouillage).
+    oublier_debranches: std::sync::atomic::AtomicBool,
     a_signer: Mutex<HashSet<String>>,
     /// iPhones couverts par le profil de WDA, relu quand wda.ipa change : (date du fichier, clés)
     cache_couverts: Mutex<Option<(Option<std::time::SystemTime>, Option<HashSet<String>>)>>,
@@ -494,6 +499,7 @@ impl Chef {
             verrou_signature: tokio::sync::Mutex::new(()),
             signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
+            oublier_debranches: std::sync::atomic::AtomicBool::new(config.get("oublier_debranches").and_then(|v| v.as_bool()).unwrap_or(false)),
             a_signer: Mutex::new(HashSet::new()),
             cache_couverts: Mutex::new(None),
             adopter_nouveaux: config.get("adopter_nouveaux").and_then(|v| v.as_bool()).unwrap_or(false)
@@ -698,6 +704,30 @@ impl Chef {
         self.historique_oublier(&cle);
         self.noter(udid, "ignoré depuis l'app (ajouté à « ignorer »)", "");
         Ok(())
+    }
+
+    /// « oublier_debranches » : toutes les 30 s, retire ceux absents de l'USB depuis plus de OUBLI_DEBRANCHE.
+    async fn oublier_les_debranches(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            if !self.oublier_debranches.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
+            let partis: Vec<_> = self
+                .telephones
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| t.etat.lock().unwrap().absent_depuis.is_some_and(|a| a.elapsed() >= OUBLI_DEBRANCHE))
+                .cloned()
+                .collect();
+            for t in partis {
+                match self.retirer(&t).await {
+                    Ok(()) => self.noter(&t.nom(), "retiré : débranché depuis plus de 10 min", ""),
+                    Err(e) => self.noter(&t.nom(), &format!("pas retiré ({e:#})"), "nouvel essai dans 30 s"),
+                }
+            }
+        }
     }
 
     /// Retire un iPhone de la ferme : session arrêtée poliment, ligne ôtée de ferme.json, plus suivi.
@@ -959,6 +989,7 @@ impl Chef {
             "attente_apple": *self.attente_apple.lock().unwrap(),
             "signer_auto": self.signer_auto(),
             "mode_dev_auto": self.mode_dev_auto(),
+            "oublier_debranches": self.oublier_debranches.load(std::sync::atomic::Ordering::Relaxed),
             // version du code de la ferme : l'app propose la mise à jour quand elle diffère de la sienne
             "empreinte": env!("SCX_EMPREINTE"),
             "arrivees": *self.historique.lock().unwrap(),
@@ -1045,6 +1076,7 @@ impl Chef {
             tokio::spawn(t.boucle(self.clone()));
         }
         tokio::spawn(mesures::boucle(self.clone()));
+        tokio::spawn(self.clone().oublier_les_debranches());
         tokio::spawn(tunnel::boucle(self.clone()));
         if self.adopter_nouveaux {
             tokio::spawn(adoption::boucle(self.clone()));
@@ -1276,7 +1308,7 @@ impl Chef {
                 tokio::spawn(async move { signature::examiner(&chef).await });
                 http::repondre(flux, 200, &json!({"ok": true, "message": "Signature lancée : inscription chez Apple"})).await
             }
-            ("POST", chemin @ ("/api/signer_auto" | "/api/mode_dev_auto")) => {
+            ("POST", chemin @ ("/api/signer_auto" | "/api/mode_dev_auto" | "/api/oublier_debranches")) => {
                 let cle = chemin.trim_start_matches("/api/");
                 let actif = requete.corps.get("actif").and_then(|t| t.as_bool()).unwrap_or(true);
                 let ecrit: Result<()> = async {
@@ -1294,6 +1326,9 @@ impl Chef {
                         let texte = if cle == "signer_auto" {
                             self.signer_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
                             if actif { "nouveaux iPhones signés d'office" } else { "nouveaux iPhones signés seulement à la demande" }
+                        } else if cle == "oublier_debranches" {
+                            self.oublier_debranches.store(actif, std::sync::atomic::Ordering::Relaxed);
+                            if actif { "iPhones débranchés plus de 10 min retirés d'office" } else { "iPhones débranchés gardés" }
                         } else {
                             self.mode_dev_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
                             if actif { "mode développeur des nouveaux iPhones activé à distance quand iOS le permet" } else { "mode développeur des nouveaux iPhones activé à la main" }

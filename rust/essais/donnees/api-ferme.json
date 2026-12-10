@@ -35,6 +35,7 @@
                      "ips_cache": 2.0, "echelle_cache": null, "debit_cache": null},
   "signer_auto": true,
   "mode_dev_auto": true,
+  "oublier_debranches": false,
   "empreinte": "0123456789abcdef",
   "attente_apple": {
     "00008120000C1B2C3D4E5F62": {"texte": "Apple traite l'iPhone (12 min ; ça peut prendre jusqu'à 72 h, rien à faire)",

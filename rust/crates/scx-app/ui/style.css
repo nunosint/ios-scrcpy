@@ -1188,4 +1188,5 @@ nav { scrollbar-width: none; }
 .maj-srv .anneau.fini path { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .maj-srv .anneau circle { fill: none; stroke: color-mix(in srgb, var(--accent) 25%, transparent); stroke-width: 2.6; }
 .maj-srv .anneau circle.plein { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .4s ease; }
-.coche.main { border-style: dashed; border-color: var(--warn, #e0a030); }
+.chrono .titre-e .sous-e { margin: 3px 0 0; font-size: 12.5px; font-weight: 400; line-height: 1.45; color: var(--dim); max-width: 620px; }
+.pastille-couleur { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; box-shadow: 0 0 0 1px rgba(255,255,255,.25); }
