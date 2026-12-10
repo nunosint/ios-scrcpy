@@ -491,7 +491,9 @@ impl Chef {
             ids_usb: Mutex::new(HashMap::new()),
             telephones: Mutex::new(Vec::new()),
             ignorer: Mutex::new(liste(&config, "ignorer").unwrap_or_default().iter().map(|u| cle_de(u)).collect()),
-            demander_accord: config.get("adopter_nouveaux").and_then(|v| v.as_str()) == Some("demander"),
+            // plus d'accord demandé : un iPhone branché entre dans la ferme, Mac personnel compris (« demander »
+            // vaut désormais « oui » ; « ignorer » garde ceux à laisser de côté)
+            demander_accord: false,
             acceptes: Mutex::new(HashSet::new()),
             adoptions: Mutex::new(HashMap::new()),
             video_ferme: Mutex::new(config.get("video").and_then(|v| v.as_str()).filter(|v| MODES_VIDEO.contains(v)).map(str::to_owned)),

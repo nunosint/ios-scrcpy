@@ -1130,8 +1130,8 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
     let config = dossier.join("ferme.json");
     if !config.is_file() {
         let mut c = json!({
-            // Mac personnel : un iPhone branché (le sien, par exemple) est seulement montré, rien ne s'y fait sans son accord
-            "adopter_nouveaux": "demander", "ecoute": "127.0.0.1", "ignorer": [], "ouvrir_au_demarrage": true, "telephones": [],
+            // un iPhone branché entre dans la ferme, sans écran de validation
+            "adopter_nouveaux": true, "ecoute": "127.0.0.1", "ignorer": [], "ouvrir_au_demarrage": true, "telephones": [],
             "options": ["--bundle", "com.nunosint.iphonecontrol.wda.xctrunner", "--garder-wda", "--verrouiller-a-la-fin"],
         });
         if maison().join(".config/ios-remote/code").is_file() {

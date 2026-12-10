@@ -283,7 +283,7 @@ fn config_reglages_donnes() {
     assert_eq!((chef.ecoute_sessions.as_str(), chef.hote_public.as_str()), ("0.0.0.0", "ferme.local"));
     assert_eq!(chef.video_defaut(), "coredevice", "« video » de ferme.json passe devant --video des options");
     assert_eq!(*chef.ignorer.lock().unwrap(), HashSet::from(["0000ABC".to_owned(), "DEF".to_owned()]));
-    assert!(chef.adopter_nouveaux && chef.demander_accord);
+    assert!(chef.adopter_nouveaux && !chef.demander_accord, "« demander » : adopté sans accord");
     assert!(tel(&chef, 0).voulu(), "ouvert au démarrage");
     assert!(!tel(&chef, 1).voulu(), "« desactive » : jamais ouvert seul");
 
