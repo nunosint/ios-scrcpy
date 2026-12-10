@@ -119,6 +119,9 @@ pub struct Chef {
     /// Inscrire chez Apple (puis signer WDA pour eux) les nouveaux iPhones tout seuls (« signer_auto », oui par
     /// défaut). Sinon seulement ceux demandés depuis l'app (a_signer).
     signer_auto: std::sync::atomic::AtomicBool,
+    /// Activer le mode développeur des nouveaux iPhones à distance (« mode_dev_auto », oui par défaut). iOS ne le
+    /// permet que sans code : sinon, ou coupé, l'option est montrée dans Réglages et la personne l'active.
+    mode_dev_auto: std::sync::atomic::AtomicBool,
     a_signer: Mutex<HashSet<String>>,
     /// iPhones couverts par le profil de WDA, relu quand wda.ipa change : (date du fichier, clés)
     cache_couverts: Mutex<Option<(Option<std::time::SystemTime>, Option<HashSet<String>>)>>,
@@ -490,6 +493,7 @@ impl Chef {
             fichier_historique,
             verrou_signature: tokio::sync::Mutex::new(()),
             signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
+            mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             a_signer: Mutex::new(HashSet::new()),
             cache_couverts: Mutex::new(None),
             adopter_nouveaux: config.get("adopter_nouveaux").and_then(|v| v.as_bool()).unwrap_or(false)
@@ -930,6 +934,10 @@ impl Chef {
         self.signer_auto.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(crate) fn mode_dev_auto(&self) -> bool {
+        self.mode_dev_auto.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Le profil de WDA couvre-t-il cet iPhone ? None : on ne sait pas (pas de wda.ipa lisible).
     pub(crate) fn wda_couvre(&self, cle: &str) -> Option<bool> {
         signature::couverts(self).map(|c| c.contains(cle))
@@ -950,6 +958,7 @@ impl Chef {
             "reglages_video": self.reglages_video(),
             "attente_apple": *self.attente_apple.lock().unwrap(),
             "signer_auto": self.signer_auto(),
+            "mode_dev_auto": self.mode_dev_auto(),
             "arrivees": *self.historique.lock().unwrap(),
             "machine": charge_machine(),
             // version web de l'app servie par la ferme (/app/), jeton à ajouter : #jeton=…
@@ -1265,12 +1274,13 @@ impl Chef {
                 tokio::spawn(async move { signature::examiner(&chef).await });
                 http::repondre(flux, 200, &json!({"ok": true, "message": "Signature lancée : inscription chez Apple"})).await
             }
-            ("POST", "/api/signer_auto") => {
+            ("POST", chemin @ ("/api/signer_auto" | "/api/mode_dev_auto")) => {
+                let cle = chemin.trim_start_matches("/api/");
                 let actif = requete.corps.get("actif").and_then(|t| t.as_bool()).unwrap_or(true);
                 let ecrit: Result<()> = async {
                     let _verrou = self.verrou_config.lock().await;
                     let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
-                    config["signer_auto"] = json!(actif);
+                    config[cle] = json!(actif);
                     let provisoire = self.reglages.config.with_extension("json.nouveau");
                     std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
                     std::fs::rename(&provisoire, &self.reglages.config)?;
@@ -1279,9 +1289,15 @@ impl Chef {
                 .await;
                 match ecrit {
                     Ok(()) => {
-                        self.signer_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
-                        self.noter("ferme", if actif { "nouveaux iPhones signés d'office" } else { "nouveaux iPhones signés seulement à la demande" }, "");
-                        http::repondre(flux, 200, &json!({"signer_auto": actif})).await
+                        let texte = if cle == "signer_auto" {
+                            self.signer_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
+                            if actif { "nouveaux iPhones signés d'office" } else { "nouveaux iPhones signés seulement à la demande" }
+                        } else {
+                            self.mode_dev_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
+                            if actif { "mode développeur des nouveaux iPhones activé à distance quand iOS le permet" } else { "mode développeur des nouveaux iPhones activé à la main" }
+                        };
+                        self.noter("ferme", texte, "");
+                        http::repondre(flux, 200, &json!({cle: actif})).await
                     }
                     Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
                 }

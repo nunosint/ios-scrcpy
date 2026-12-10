@@ -1067,5 +1067,14 @@ window.TRADUCTION_EN = {
 "Chaque iPhone": "Each iPhone",
 "Écran et luminosité": "Display & Brightness",
 "ton identifiant": "your Apple ID",
-"S'inscrire chez Apple": "Enroll with Apple"
+"S'inscrire chez Apple": "Enroll with Apple",
+"Signer automatiquement les nouveaux iPhones": "Sign new iPhones automatically",
+"Inscrits au compte Apple et WDA signé dès qu'ils sont branchés. Coupé : ils tournent en CoreDevice, et « Signer cet iPhone (WDA)… » (clic droit sur l'iPhone) le fait à la demande.": "Registered with the Apple account and WDA signed as soon as they are plugged in. Off: they run in CoreDevice, and “Sign this iPhone (WDA)…” (right-click the iPhone) does it on demand.",
+"Quand un nouvel iPhone est branché": "When a new iPhone is plugged in",
+"Activer le mode développeur": "Turn on Developer Mode",
+"À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». iOS ne le permet que sur un iPhone sans code ; sinon l'option est montrée dans Réglages et tu l'actives.": "Remotely: the iPhone restarts, then just confirm “Turn On”. iOS only allows it on an iPhone without a passcode; otherwise the option is shown in Settings and you turn it on.",
+"Signer automatiquement": "Sign automatically",
+"Inscrit au compte Apple et WDA signé d'office. Coupé : il tourne en CoreDevice, et « Signer cet iPhone (WDA)… » (clic droit sur l'iPhone) le fait à la demande.": "Registered with the Apple account and WDA signed automatically. Off: it runs in CoreDevice, and “Sign this iPhone (WDA)…” (right-click the iPhone) does it on demand.",
+"Mode développeur activé à distance quand iOS le permet": "Developer Mode turned on remotely when iOS allows it",
+"Mode développeur activé à la main": "Developer Mode turned on by hand"
 };

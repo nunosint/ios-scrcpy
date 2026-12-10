@@ -34,6 +34,7 @@
   "reglages_video": {"h264": true, "ips": 60.0, "echelle": null, "debit": 6.0, "qualite": null,
                      "ips_cache": 2.0, "echelle_cache": null, "debit_cache": null},
   "signer_auto": true,
+  "mode_dev_auto": true,
   "attente_apple": {
     "00008120000C1B2C3D4E5F62": {"texte": "Apple traite l'iPhone (12 min ; ça peut prendre jusqu'à 72 h, rien à faire)",
       "etape": "traitement", "etat_apple": "PROCESSING", "nom": "iphone-03", "udid": "00008120-000C1B2C3D4E5F62",

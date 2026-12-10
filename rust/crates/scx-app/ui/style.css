@@ -1173,3 +1173,5 @@ nav { scrollbar-width: none; }
 .plus-tuto summary::before { content: "+ "; }
 .plus-tuto[open] summary::before { content: "− "; }
 .plus-tuto p { margin: 8px 0 0; line-height: 1.55; }
+.pref.sous-pref { padding-top: 8px; padding-bottom: 8px; }
+.pref.sous-pref b { font-weight: 600; color: var(--muted); }
