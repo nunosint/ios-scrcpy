@@ -290,8 +290,10 @@ impl Session {
                 // Touch ID : pas de touche à l'écran. Un chiffre tapé au clavier sur l'invite « Touch ID / Utiliser
                 // le code » ouvre le pavé et compte. (Toucher « Utiliser le code » tombait sur une touche du pavé
                 // quand iOS l'affiche d'emblée, après un code faux : chiffre en trop, essai compté.)
+                // mesuré sur un SE 3 : un chiffre tapé juste après le 2e appui (400 ms après le 1er) compte ;
+                // 300 ms après le 1er, le pavé s'ouvre mais le chiffre se perd. Petite marge.
                 if home {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tokio::time::sleep(Duration::from_millis(150)).await;
                 }
                 let mut touches = None;
                 if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
