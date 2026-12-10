@@ -156,6 +156,8 @@ pub struct Telephone {
     /// Son service d'affichage n'offre pas de flux CoreDevice (vu sur un iPhone 12 mini en iOS 26.6) : comme avant
     /// iOS 27, WDA s'il est signé, sinon des captures. Remis à zéro au redémarrage de la ferme.
     sans_flux_coredevice: std::sync::atomic::AtomicBool,
+    /// Mode vidéo avec lequel la session en cours a été lancée (l'app affiche celui-là, pas un mode recalculé)
+    video_lancee: Mutex<Option<String>>,
 }
 
 struct Etat {
@@ -555,6 +557,7 @@ impl Chef {
             mesures: Mutex::new(json!({})),
             dernier_test: Mutex::new(Value::Null),
             sans_flux_coredevice: std::sync::atomic::AtomicBool::new(false),
+            video_lancee: Mutex::new(None),
             nom: Mutex::new(nom),
             udid,
             port_voulu: port,
@@ -1467,9 +1470,10 @@ impl Telephone {
 
     fn resume(&self, chef: &Chef) -> Value {
         // celle que la session reçoit vraiment (CoreDevice remplacé sous iOS 27), calculée avant les verrous
-        let video = self.video_effective(chef);
+        let effective = self.video_effective(chef);
         let moteur = self.moteur(chef).nom();
         let e = self.etat.lock().unwrap();
+        let video = if e.etat == "prêt" { self.video_lancee.lock().unwrap().clone().unwrap_or(effective) } else { effective };
         json!({
             "nom": self.nom(), "udid": self.udid, "etat": e.etat, "message": e.message, "etape": e.etape,
             "depuis": e.depuis.elapsed().as_secs(), "voulu": e.voulu, "relances": e.relances,
@@ -1761,6 +1765,7 @@ impl Telephone {
                 c
             }
         };
+        *self.video_lancee.lock().unwrap() = Some(self.video_effective(chef));
         commande
             .args(self.arguments(chef))
             .stdin(std::process::Stdio::null())
@@ -2089,6 +2094,15 @@ impl Telephone {
                 self.regler("prêt", "");
                 if chef.verrouiller_au_repos {
                     self.suivre_usage(chef, s).await;
+                }
+                // iOS mis à jour (26 → 27…) ou iPhone signé depuis le lancement : le bon mode n'est plus celui
+                // de la session, on la relance dans le bon
+                let lancee = self.video_lancee.lock().unwrap().clone();
+                let voulue = self.video_effective(chef);
+                if lancee.is_some_and(|l| l != voulue) && self.etat.lock().unwrap().lance_a.elapsed() >= Duration::from_secs(30) {
+                    chef.noter(&self.nom(), "mode vidéo à changer", &format!("session relancée en {voulue}"));
+                    self.tuer(enfant, false).await;
+                    return;
                 }
                 let lance_a = self.etat.lock().unwrap().lance_a;
                 if !stable && lance_a.elapsed() >= STABLE {
