@@ -85,7 +85,7 @@ const modele = (id) => MODELES[id] || id || "";
 
 // ---------------------------------------------------------------- état
 const etat = {
-  boites: {}, vuOk: {}, redemarrages: {}, verrouAvant: {}, allumeA: {}, vuCarte: {},
+  boites: {}, vuOk: {}, redemarrages: {}, allumages: {}, verrouAvant: {}, allumeA: {}, vuCarte: {},
   vue: "flotte", machine: null, tel: null, arrivee: null, etape: 0,
   flotte: [], lu: false, apple: null, appleErreur: null, appleLu: 0, outils: null,
   vignettes: {}, infos: {}, tests: {}, occupe: {}, tuto: { os: "mac", compte: "avec" },
@@ -259,7 +259,7 @@ function rendreNav() {
     if (m.ok && !m.hote && etat.fermeLocale) delete etat.fermeLocale.depuis;
     const liste = m.ok ? m.ferme.telephones || [] : [];
     const demarre = !m.ok && redemarrage(m) !== null;
-    const pt = demarre ? "info" : !m.ok ? "bad" : liste.some((t) => ton(t) === "bad") ? "warn" : "ok";
+    const pt = demarre ? "info" : !m.ok && m.eteinte ? "off" : !m.ok ? "bad" : liste.some((t) => ton(t) === "bad") ? "warn" : "ok";
     const k = "m:" + m.machine;
     h += `<div class="ligne-nav">${lien(`data-vue="flotte" data-machine="${esc(m.machine)}"`, etat.vue === "flotte" && etat.machine === m.machine, `<span class="pt ${pt} ${demarre ? "pulse" : ""}"></span>`, m.machine, m.ok ? liste.length : demarre ? "…" : "—")}${m.ok ? fleche(k) : ""}</div>`;
     if (m.ok) h += listeNav(k, liste.map((t) => ({ ...t, machine: m.machine })), false);
@@ -311,7 +311,7 @@ function tuiles(tels) {
 function bandeaux(machine, tout = false) {
   let h = "";
   for (const m of etat.flotte) {
-    if (!m.ok && m.hote && redemarrage(m) === null && (!machine || m.machine === machine)) h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : ${esc(m.erreur)}</span></div>`;
+    if (!m.ok && m.hote && !m.eteinte && redemarrage(m) === null && (!machine || m.machine === machine)) h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : ${esc(m.erreur)}</span></div>`;
   }
   for (const a of arrivees()) {
     if (machine && a.machine !== machine) continue;
@@ -410,13 +410,26 @@ const enAttente = (t) => ["attend Apple", "en file", "démarrage", "débranché"
 // Une ferme injoignable qui redémarre : relancée depuis l'app, joignable il y a peu, ou ferme de ce Mac activée
 function redemarrage(m) {
   if (m.ok) return null;
+  // éteinte : « redémarre » seulement si l'app vient de la redémarrer ou de l'allumer (4 min au plus)
+  if (m.eteinte) {
+    const d = etat.redemarrages[m.machine];
+    return d && Date.now() - d < 240000 ? Math.round((Date.now() - d) / 1000) : null;
+  }
   let debut = etat.redemarrages[m.machine] || (Date.now() - (etat.vuOk[m.machine] || 0) < 180000 ? etat.vuOk[m.machine] : null);
   if (!debut && !m.hote && etat.fermeLocale?.active) debut = etat.fermeLocale.depuis ||= Date.now();
   return debut ? Math.max(0, Math.round((Date.now() - debut) / 1000)) : null;
 }
 function blocRedemarrage(m, s) {
-  return `<div class="panneau redemarre"><div class="anneau"></div><div><b>${m.hote ? `La ferme de ${esc(m.machine)} redémarre` : "La ferme de ce Mac démarre"}</b>
-    <p>Elle revient dans quelques secondes, puis chaque iPhone repart à son tour.${s ? ` <span class="muet">${s} s</span>` : ""}</p></div></div>`;
+  const allume = etat.allumages[m.machine] && Date.now() - etat.allumages[m.machine] < 240000;
+  return `<div class="panneau redemarre"><div class="anneau"></div><div><b>${allume ? `${esc(m.machine)} s'allume` : m.hote ? `La ferme de ${esc(m.machine)} redémarre` : "La ferme de ce Mac démarre"}</b>
+    <p>${allume ? "Elle démarre (30 s à 1 min), puis sa ferme et chaque iPhone repartent." : "Elle revient dans quelques secondes, puis chaque iPhone repart à son tour."}${s ? ` <span class="muet">${s} s</span>` : ""}</p></div></div>`;
+}
+// Machine éteinte : un bouton pour l'allumer (Wake-on-LAN), ou comment le rendre possible
+function blocEteinte(m) {
+  const occ = etat.occupe["allumer:" + m.machine];
+  return `<div class="panneau eteinte"><div class="rond-off">${ic("power")}</div><div class="txt"><b>${esc(m.machine)} est éteinte</b>
+    <p>${m.allumable ? "Ses iPhones reviendront avec elle." : "Pour l'allumer d'ici, active l'allumage à distance la prochaine fois qu'elle est allumée."}</p></div>
+    ${m.allumable && !WEB ? `<button class="btn bleu" data-allumer="${esc(m.machine)}" ${occ ? "disabled" : ""}>${occ ? ic("relance", "tourne") : ic("power")}Allumer</button>` : ""}</div>`;
 }
 const grouper = () => pref("grouperMachines");
 function pageFlotte() {
@@ -432,7 +445,8 @@ function pageFlotte() {
   for (const m of etat.flotte) {
     if (m.ok || (machine && m.machine !== machine)) continue;
     const s = redemarrage(m);
-    if (s !== null) h += `<div class="groupe"><b>${esc(m.machine)}</b> · redémarrage</div>` + blocRedemarrage(m, s);
+    if (s !== null) h += `<div class="groupe"><b>${esc(m.machine)}</b> · ${etat.allumages[m.machine] ? "allumage" : "redémarrage"}</div>` + blocRedemarrage(m, s);
+    else if (m.eteinte) h += `<div class="groupe"><b>${esc(m.machine)}</b> · éteinte</div>` + blocEteinte(m);
   }
   // toute la flotte sans tri par machine : une seule grille, la machine écrite sur chaque carte
   if (!machine && !grouper()) {
@@ -453,7 +467,7 @@ function pageFlotte() {
     h += `<div class="groupe"><b>${esc(m.machine)}</b> · ${tous.length} iPhone${tous.length > 1 ? "s" : ""}${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
     h += liste.length ? `<div class="grille">${liste.map(carteTel).join("")}</div>` : `<div class="vide">Aucun iPhone sur cette machine : branches-en un, il entrera seul dans la ferme.</div>`;
   }
-  if (!machinesOk().length && !etat.flotte.some((m) => redemarrage(m) !== null)) h += `<div class="panneau"><div class="vide">Aucune machine joignable. Ajoute un serveur, ou suis la mise en route.</div></div>`;
+  if (!machinesOk().length && !etat.flotte.some((m) => redemarrage(m) !== null || m.eteinte)) h += `<div class="panneau"><div class="vide">Aucune machine joignable. Ajoute un serveur, ou suis la mise en route.</div></div>`;
   return h;
 }
 
@@ -1015,14 +1029,24 @@ function blocFermeLocale() {
       : "Le Mac devient une machine comme les serveurs. Un iPhone branché ici est seulement montré : il n'entre dans la ferme que si tu l'ajoutes."}</p></div>
     <button class="interrupteur ${fl.active ? "on" : ""}" data-ferme-locale role="switch" aria-checked="${!!fl.active}" ${etat.occupe.fermeLocale ? "disabled" : ""}><i></i></button></div></div>`;
 }
+function boutonDistance(m, quoi, fait, texte, titreFait, titreAFaire) {
+  const occ = etat.occupe[quoi + ":" + m.machine];
+  if (fait && !occ) return `<span class="pastille ok" title="${titreFait}">${texte}</span>`;
+  return `<button class="btn petit" data-${quoi}="${esc(m.machine)}" title="${titreAFaire}" ${occ ? "disabled" : ""}>${occ ? ic("relance", "tourne") : ic(quoi === "reveil" ? "power" : "globe")}${texte}</button>`;
+}
 function pageServeurs() {
   const serveurs = etat.flotte.filter((m) => m.hote);
   let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Serveurs</h1><p class="sous">L'app entre en SSH avec ta clé et parle à la ferme du serveur. Rien n'est ouvert sur internet.</p></div></div>`;
   h += blocFermeLocale();
+  const nouveau = serveurs.find((m) => m.machine === etat.proposerReseau && m.ok);
+  if (nouveau) h += `<div class="bandeau info">${ic("serveur")}<span>${esc(nouveau.machine)} est ajouté. Active l'allumage à distance pour pouvoir le rallumer d'ici, et Tailscale pour le joindre de partout.</span>
+    <button class="btn petit" data-reseau-plus-tard="1">Plus tard</button>${nouveau.reveil ? "" : `<button class="btn petit" data-reveil="${esc(nouveau.machine)}">Allumage à distance</button>`}${nouveau.par_tailscale ? "" : `<button class="btn petit bleu" data-tailscale="${esc(nouveau.machine)}">Installer Tailscale</button>`}</div>`;
   h += `<div class="panneau"><div class="t">${ic("plus")}Ajouter un serveur</div>${formulaireServeur()}</div>`;
   h += `<div class="panneau"><div class="t">${ic("serveur")}Tes serveurs</div><div class="lignes">` +
-    (serveurs.length ? serveurs.map((m) => `<div><span class="pt ${m.ok ? "ok" : "bad"}"></span><b>${esc(m.machine)}</b><code>${pref("masquerIP") ? "••••••••••" : esc(m.hote)}</code>
-      <span class="d">${m.ok ? `${(m.ferme.telephones || []).length} iPhones · CPU ${m.ferme.machine && m.ferme.machine.pourcent != null ? Math.round(m.ferme.machine.pourcent) + " %" : "—"}` : `<span class="bad-t">${esc(m.erreur)}</span>`}</span>
+    (serveurs.length ? serveurs.map((m) => `<div><span class="pt ${m.ok ? "ok" : m.eteinte ? "off" : "bad"}"></span><b>${esc(m.machine)}</b><code>${pref("masquerIP") ? "••••••••••" : esc(m.hote)}</code>
+      <span class="d">${m.ok ? `${(m.ferme.telephones || []).length} iPhones · CPU ${m.ferme.machine && m.ferme.machine.pourcent != null ? Math.round(m.ferme.machine.pourcent) + " %" : "—"}` : m.eteinte ? "éteinte" : `<span class="bad-t">${esc(m.erreur)}</span>`}</span>
+      ${m.ok ? boutonDistance(m, "reveil", m.reveil, "Réveil", "Allumage à distance activé (Wake-on-LAN)", "Activer l'allumage à distance (Wake-on-LAN)") + boutonDistance(m, "tailscale", m.par_tailscale, "Tailscale", "Joint par Tailscale, de partout", "Installer Tailscale pour le joindre de partout") : ""}
+      ${!m.ok && m.eteinte && m.allumable ? `<button class="btn petit bleu" data-allumer="${esc(m.machine)}">${ic("power")}Allumer</button>` : ""}
       <button class="btn" style="padding:6px 9px" data-retirer="${esc(m.machine)}" title="Retirer de l'app">${ic("corbeille")}</button></div>`).join("")
       : `<div class="vide">Aucun serveur pour l'instant.</div>`);
   return h + `</div></div>`;
@@ -1554,7 +1578,7 @@ async function lireFlotte() {
       if (typeof t.verrouille === "boolean" && etat.verrouAvant[cle] !== undefined && etat.verrouAvant[cle] !== t.verrouille) setTimeout(() => lireVignette(t.machine, t.nom), 1200);
       etat.verrouAvant[cle] = t.verrouille;
     }
-    for (const m of etat.flotte) if (m.ok) { etat.vuOk[m.machine] = Date.now(); if (etat.redemarrages[m.machine] && Date.now() - etat.redemarrages[m.machine] > 3000) delete etat.redemarrages[m.machine]; } verifierNotifications(); if (etat.vue === "tel") ouvrirDirect(); if (etat.vue === "flotte" && etat.directCartes) telephones(etat.machine).filter((t) => t.etat === "prêt").slice(0, 12).forEach((t) => ouvrirDirect(t)); } catch (e) { toast(String(e)); }
+    for (const m of etat.flotte) if (m.ok) { etat.vuOk[m.machine] = Date.now(); if (etat.redemarrages[m.machine] && Date.now() - etat.redemarrages[m.machine] > 3000) { delete etat.redemarrages[m.machine]; delete etat.allumages[m.machine]; } } verifierNotifications(); if (etat.vue === "tel") ouvrirDirect(); if (etat.vue === "flotte" && etat.directCartes) telephones(etat.machine).filter((t) => t.etat === "prêt").slice(0, 12).forEach((t) => ouvrirDirect(t)); } catch (e) { toast(String(e)); }
   lireFlotte.enCours = false; if (lireFlotte.n <= 2) trace("flotte reçue " + lireFlotte.n);
   rendre();
 }
@@ -1930,6 +1954,7 @@ function ouvrirMenuServeur(x, y, nom) {
   const tels = telephones(nom), prets = tels.filter((t) => t.etat === "prêt").length;
   const item = (action, icone, texte, actif = true, cls = "") => `<button data-serveur="${action}" class="${cls}" ${actif ? "" : "disabled"}>${ic(icone)}<span>${texte}</span></button>`;
   let h = `<div class="menu-ctx" role="menu"><div class="tete">${esc(nom)}<small>${m.ok ? `${tels.length} iPhone${tels.length > 1 ? "s" : ""} · ${prets} prêt${prets > 1 ? "s" : ""}` : "ferme injoignable"}</small></div>`;
+  if (!m.ok && m.eteinte && !WEB) h += item("allumer", "power", "Allumer", !!m.allumable);
   h += item("voir", "grille", "Voir ses iPhones", m.ok);
   const masques = pref("masquerAttente"), nonMontes = tels.filter(enAttente).length;
   h += item("masquer_attente", masques ? "oeil_ouvert" : "oeil", masques ? "Montrer les iPhones non montés" : `Masquer les iPhones non montés${nonMontes ? ` (${nonMontes})` : ""}`);
@@ -1939,6 +1964,8 @@ function ouvrirMenuServeur(x, y, nom) {
   h += `<hr><div class="titre-sec">Branchements</div>`;
   // Le tunnel go-ios ne sert qu'aux sessions Python (V1) : caché quand la ferme dit qu'aucune ne s'en sert (null)
   h += item("usb_relancer", "usb", "Relancer l'USB") + (m.ferme?.tunnel_go_ios === null ? "" : item("tunnel_relancer", "route", "Relancer le tunnel des iPhones"));
+  if (!WEB && m.hote) h += `<hr><div class="titre-sec">À distance</div>` + item("reveil", "power", m.reveil ? "Allumage à distance : réactiver" : "Activer l'allumage à distance", m.ok)
+    + item("tailscale", "globe", m.par_tailscale ? "Joint par Tailscale" : "Accès de partout (Tailscale)", m.ok && !m.par_tailscale);
   if (!WEB) h += `<hr>` + item("lien_web", "globe", "Copier le lien web", m.ok && !!m.ferme?.site) + item("copier", "copier", "Copier l'adresse SSH", !!m.hote) + item("redemarrer", "power", "Redémarrer le serveur…", true, "danger")
     + (m.hote ? item("supprimer", "corbeille", "Supprimer ce serveur…", true, "danger") : "");
   h += `</div>`;
@@ -1956,9 +1983,53 @@ const ACTIONS_SERVEUR = {
   tunnel_relancer: ["Relancer le tunnel ?", "À faire quand des iPhones restent « en panne » après un rebranchement (adresse du tunnel périmée).", "Relancer"],
   redemarrer: ["Redémarrer le serveur ?", "La machine entière redémarre : ferme, USB et iPhones sont coupés 1 à 2 min.", "Redémarrer"],
 };
+// Allumer une machine éteinte (Wake-on-LAN, depuis ce Mac et par son relais sur son réseau)
+async function allumerMachine(nom) {
+  etat.occupe["allumer:" + nom] = true; rendre();
+  try { toast(await invoke("allumer_machine", { machine: nom }), 7000); etat.redemarrages[nom] = etat.allumages[nom] = Date.now(); }
+  catch (e) { toast(String(e), 8000); }
+  delete etat.occupe["allumer:" + nom]; rendre();
+}
+// Allumage à distance : Wake-on-LAN gardé au démarrage (ethtool installé s'il manque), MAC et relais retenus
+async function activerReveil(nom) {
+  etat.occupe["reveil:" + nom] = true; rendre();
+  try {
+    const r = await invoke("configurer_reveil", { machine: nom });
+    toast(`Allumage à distance activé sur ${nom}${r.relais ? ` : hors de son réseau, le signal passe par ${r.relais}` : ""}. Si elle ne se rallume pas, active « Wake on LAN » dans son BIOS.`, 9000);
+  } catch (e) { toast(String(e), 8000); }
+  delete etat.occupe["reveil:" + nom]; await lireFlotte(); rendre();
+}
+// Tailscale : installé et démarré sur le serveur, connexion au compte dans le navigateur, puis l'app le joint par là
+async function configurerTailscale(nom) {
+  etat.occupe["tailscale:" + nom] = true; rendre();
+  try {
+    let r = await invoke("installer_tailscale", { machine: nom });
+    if (!r.connecte && r.url) {
+      ouvrirLien(r.url);
+      toast(`Ajoute ${nom} à ton compte Tailscale dans le navigateur…`, 15000);
+      const fin = Date.now() + 300000;
+      while (!r.connecte && Date.now() < fin) { await new Promise((ok) => setTimeout(ok, 3000)); r = await invoke("tailscale_etat", { machine: nom }); }
+    }
+    if (!r.connecte) throw new Error(`${nom} n'est pas connectée à Tailscale`);
+    toast(await invoke("passer_tailscale", { machine: nom }), 7000);
+    if (!r.mac_tailscale) setTimeout(() => toast("Installe aussi Tailscale sur ce Mac pour joindre tes serveurs de partout", 12000, { texte: "Télécharger", faire: () => ouvrirLien("https://tailscale.com/download/mac") }), 7200);
+  } catch (e) { toast(String(e.message || e), 9000); }
+  delete etat.occupe["tailscale:" + nom]; await lireFlotte(); rendre();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-allumer],[data-reveil],[data-tailscale],[data-reseau-plus-tard]");
+  if (!b) return;
+  if (b.dataset.allumer) allumerMachine(b.dataset.allumer);
+  else if (b.dataset.reveil) activerReveil(b.dataset.reveil);
+  else if (b.dataset.tailscale) configurerTailscale(b.dataset.tailscale);
+  else { etat.proposerReseau = null; rendre(); }
+});
 async function actionServeur(nom, action) {
   const m = etat.flotte.find((x) => x.machine === nom);
   if (action === "voir") return aller("flotte", { machine: nom });
+  if (action === "allumer") return allumerMachine(nom);
+  if (action === "reveil") return activerReveil(nom);
+  if (action === "tailscale") return configurerTailscale(nom);
   if (action === "masquer_attente") { await garderImagesCartes(); localStorage.setItem("pref:masquerAttente", pref("masquerAttente") ? "non" : "oui"); return rendre(); }
   if (action === "deverrouiller") { const avant = etat.machine; etat.machine = nom; await toutDeverrouiller(); etat.machine = avant; return; }
   if (action === "copier") { await navigator.clipboard.writeText(m.hote); return toast("Adresse SSH copiée"); }
@@ -1980,7 +2051,7 @@ async function actionServeur(nom, action) {
   if (titre && !(await confirmer({ titre, texte, bouton }))) return;
   etat.occupe["serveur:" + nom] = true; rendre();
   const suivi = ["ferme_relancer", "ferme_demarrer", "usb_relancer", "tunnel_relancer"].includes(action) ? suivreFerme(nom, action) : null;
-  try { const texte = await invoke("serveur_action", { machine: nom, action }); suivi ? suivi.repondu(texte) : toast(texte, 6000); }
+  try { const texte = await invoke("serveur_action", { machine: nom, action }); suivi ? suivi.repondu(texte) : toast(texte, 6000); if (action === "redemarrer") etat.redemarrages[nom] = Date.now(); }
   catch (err) { suivi ? suivi.echec(String(err)) : toast(String(err), 7000); }
   delete etat.occupe["serveur:" + nom];
   await lireFlotte(); rendre();
@@ -2537,7 +2608,7 @@ document.addEventListener("submit", async (ev) => {
   const bouton = ev.target.querySelector("button[type=submit]");
   if (ev.target.id === "ajout") {
     bouton.disabled = true; bouton.textContent = "Connexion SSH…";
-    try { const r = await invoke("ajouter_serveur", { nom: f.get("nom"), hote: f.get("hote") }); toast(`${f.get("nom")} ajouté : ${r.iphones} iPhone(s)`); document.activeElement.blur(); ev.target.reset(); lireOutils(); }
+    try { const r = await invoke("ajouter_serveur", { nom: f.get("nom"), hote: f.get("hote") }); toast(`${f.get("nom")} ajouté : ${r.iphones} iPhone(s)`); etat.proposerReseau = String(f.get("nom")).trim(); document.activeElement.blur(); ev.target.reset(); lireOutils(); }
     catch (e) { toast(String(e), 8000); }
     bouton.disabled = false; bouton.textContent = "Vérifier et ajouter";
     lireFlotte();

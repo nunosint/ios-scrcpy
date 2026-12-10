@@ -26,6 +26,21 @@ struct Machine {
     /// Fichier du jeton de la ferme, sur la machine
     #[serde(default = "jeton_defaut")]
     fichier_jeton: String,
+    /// Allumage à distance (Wake-on-LAN), réglé depuis l'app quand la machine est allumée
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reveil: Option<Reveil>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Reveil {
+    /// Adresse MAC de sa carte réseau
+    mac: String,
+    /// Autre machine de la liste, sur le même réseau local : elle relaie le signal quand ce Mac n'y est pas
+    #[serde(default)]
+    relais: String,
+    /// Son adresse Tailscale
+    #[serde(default)]
+    tailscale: String,
 }
 
 fn port_defaut() -> u16 {
@@ -204,7 +219,7 @@ fn machine(nom: &str) -> Result<Machine, String> {
 }
 
 fn toutes_machines() -> Vec<Machine> {
-    let mut m = vec![Machine { nom: "Ce Mac".into(), hote: String::new(), port_api: 8700, fichier_jeton: jeton_defaut() }];
+    let mut m = vec![Machine { nom: "Ce Mac".into(), hote: String::new(), port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None }];
     m.extend(lire_machines());
     m
 }
@@ -215,16 +230,279 @@ async fn flotte(etat: tauri::State<'_, Etat>) -> Result<Value, String> {
     let machines = toutes_machines();
     let lectures = machines.iter().map(|m| etat.appel(m, reqwest::Method::GET, "ferme", None));
     let resultats = futures::future::join_all(lectures).await;
-    Ok(Value::Array(
-        machines
-            .iter()
-            .zip(resultats)
-            .map(|(m, r)| match r {
-                Ok(f) => json!({"machine": m.nom, "hote": m.hote, "ok": true, "ferme": f}),
-                Err(e) => json!({"machine": m.nom, "hote": m.hote, "ok": false, "erreur": e}),
-            })
-            .collect(),
-    ))
+    // ferme injoignable : la machine est-elle éteinte (Tailscale hors ligne, SSH fermé) ?
+    let suites = machines.iter().zip(resultats).map(|(m, r)| async move {
+        match r {
+            Ok(f) => {
+                let par_tailscale = m.hote.rsplit('@').next().is_some_and(|h| h.starts_with("100.")) || adresse_ssh(&m.hote).await.starts_with("100.");
+                json!({"machine": m.nom, "hote": m.hote, "ok": true, "ferme": f, "reveil": m.reveil.is_some(), "par_tailscale": !m.hote.is_empty() && par_tailscale})
+            }
+            Err(e) => {
+                let (eteinte, adresse) = if m.hote.is_empty() { (false, String::new()) } else { machine_eteinte(m).await };
+                let allumable = eteinte && (m.reveil.is_some() || mac_arp(&adresse).await.is_some());
+                json!({"machine": m.nom, "hote": m.hote, "ok": false, "erreur": e, "eteinte": eteinte, "allumable": allumable, "reveil": m.reveil.is_some()})
+            }
+        }
+    });
+    Ok(Value::Array(futures::future::join_all(suites).await))
+}
+
+/// Adresse réelle d'un hôte SSH (alias de ~/.ssh/config résolu), gardée 5 min
+async fn adresse_ssh(hote: &str) -> String {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (std::time::Instant, String)>>> = std::sync::LazyLock::new(Default::default);
+    if let Some((t, a)) = CACHE.lock().unwrap().get(hote) {
+        if t.elapsed() < Duration::from_secs(300) {
+            return a.clone();
+        }
+    }
+    let sortie = tokio::time::timeout(Duration::from_secs(3), Command::new("ssh").args(["-G", hote]).stdin(Stdio::null()).output()).await;
+    let Ok(Ok(o)) = sortie else { return String::new() };
+    let a = String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(str::to_owned)).unwrap_or_default();
+    CACHE.lock().unwrap().insert(hote.to_owned(), (std::time::Instant::now(), a.clone()));
+    a
+}
+
+fn tailscale_bin() -> &'static str {
+    ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap_or("tailscale")
+}
+
+/// Ce que Tailscale sait d'une machine (par son nom ou ses adresses) : en ligne ou non ; None si inconnue
+async fn tailscale_en_ligne(noms: &[&str], adresses: &[&str]) -> Option<bool> {
+    let o = tokio::time::timeout(Duration::from_secs(3), Command::new(tailscale_bin()).args(["status", "--json"]).stdin(Stdio::null()).output()).await.ok()?.ok()?;
+    let v: Value = serde_json::from_slice(&o.stdout).ok()?;
+    let noms: Vec<String> = noms.iter().filter(|n| !n.is_empty()).map(|n| n.to_lowercase()).collect();
+    v["Peer"].as_object()?.values().find_map(|p| {
+        let hote = p["HostName"].as_str().unwrap_or("").to_lowercase();
+        let dns = p["DNSName"].as_str().unwrap_or("").split('.').next().unwrap_or("").to_lowercase();
+        let ips: Vec<&str> = p["TailscaleIPs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        let lui = noms.iter().any(|n| *n == hote || *n == dns) || adresses.iter().any(|a| !a.is_empty() && ips.contains(a));
+        if lui { p["Online"].as_bool() } else { None }
+    })
+}
+
+async fn port_ssh_ouvert(adresse: &str) -> bool {
+    !adresse.is_empty() && matches!(tokio::time::timeout(Duration::from_millis(1500), tokio::net::TcpStream::connect((adresse, 22))).await, Ok(Ok(_)))
+}
+
+/// Éteinte : ni Tailscale ni SSH ne la voient. Renvoie aussi son adresse.
+async fn machine_eteinte(m: &Machine) -> (bool, String) {
+    let adresse = adresse_ssh(&m.hote).await;
+    let nom_ssh = m.hote.rsplit('@').next().unwrap_or(&m.hote);
+    let ts = m.reveil.as_ref().map(|r| r.tailscale.as_str()).unwrap_or("");
+    if tailscale_en_ligne(&[&m.nom, nom_ssh], &[&adresse, ts]).await == Some(true) {
+        return (false, adresse);
+    }
+    (!adresse.is_empty() && !port_ssh_ouvert(&adresse).await, adresse)
+}
+
+/// Adresse MAC d'une machine du réseau local, d'après le cache ARP de ce Mac
+async fn mac_arp(adresse: &str) -> Option<String> {
+    if adresse.parse::<std::net::Ipv4Addr>().is_err() {
+        return None;
+    }
+    let o = tokio::time::timeout(Duration::from_secs(2), Command::new("/usr/sbin/arp").args(["-n", adresse]).stdin(Stdio::null()).output()).await.ok()?.ok()?;
+    let t = String::from_utf8_lossy(&o.stdout).to_string();
+    let mac = t.split(" at ").nth(1)?.split_whitespace().next()?.to_owned();
+    mac_octets(&mac).ok().map(|_| mac)
+}
+
+fn mac_octets(mac: &str) -> Result<Vec<u8>, String> {
+    let o: Vec<u8> = mac.split([':', '-']).filter_map(|x| u8::from_str_radix(x, 16).ok()).collect();
+    if o.len() == 6 && mac.split([':', '-']).count() == 6 { Ok(o) } else { Err(format!("adresse MAC invalide : {mac}")) }
+}
+
+/// Adresse de diffusion /24 d'une adresse IPv4 privée (192.168.1.229 → 192.168.1.255)
+fn diffusion(adresse: &str) -> Option<String> {
+    let ip: std::net::Ipv4Addr = adresse.parse().ok()?;
+    let o = ip.octets();
+    ip.is_private().then(|| format!("{}.{}.{}.255", o[0], o[1], o[2]))
+}
+
+/// Allume une machine éteinte : paquet Wake-on-LAN depuis ce Mac, et par son relais (via Tailscale) s'il y en a un.
+#[tauri::command]
+async fn allumer_machine(machine: String) -> Result<String, String> {
+    let m = self::machine(&machine)?;
+    let adresse = adresse_ssh(&m.hote).await;
+    let r = m.reveil.clone().unwrap_or_default();
+    let mac = if !r.mac.is_empty() { r.mac.clone() } else {
+        mac_arp(&adresse).await.ok_or("adresse MAC inconnue : configure l'allumage à distance la prochaine fois qu'elle est allumée")?
+    };
+    let octets = mac_octets(&mac)?;
+    let paquet: Vec<u8> = [vec![0xffu8; 6], octets.repeat(16)].concat();
+    let mut cibles = vec!["255.255.255.255".to_owned()];
+    cibles.extend(diffusion(&adresse));
+    let mut par = Vec::new();
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        let _ = sock.set_broadcast(true);
+        let mut un = false;
+        for c in &cibles {
+            for port in [9u16, 7] {
+                un |= sock.send_to(&paquet, (c.as_str(), port)).is_ok();
+            }
+        }
+        if un {
+            par.push("ce Mac".to_owned());
+        }
+    }
+    if let Ok(relais) = self::machine(&r.relais) {
+        let hex = mac.replace([':', '-'], "");
+        let script = format!(
+            "python3 -c \"import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1);p=bytes.fromhex('ff'*6+'{hex}'*16);[s.sendto(p,(a,9)) for a in {cibles:?}]\""
+        );
+        let fait = tokio::time::timeout(Duration::from_secs(12), ssh(&relais.hote).arg(script).output()).await;
+        if matches!(fait, Ok(Ok(ref o)) if o.status.success()) {
+            par.push(relais.nom.clone());
+        }
+    }
+    if par.is_empty() {
+        return Err("le signal de réveil n'a pas pu partir".into());
+    }
+    Ok(format!("Signal de réveil envoyé à {} (par {}) : elle démarre en 30 s à 1 min", m.nom, par.join(" et ")))
+}
+
+/// Règle l'allumage à distance d'une machine allumée : Wake-on-LAN gardé au démarrage, MAC, relais sur
+/// son réseau local, adresse Tailscale. Installe ethtool s'il manque (apt).
+#[tauri::command]
+async fn configurer_reveil(machine: String) -> Result<Value, String> {
+    let mut m = self::machine(&machine)?;
+    if m.hote.is_empty() {
+        return Err("pas pour ce Mac".into());
+    }
+    const SCRIPT: &str = r#"IF=$(ip route show default | awk '{print $5; exit}')
+echo "if=$IF"; echo "mac=$(cat /sys/class/net/$IF/address)"; echo "ip=$(ip -4 -o addr show $IF | awk '{print $4; exit}')"
+echo "ts=$(tailscale ip -4 2>/dev/null | head -1)"
+command -v ethtool >/dev/null || { command -v apt-get >/dev/null && sudo -n env DEBIAN_FRONTEND=noninteractive timeout 120 apt-get install -y -q ethtool >/dev/null 2>&1; }
+printf '[Unit]
+Description=Allumage a distance (Wake-on-LAN, scx)
+After=network.target
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "echo enabled > /sys/class/net/%s/device/power/wakeup 2>/dev/null; command -v ethtool >/dev/null && ethtool -s %s wol g; true"
+[Install]
+WantedBy=multi-user.target
+' "$IF" "$IF" | sudo -n tee /etc/systemd/system/scx-reveil.service >/dev/null && sudo -n systemctl daemon-reload && sudo -n systemctl enable --now scx-reveil.service >/dev/null 2>&1 && echo "service=ok"
+command -v ethtool >/dev/null && echo "wol=$(sudo -n ethtool $IF 2>/dev/null | awk -F': ' '/^[[:space:]]*Wake-on/{print $2}')""#;
+    let sortie = tokio::time::timeout(Duration::from_secs(150), ssh(&m.hote).arg(SCRIPT).output())
+        .await
+        .map_err(|_| format!("{} ne répond pas en SSH", m.nom))?
+        .map_err(|e| e.to_string())?;
+    let texte = String::from_utf8_lossy(&sortie.stdout).to_string();
+    let champ = |k: &str| texte.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or("").trim().to_owned();
+    let (interface, mac, ip, ts) = (champ("if"), champ("mac"), champ("ip"), champ("ts"));
+    mac_octets(&mac).map_err(|_| format!("{} : carte réseau introuvable", m.nom))?;
+    // relais : une autre machine de la liste sur le même réseau local (de préférence jointe par Tailscale)
+    let reseau = |cidr: &str| -> Option<(u32, u32)> {
+        let (a, n) = cidr.split_once('/')?;
+        let (a, n): (std::net::Ipv4Addr, u32) = (a.parse().ok()?, n.parse().ok()?);
+        let masque = if n == 0 { 0 } else { u32::MAX << (32 - n.min(32)) };
+        Some((u32::from(a) & masque, masque))
+    };
+    let mut relais = String::new();
+    if let Some((net, masque)) = reseau(&ip) {
+        let autres: Vec<Machine> = lire_machines().into_iter().filter(|x| x.nom != m.nom && !x.hote.is_empty()).collect();
+        let essais = autres.iter().map(|x| async move {
+            let o = tokio::time::timeout(Duration::from_secs(8), ssh(&x.hote).arg("command -v python3 >/dev/null && ip -4 -o addr show | awk '{print $4}'").output()).await;
+            let Ok(Ok(o)) = o else { return None };
+            let meme = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().split_once('/')).any(|(a, _)| a.parse::<std::net::Ipv4Addr>().is_ok_and(|a| u32::from(a) & masque == net));
+            if !meme {
+                return None;
+            }
+            let par_tailscale = adresse_ssh(&x.hote).await.starts_with("100.");
+            Some((par_tailscale, x.nom.clone()))
+        });
+        let mut ok: Vec<(bool, String)> = futures::future::join_all(essais).await.into_iter().flatten().collect();
+        ok.sort_by_key(|(t, _)| !*t);
+        relais = ok.into_iter().next().map(|(_, n)| n).unwrap_or_default();
+    }
+    m.reveil = Some(Reveil { mac: mac.clone(), relais: relais.clone(), tailscale: ts.clone() });
+    let mut machines = lire_machines();
+    if let Some(x) = machines.iter_mut().find(|x| x.nom == m.nom) {
+        x.reveil = m.reveil.clone();
+    }
+    ecrire_machines(&machines)?;
+    let adresse = adresse_ssh(&m.hote).await;
+    Ok(json!({
+        "interface": interface, "mac": mac, "ip": ip, "relais": relais, "tailscale": ts,
+        "service": champ("service") == "ok", "wol": champ("wol"),
+        "adresse": adresse, "par_tailscale": adresse.starts_with("100."),
+    }))
+}
+
+/// Installe Tailscale sur un serveur (script officiel) et le démarre. S'il faut l'ajouter au compte Tailscale,
+/// renvoie le lien de connexion à ouvrir ; `tailscale_etat` suit ensuite la connexion.
+#[tauri::command]
+async fn installer_tailscale(machine: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    const SCRIPT: &str = r#"command -v tailscale >/dev/null || curl -fsSL --max-time 120 https://tailscale.com/install.sh | sudo -n sh >/dev/null 2>&1
+command -v tailscale >/dev/null || { echo "erreur=installation de Tailscale impossible"; exit 0; }
+sudo -n systemctl enable --now tailscaled >/dev/null 2>&1
+sudo -n tailscale status >/dev/null 2>&1 || sudo -n tailscale up --timeout=6s >/dev/null 2>&1
+true"#;
+    let sortie = tokio::time::timeout(Duration::from_secs(240), ssh(&m.hote).arg(SCRIPT).output())
+        .await
+        .map_err(|_| format!("{} : installation trop longue", m.nom))?
+        .map_err(|e| e.to_string())?;
+    let texte = String::from_utf8_lossy(&sortie.stdout);
+    if let Some(e) = texte.lines().find_map(|l| l.strip_prefix("erreur=")) {
+        return Err(format!("{} : {e}", m.nom));
+    }
+    tailscale_etat(machine).await
+}
+
+/// État de Tailscale sur un serveur : connecté (avec son adresse) ou en attente de connexion (avec le lien).
+#[tauri::command]
+async fn tailscale_etat(machine: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    let sortie = tokio::time::timeout(Duration::from_secs(20), ssh(&m.hote).arg("sudo -n tailscale status --json 2>/dev/null || tailscale status --json").output())
+        .await
+        .map_err(|_| format!("{} ne répond pas en SSH", m.nom))?
+        .map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&sortie.stdout).map_err(|_| format!("{} : Tailscale n'est pas installé", m.nom))?;
+    let ip = v["Self"]["TailscaleIPs"].as_array().and_then(|a| a.iter().filter_map(|x| x.as_str()).find(|x| x.contains('.'))).unwrap_or("").to_owned();
+    Ok(json!({
+        "etat": v["BackendState"], "connecte": v["BackendState"] == "Running", "url": v["AuthURL"], "ip": ip,
+        "mac_tailscale": std::path::Path::new(tailscale_bin()).exists(),
+    }))
+}
+
+/// Joint la machine par son adresse Tailscale (de partout) au lieu de son adresse locale.
+#[tauri::command]
+async fn passer_tailscale(etat: tauri::State<'_, Etat>, machine: String) -> Result<String, String> {
+    let m = self::machine(&machine)?;
+    let mut ts = m.reveil.as_ref().map(|r| r.tailscale.clone()).unwrap_or_default();
+    if ts.is_empty() {
+        ts = tailscale_etat(machine.clone()).await?["ip"].as_str().unwrap_or("").to_owned();
+    }
+    if ts.is_empty() {
+        return Err(format!("{} n'est pas encore connectée à Tailscale", m.nom));
+    }
+    let o = tokio::time::timeout(Duration::from_secs(3), Command::new("ssh").args(["-G", &m.hote]).stdin(Stdio::null()).output()).await.map_err(|_| "ssh -G")?.map_err(|e| e.to_string())?;
+    let utilisateur = String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("user ").map(str::to_owned)).unwrap_or_default();
+    let hote = if utilisateur.is_empty() { ts.clone() } else { format!("{utilisateur}@{ts}") };
+    // même machine, jointe par le réseau Tailscale : sa clé d'hôte est acceptée à la première connexion
+    let essai = tokio::time::timeout(
+        Duration::from_secs(15),
+        Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", &hote, "true"]).stdin(Stdio::null()).output(),
+    )
+    .await
+    .map_err(|_| format!("{hote} ne répond pas en SSH"))?
+    .map_err(|e| e.to_string())?;
+    if !essai.status.success() {
+        return Err(format!("{hote} : {}", String::from_utf8_lossy(&essai.stderr).trim().lines().last().unwrap_or("échec SSH")));
+    }
+    let mut machines = lire_machines();
+    if let Some(x) = machines.iter_mut().find(|x| x.nom == m.nom) {
+        x.hote = hote.clone();
+        if let Some(r) = x.reveil.as_mut() {
+            r.tailscale = ts.clone();
+        }
+    }
+    ecrire_machines(&machines)?;
+    etat.liaisons.lock().await.remove(&m.nom);
+    Ok(format!("{} est jointe par Tailscale ({hote}) : de partout", m.nom))
 }
 
 /// ouvrir, fermer, deverrouiller, verrouiller, relancer (WDA), tester, bouton (accueil, apps, volume)
@@ -932,7 +1210,7 @@ async fn ajouter_serveur(etat: tauri::State<'_, Etat>, nom: String, hote: String
     if machines.iter().any(|m| m.nom == nom) || nom == "Ce Mac" {
         return Err(format!("« {nom} » existe déjà"));
     }
-    let m = Machine { nom, hote, port_api: 8700, fichier_jeton: jeton_defaut() };
+    let m = Machine { nom, hote, port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None };
     let ferme = etat.appel(&m, reqwest::Method::GET, "ferme", None).await?;
     machines.push(m);
     ecrire_machines(&machines)?;
@@ -1022,7 +1300,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil
         ])
