@@ -19,10 +19,6 @@ pub struct LockdownClient {
     /// The underlying device connection with established lockdown service
     pub idevice: crate::Idevice,
     pub session_id: Option<String>,
-    /// Escrow keybag of the pairing record used by `start_session` (local change: presented on every
-    /// `start_service`, as Apple's tools do, so a locked iPhone that was unlocked once since boot still
-    /// starts its services instead of answering « device is locked »).
-    pub escrow_bag: Option<Vec<u8>>,
 }
 
 #[cfg(feature = "rsd")]
@@ -77,7 +73,6 @@ impl LockdownClient {
         Self {
             idevice,
             session_id: None,
-            escrow_bag: None,
         }
     }
 
@@ -252,7 +247,6 @@ impl LockdownClient {
         if self.idevice.socket.is_none() {
             return Err(IdeviceError::NoEstablishedConnection);
         }
-        self.escrow_bag = pairing_file.escrow_bag.clone();
 
         let legacy = self
             .get_value(Some("ProductVersion"), None)
@@ -348,8 +342,7 @@ impl LockdownClient {
         &mut self,
         identifier: impl Into<String>,
     ) -> Result<(u16, bool), IdeviceError> {
-        let bag = self.escrow_bag.clone();
-        self.start_service_with_escrow(identifier, bag).await
+        self.start_service_with_escrow(identifier, None).await
     }
 
     /// Requests to start a service, optionally presenting an escrow keybag so the device unlocks
