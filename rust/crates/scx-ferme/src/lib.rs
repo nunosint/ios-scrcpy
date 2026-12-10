@@ -158,6 +158,9 @@ pub struct Telephone {
     sans_flux_coredevice: std::sync::atomic::AtomicBool,
     /// Mode vidéo avec lequel la session en cours a été lancée (l'app affiche celui-là, pas un mode recalculé)
     video_lancee: Mutex<Option<String>>,
+    /// Vu sur l'USB depuis le démarrage de la ferme : sinon, absent, il est « débranché » tout de suite
+    /// (pas « recherche » à chaque ouverture de l'app pour un iPhone rangé)
+    vu_usb: std::sync::atomic::AtomicBool,
 }
 
 struct Etat {
@@ -558,6 +561,7 @@ impl Chef {
             dernier_test: Mutex::new(Value::Null),
             sans_flux_coredevice: std::sync::atomic::AtomicBool::new(false),
             video_lancee: Mutex::new(None),
+            vu_usb: std::sync::atomic::AtomicBool::new(false),
             nom: Mutex::new(nom),
             udid,
             port_voulu: port,
@@ -1897,7 +1901,7 @@ impl Telephone {
                 // débranché ou redémarré (mise à jour d'iOS…) : CoreDevice sera réessayé à son retour
                 self.sans_flux_coredevice.store(false, std::sync::atomic::Ordering::Relaxed);
                 let absent = *self.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
-                if absent.elapsed() >= GRACE_USB {
+                if absent.elapsed() >= GRACE_USB || !self.vu_usb.load(std::sync::atomic::Ordering::Relaxed) {
                     self.regler("débranché", "absent de l'USB : s'il vient de redémarrer, déverrouille-le une fois avec le code (iOS coupe l'USB avant) ; sinon rebranche-le (câble, hub)");
                 } else if self.etat.lock().unwrap().etat != "débranché" {
                     self.regler("recherche", "pas vu sur l'USB, on attend quelques secondes");
@@ -1906,6 +1910,7 @@ impl Telephone {
                 continue;
             }
             self.etat.lock().unwrap().absent_depuis = None;
+            self.vu_usb.store(true, std::sync::atomic::Ordering::Relaxed);
             // En attente d'Apple, l'iPhone tourne quand même : sans WDA signé, video_effective prend CoreDevice ou
             // des captures.
             let (attente, panne) = {
