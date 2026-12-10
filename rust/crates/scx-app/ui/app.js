@@ -1280,25 +1280,47 @@ function etapeVerification() {
 }
 
 // ---------------------------------------------------------------- tutoriels
+const tutoFaits = () => (etat.tutoFaits ||= JSON.parse(localStorage.getItem("tutoFaits") || "{}"));
+const cleTuto = (e) => `${etat.tuto.os}:${etat.tuto.compte}:${e.titre}`;
 function pageTutoriels() {
-  const b = (g, v, texte, sous) => `<button data-tuto="${g}:${v}" class="${etat.tuto[g] === v ? "actif" : ""}"><b>${texte}</b>${sous ? `<small>${sous}</small>` : ""}</button>`;
+  const b = (g, v, texte) => `<button data-tuto="${g}:${v}" class="${etat.tuto[g] === v ? "actif" : ""}">${texte}</button>`;
   if (!["mac", "linux"].includes(etat.tuto.os)) etat.tuto.os = "mac";
-  const t = tutoriel(etat.tuto.os, etat.tuto.compte);
-  let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Tutoriels</h1><p class="sous">Installer ios-scrcpy et brancher ses iPhones, pas à pas.</p></div></div>
-    <div class="selecteurs"><div class="onglets">${b("os", "mac", "Mac", "ton ordinateur")}${b("os", "linux", "Serveur Linux", "là où sont branchés les iPhones")}</div>
-    <div class="onglets">${b("compte", "avec", "Compte développeur", "99 $ par an · automatique")}${b("compte", "sans", "Compte gratuit", "signature à la main chaque semaine")}</div></div>
-    <div class="tuto-tete"><div><h2>${esc(t.titre)}</h2><p>${esc(t.resume)}</p></div><span class="pastille neutre">${t.etapes.length} étapes</span></div><ol class="pas-a-pas">`;
-  t.etapes.forEach((e, i) => {
-    h += `<li><span class="rond">${i + 1}</span><div class="carte-etape">
-      <div class="t">${esc(e.titre)}${e.duree ? `<span class="duree">${ic("horloge")}${esc(e.duree)}</span>` : ""}</div>
-      <p>${esc(e.texte)}</p>
-      ${e.code ? `<div class="commande"><pre class="selectionnable">${esc(e.code)}</pre><button class="btn" data-copier="${esc(e.code)}" title="Copier">${ic("copier")}</button></div>` : ""}
-      ${e.note ? `<div class="note ${e.ton === "warn" ? "" : "info"}">${esc(e.note)}</div>` : ""}
-      ${e.vue || e.lien ? `<div class="liens">${e.vue ? `<button class="btn bleu" data-vue="${e.vue[1]}" ${e.vue[2] != null ? `data-etape="${e.vue[2]}"` : ""}>${esc(e.vue[0])}</button>` : ""}${e.lien ? `<button class="btn" data-lien="${esc(e.lien[1])}">${ic("direct")}${esc(e.lien[0])}</button>` : ""}</div>` : ""}
-    </div></li>`;
+  const t = tutoriel(etat.tuto.os, etat.tuto.compte), faits = tutoFaits();
+  const n = t.etapes.length, i = Math.min(Math.max(etat.tuto.i || 0, 0), n - 1), e = t.etapes[i];
+  const nb = t.etapes.filter((x) => faits[cleTuto(x)]).length;
+  let liste = "", groupe = "";
+  t.etapes.forEach((x, k) => {
+    if (x.groupe !== groupe) { groupe = x.groupe; liste += `<div class="groupe-tuto">${esc(groupe)}</div>`; }
+    const f = faits[cleTuto(x)];
+    liste += `<a data-tuto-i="${k}" class="${k === i ? "actif" : f ? "fait" : ""}"><span class="num ${f ? "ok" : k === i ? "actif" : ""}">${f ? ic("coche") : k + 1}</span>${esc(x.titre)}</a>`;
   });
-  return h + `</ol>`;
+  const chemin = e.chemin ? `<div class="chemin-tuto">${e.chemin.map((c) => `<span>${esc(c)}</span>`).join(ic("chevron", "sep"))}${e.valeur ? `${ic("chevron", "sep")}<span class="valeur">${esc(e.valeur)}</span>` : ""}</div>` : "";
+  const code = e.code ? `<div class="commande"><pre class="selectionnable">${esc(e.code)}</pre><button class="btn" data-copier="${esc(e.code)}" title="Copier">${ic("copier")}</button></div>` : "";
+  const liens = e.vue || e.lien ? `<div class="liens">${e.vue ? `<button class="btn bleu" data-vue="${e.vue[1]}" ${e.vue[2] != null ? `data-etape="${e.vue[2]}"` : ""}>${esc(e.vue[0])}</button>` : ""}${e.lien ? `<button class="btn" data-lien="${esc(e.lien[1])}">${ic("direct")}${esc(e.lien[0])}</button>` : ""}</div>` : "";
+  const fait = faits[cleTuto(e)];
+  return `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Tutoriels</h1></div>
+    <div class="segments-tuto"><div class="segment">${b("os", "mac", "Mac")}${b("os", "linux", "Serveur Linux")}</div><div class="segment">${b("compte", "avec", "Compte développeur")}${b("compte", "sans", "Compte gratuit")}</div></div></div>
+    <div class="assistant tuto"><div class="etapes"><h3>${esc(t.titre)}</h3><div class="avance"><div class="jauge"><i style="width:${(nb / n) * 100}%"></i></div><span>${nb} sur ${n} faites</span></div>${liste}</div>
+    <div class="contenu"><div class="defile-assistant carte-tuto">
+      <div class="pas">${esc(e.groupe)} · ${i + 1} sur ${n}${e.duree ? ` · ${esc(e.duree)}` : ""}</div>
+      <div class="icone-tuto">${ic(e.ic || "info")}</div>
+      <h2>${esc(e.titre)}</h2><p class="court-tuto">${esc(e.court)}</p>
+      ${chemin}${code}${liens}
+      ${e.plus ? `<details class="plus-tuto"><summary>En savoir plus</summary><p>${esc(e.plus)}</p></details>` : ""}
+    </div><div class="actions">${i > 0 ? `<button class="btn" data-tuto-i="${i - 1}">Retour</button>` : "<span></span>"}<button class="btn ${fait ? "" : "prim"}" data-tuto-fait="${i}">${fait ? ic("coche") + "Fait" : i < n - 1 ? "C'est fait, suivant" : "C'est fait"}</button></div></div></div>`;
 }
+document.addEventListener("click", (ev) => {
+  const a = ev.target.closest("[data-tuto-i],[data-tuto-fait]");
+  if (!a) return;
+  const t = tutoriel(etat.tuto.os, etat.tuto.compte);
+  if (a.dataset.tutoI !== undefined) etat.tuto.i = +a.dataset.tutoI;
+  else {
+    const k = +a.dataset.tutoFait, e = t.etapes[k], f = tutoFaits(), c = cleTuto(e);
+    if (f[c]) delete f[c]; else { f[c] = true; if (k < t.etapes.length - 1) etat.tuto.i = k + 1; }
+    localStorage.setItem("tutoFaits", JSON.stringify(f));
+  }
+  rendre();
+});
 
 // ---------------------------------------------------------------- rendu
 const PAGES = { flotte: pageFlotte, traiter: pageTraiter, arrivee: pageArrivee, tel: pageTel, serveurs: pageServeurs, apple: pageApple, codes: pageCodes, assistant: pageAssistant, tutoriels: pageTutoriels, parametres: pageParametres, apple: () => { etat.onglet = "apple"; etat.vue = "parametres"; return pageParametres(); }, codes: () => { etat.onglet = "codes"; etat.vue = "parametres"; return pageParametres(); }, serveurs: () => { etat.onglet = "serveurs"; etat.vue = "parametres"; return pageParametres(); } };
@@ -2695,7 +2717,7 @@ document.addEventListener("click", async (ev) => {
   if (d.g) return faireGeste(etat.machine, etat.tel, d.g, d.nom ? { nom: d.nom } : {});
   if (d.tester) return faireGeste(d.m, d.tester, "tester");
   if (d.retirer) { await invoke("retirer_serveur", { nom: d.retirer }); toast(`${d.retirer} retiré de l'app`); return lireFlotte(); }
-  if (d.tuto) { const [g, v] = d.tuto.split(":"); etat.tuto[g] = v; return rendre(); }
+  if (d.tuto) { const [g, v] = d.tuto.split(":"); etat.tuto[g] = v; etat.tuto.i = 0; return rendre(); }
   if (d.creerCertificat !== undefined) {
     toast("Création du certificat chez Apple…");
     try { const c = await invoke("creer_certificat"); toast(`Certificat créé : ${c.nom}`); } catch (e) { toast(String(e), 7000); }
