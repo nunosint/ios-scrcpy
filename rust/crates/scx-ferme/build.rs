@@ -6,5 +6,6 @@ fn main() {
         println!("cargo:rerun-if-changed=../{c}");
     }
     println!("cargo:rerun-if-changed=../../Cargo.lock");
+    println!("cargo:rerun-if-changed=../../vendor");
     println!("cargo:rustc-env=SCX_EMPREINTE={}", empreinte_ferme(&racine));
 }

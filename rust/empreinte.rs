@@ -19,6 +19,8 @@ fn empreinte_ferme(racine: &std::path::Path) -> String {
     for c in CRATES_FERME {
         fichiers(&racine.join("crates").join(c), &mut liste);
     }
+    // copies locales de bibliothèques (idevice corrigé) : elles changent aussi le binaire
+    fichiers(&racine.join("vendor"), &mut liste);
     liste.push(racine.join("Cargo.lock"));
     let mut cles: Vec<(String, std::path::PathBuf)> = liste.into_iter().map(|p| (p.strip_prefix(racine).unwrap_or(&p).to_string_lossy().replace('\\', "/"), p)).collect();
     cles.sort();
