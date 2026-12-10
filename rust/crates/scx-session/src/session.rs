@@ -269,8 +269,19 @@ impl Session {
         match nom {
             "deverrouiller" => {
                 // réveil, glissé vers le haut (iPhone sans bouton), puis le code s'il est connu
-                hid.bouton("accueil").await?;
                 let home = self.bouton_home.load(Ordering::Relaxed);
+                // Écran éteint avant l'appui ? Une capture CoreDevice part tout de suite : noire, elle revient en
+                // ~0,1 s (petite image) ; allumé, elle met ~0,5 s et on ne l'attend pas.
+                let avant = if home && !self.wda_actif() {
+                    let e = self.ecran.clone();
+                    Some(tokio::spawn(async move {
+                        let png = e.png().await.ok()?;
+                        Some(image::load_from_memory(&png).ok()?.to_luma8().pixels().map(|p| p.0[0]).max().unwrap_or(0) < 12)
+                    }))
+                } else {
+                    None
+                };
+                hid.bouton("accueil").await?;
                 if home {
                     // « Appuyez sur le bouton principal pour déverrouiller » : le 1er appui allume, le 2e ouvre
                     // « Touch ID / Utiliser le code » (mesuré sur un SE 3 : à 150 ms le 2e appui est perdu, 400 passe)
@@ -293,7 +304,13 @@ impl Session {
                 // mesuré sur un SE 3 : un chiffre tapé juste après le 2e appui (400 ms après le 1er) compte ;
                 // 300 ms après le 1er, le pavé s'ouvre mais le chiffre se perd. Petite marge.
                 if home {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    // mesuré sur un SE 3 (A0401E) parti écran éteint : à 150 ms, l'invite n'est pas prête et les 4
+                    // premiers chiffres se perdent. Écran déjà allumé, 150 ms suffisent.
+                    let eteint = match avant {
+                        Some(t) => matches!(tokio::time::timeout(Duration::from_millis(150), t).await, Ok(Ok(Some(true)))),
+                        None => false,
+                    };
+                    tokio::time::sleep(Duration::from_millis(if eteint { 750 } else { 150 })).await;
                 }
                 let mut touches = None;
                 if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
