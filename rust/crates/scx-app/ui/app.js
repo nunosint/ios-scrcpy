@@ -53,6 +53,12 @@ const I = {
   ouvert: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
   livre: '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
   fusee: '<path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09"/><path d="M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05"/>',
+  puce: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  peinture: '<path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/>',
+  disque: '<line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/>',
+  etiquette: '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+  usine: '<path d="M12 16h.01"/><path d="M16 16h.01"/><path d="M3 19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a.5.5 0 0 0-.769-.422l-4.462 2.844A.5.5 0 0 1 15 10.5v-2a.5.5 0 0 0-.769-.422L9.77 10.922A.5.5 0 0 1 9 10.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2z"/><path d="M8 16h.01"/>',
+  codebarre: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 7v10"/><path d="M12 7v10"/><path d="M17 7v10"/>',
   tel: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
   maison: '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   apps: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
@@ -189,6 +195,22 @@ function lignesDetails(d) {
   if (d.fabrication) l.push(["Fabriqué", esc(d.fabrication)]);
   if (d.serie) l.push(["N° de série", `<span class="selectionnable">${esc(d.serie)}</span>`]);
   return l;
+}
+// Fiche matériel en pastilles à icône (couleur, capacité, puce, référence, région, fabrication, série) : en-tête de l'arrivée
+function ficheMateriel(d) {
+  if (!d) return "";
+  const p = [];
+  const pa = (icone, titre, v, cls = "") => p.push(`<span class="fiche-p ${cls}" title="${esc(titre)}">${ic(icone)}<span class="v">${v}</span></span>`);
+  const nomCouleur = d.couleur || (d.couleur_code ? "code " + d.couleur_code : "");
+  if (nomCouleur) pa("peinture", "Couleur", `${d.couleur_hex ? `<i class="pastille-couleur" style="background:${esc(d.couleur_hex)}"></i>` : ""}${esc(nomCouleur)}`);
+  const cap = d.stockage_go ?? d.capacite_go;
+  if (cap) pa("disque", "Capacité", cap >= 1024 ? cap / 1024 + " To" : cap + " Go");
+  if (d.puce) pa("puce", "Puce", esc(d.puce));
+  if (d.reference) pa("etiquette", "Référence" + (d.vente ? " · " + d.vente : ""), esc(d.reference) + (d.vente ? `<em>${esc(d.vente)}</em>` : ""));
+  if (d.region) pa("globe", "Vendu pour : " + d.region, esc(String(d.region).replace(/\s*\(.*\)\s*$/, "")));
+  if (d.fabrication) pa("usine", "Fabriqué", esc(d.fabrication));
+  if (d.serie) pa("codebarre", "N° de série", `<span class="selectionnable mono">${esc(d.serie)}</span>`);
+  return p.length ? `<div class="fiche-mat">${p.join("")}</div>` : "";
 }
 function infosTel(t) {
   const l = [];
@@ -668,31 +690,29 @@ function pageArrivee() {
   const n = etapeArrivee(a);
   const sansSignature = !a.apple && !a.installation && etat.flotte.find((m) => m.machine === a.machine)?.ferme?.signer_auto === false;
   const desc = [a.machine, a.ios && "iOS " + a.ios, a.udid].filter(Boolean).join(" · ");
-  let h = `<a class="retour" data-vue="traiter">‹ Suivi</a><div class="arrivee-tete"><div class="ic">${ic("tel")}</div><div><h1>${esc(modele(a.modele) || a.nom || "iPhone")} · nouveau</h1><div class="s selectionnable">${esc(desc)}</div></div>
+  let h = `<a class="retour" data-vue="traiter">‹ Suivi</a><div class="arrivee-tete"><div class="ic">${ic("tel")}</div><div><h1>${esc(modele(a.modele) || a.nom || "iPhone")} · nouveau</h1><div class="s selectionnable">${esc(desc)}</div>${ficheMateriel(a.adoption?.details)}</div>
     <span class="pastille info">Étape ${n + 1} sur ${sansSignature ? 6 : ETAPES.length}</span></div><div class="panneau" style="padding:22px 24px 10px"><div class="chrono">`;
   ETAPES.forEach(([titre], i) => {
     // signature coupée sur cette ferme : il s'arrête prêt en CoreDevice, la signature se fait à la demande
     if (sansSignature && i > 4) return;
     if (sansSignature && i === 4) {
-      h += `<span class="coche"></span><div class="titre-e futur">Prêt en CoreDevice<p class="sous-e">Signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »</p></div><span class="heure"></span>`;
+      h += `<span class="coche" data-coche="${esc(a.cle)}:${i}"></span><div class="titre-e futur">Prêt en CoreDevice<p class="sous-e">Signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »</p></div><span class="heure"></span>`;
       return;
     }
     const fait = i < n;
-    h += `<span class="coche ${fait ? "ok" : i === n ? "actif" : ""}">${fait ? ic("coche") : ""}</span>`;
+    h += `<span class="coche ${fait ? "ok" : i === n ? "actif" : ""}" data-coche="${esc(a.cle)}:${i}">${fait ? ic("coche") : ""}</span>`;
     const debut = debutEtape(a);
     if (i === n) h += `<div>${carteEnCours(a, i)}</div><span class="heure">${a.apple && debut ? "depuis " + duree(Date.now() / 1000 - debut / 1000) : ""}</span>`;
     else h += `<div class="titre-e ${fait ? "" : "futur"}">${esc(titre)}</div><span class="heure">${fait ? esc(heureDe(a, i)) : ""}</span>`;
     // à faire sur l'iPhone, invisible pour la ferme : une coche à cocher soi-même
     if (i === 1) {
       const ok = accessoiresOk().includes(a.cle);
-      h += `<span class="coche ${ok ? "ok" : ""}">${ok ? ic("coche") : ""}</span><div class="titre-e ${ok ? "" : "futur"}">Accessoires USB : « Toujours autoriser »
+      h += `<span class="coche ${ok ? "ok" : ""}" data-coche="${esc(a.cle)}:accessoires">${ok ? ic("coche") : ""}</span><div class="titre-e ${ok ? "" : "futur"}">Accessoires USB : « Toujours autoriser »
         <p class="sous-e">Réglages › Confidentialité et sécurité › Accessoires. Sinon l'iPhone coupe l'USB une heure après le verrouillage. À cocher toi-même : la ferme ne peut pas le vérifier.</p></div>
         <span class="heure">${ok ? "" : `<button class="btn petit" data-accessoires="${esc(a.cle)}">C'est fait</button>`}</span>`;
     }
   });
   h += `</div></div>`;
-  const det = lignesDetails(a.adoption?.details);
-  if (det.length) h += `<div class="panneau"><div class="infos-tel">${det.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join("")}</div></div>`;
   // Nom et notification (le nom se change dès que l'iPhone est dans la ferme)
   const veut = etat.notifier.includes(a.machine + "/" + a.cle);
   h += `<div class="panneau pied-arrivee">
@@ -717,7 +737,10 @@ function carteEnCours(a, i) {
       : /mode développeur/.test(t) && /à distance/.test(t) ? "L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code."
       : /mode développeur/.test(t) && !/activé/.test(t) ? "Réglages › Confidentialité et sécurité › Mode développeur. L'iPhone redémarre, puis confirme « Activer »."
       : "Image développeur et réglages : rien à faire.";
-    return `<div class="encours"><b>${esc(ETAPES[i][0])}</b><p>${esc(aide)}</p><div class="defile"></div><div class="pied"><span>${esc(t)}</span></div></div>`;
+    // absent de l'USB : redémarrage (il revient en moins d'une minute) ou débranché (arrivée arrêtée à 90 s)
+    const abs = a.adoption.absent;
+    const pied = abs ? `<span class="warn-t">plus sur l'USB depuis ${abs} s : redémarrage en cours ou débranché ? Arrêt à 90 s s'il ne revient pas</span>` : `<span>${esc(t)}</span>`;
+    return `<div class="encours"><b>${esc(ETAPES[i][0])}</b><p>${esc(aide)}</p><div class="defile"></div><div class="pied">${pied}</div></div>`;
   }
   const ap = a.apple;
   if (ap.erreur) return `<div class="encours" style="border-color:var(--bad)"><b>${esc(ETAPES[i][0])}</b><p class="bad-t">${esc(ap.texte)}</p><div class="pied"><span>nouvel essai dans 1 min</span></div></div>`;
@@ -1037,6 +1060,35 @@ async function lancerOutil(t, k, extra = {}) {
   } catch (err) { toast(String(err), 7000); }
   if (!extra.discret) { delete etat.occupe[cleOcc]; rendre(); }
   else if (k === "position") rendre();
+}
+// Étoiles filantes quand une étape de l'arrivée d'un iPhone se coche (case vue vide avant, verte maintenant)
+const cochesVues = new Map();
+function etoilesCoches(racine) {
+  racine.querySelectorAll(".coche[data-coche]").forEach((c) => {
+    const k = c.dataset.coche, ok = c.classList.contains("ok"), avant = cochesVues.get(k);
+    cochesVues.set(k, ok);
+    if (ok && avant === false) etoilesFilantes(c);
+  });
+}
+function etoilesFilantes(el) {
+  if (!pref("animations")) return;
+  const r = el.getBoundingClientRect(), x0 = r.left + r.width / 2, y0 = r.top + r.height / 2;
+  el.animate([{ transform: "scale(.5)" }, { transform: "scale(1.3)", offset: .4 }, { transform: "none" }], { duration: 520, easing: "cubic-bezier(.2,.8,.2,1)" });
+  const couleurs = ["#ffffff", "#9fc0ff", "#6ee7a8", "#ffe7a3"];
+  const lance = (n, opts) => { for (let i = 0; i < n; i++) {
+    const e = document.createElement("i"); e.className = opts.cls;
+    const a = opts.angle(i, n), d = opts.dist(), L = opts.long(), c = couleurs[Math.floor(Math.random() * couleurs.length)];
+    if (opts.cls === "etoile-filante") Object.assign(e.style, { left: x0 - L + "px", top: y0 - 1 + "px", width: L + "px", background: `linear-gradient(90deg, transparent, ${c})`, boxShadow: `0 0 6px ${c}` });
+    else Object.assign(e.style, { left: x0 - 2 + "px", top: y0 - 2 + "px", background: c, boxShadow: `0 0 8px ${c}` });
+    document.body.appendChild(e);
+    const t = (p, s) => opts.cls === "etoile-filante" ? `rotate(${a}rad) translateX(${d * p}px) scaleX(${s})` : `translate(${Math.cos(a) * d * p}px, ${Math.sin(a) * d * p}px) scale(${s})`;
+    e.animate([{ transform: t(0, .1), opacity: 0 }, { transform: t(.3, 1), opacity: 1, offset: .25 }, { transform: t(1, .2), opacity: 0 }],
+      { duration: opts.duree(), delay: Math.random() * 140, easing: "cubic-bezier(.15,.7,.3,1)", fill: "backwards" }).onfinish = () => e.remove();
+  } };
+  // une gerbe tout autour, puis deux longues traînées vers le haut à droite
+  lance(10, { cls: "etoile-filante", angle: (i, n) => (i / n) * Math.PI * 2 + Math.random() * .5, dist: () => 50 + Math.random() * 60, long: () => 22 + Math.random() * 26, duree: () => 650 + Math.random() * 300 });
+  lance(2, { cls: "etoile-filante", angle: () => -Math.PI / 4 + (Math.random() - .5) * .5, dist: () => 160 + Math.random() * 90, long: () => 60 + Math.random() * 30, duree: () => 1000 + Math.random() * 300 });
+  lance(8, { cls: "etincelle", angle: () => Math.random() * Math.PI * 2, dist: () => 18 + Math.random() * 40, duree: () => 600 + Math.random() * 400 });
 }
 // Retour visuel d'un clic sans attente affichée : le bouton s'allume en bleu puis revient
 function eclat(b) {
@@ -1553,6 +1605,7 @@ function rendre() {
   // zones qui défilent dans la page (contenu de la mise en route…) : remises au même endroit après le rendu
   const defiles = memeVue ? [...page.querySelectorAll("div")].filter((e) => e.scrollTop > 0 && e.className).map((e) => [e.className, e.scrollTop]) : [];
   page.innerHTML = html; page._html = html;
+  etoilesCoches(page);
   for (const [c, t] of defiles) { const e = page.querySelector("." + c.trim().split(/\s+/).map(CSS.escape).join(".")); if (e) e.scrollTop = t; }
   if (volets) page.querySelectorAll("details").forEach((d) => { const o = volets.get(d.querySelector("summary")?.textContent || ""); if (o !== undefined) d.open = o; });
   if (champs) page.querySelectorAll("input[name], input[id], textarea[id]").forEach((i) => { const v = champs.get(i.id || i.name); if (v !== undefined) i.value = v; });
