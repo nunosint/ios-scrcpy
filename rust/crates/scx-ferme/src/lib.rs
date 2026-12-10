@@ -1408,6 +1408,9 @@ impl Telephone {
     }
 
     fn resume(&self, chef: &Chef) -> Value {
+        // celle que la session reçoit vraiment (CoreDevice remplacé sous iOS 26), calculée avant les verrous
+        let video = self.video_effective(chef);
+        let moteur = self.moteur(chef).nom();
         let e = self.etat.lock().unwrap();
         json!({
             "nom": self.nom(), "udid": self.udid, "etat": e.etat, "message": e.message, "etape": e.etape,
@@ -1421,9 +1424,9 @@ impl Telephone {
             "pid": e.pid,
             "mesures": *self.mesures.lock().unwrap(),
             "dernier_test": *self.dernier_test.lock().unwrap(),
-            "video": self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut()),
+            "video": video,
             "video_choisie": self.video.lock().unwrap().is_some(),
-            "moteur": self.moteur(chef).nom(),
+            "moteur": moteur,
         })
     }
 
@@ -1540,7 +1543,18 @@ impl Telephone {
 
     /// Mode vidéo retenu : celui du téléphone, sinon celui de la ferme.
     fn video_effective(&self, chef: &Chef) -> String {
-        self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut())
+        let video = self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut());
+        // Flux CoreDevice : seulement à partir d'iOS 26 (iPhone XR en 18.7 : « pas de flux vidéo CoreDevice »).
+        // Version connue plus ancienne : WDA s'il y a un WDA signé, sinon des captures.
+        if video == "coredevice" && self.ios_majeur().is_some_and(|n| n < 26) {
+            return if scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda).is_ok() { "wda" } else { "captures" }.into();
+        }
+        video
+    }
+
+    /// Version majeure d'iOS relevée par USB (mesures), si on la connaît.
+    fn ios_majeur(&self) -> Option<u32> {
+        self.mesures.lock().unwrap().get("ios")?.as_str()?.split('.').next()?.trim().parse().ok()
     }
 
     /// Moteur de la session : voir moteur_pour.
@@ -1619,7 +1633,7 @@ impl Telephone {
     /// puis le mode vidéo.
     fn arguments(&self, chef: &Chef) -> Vec<String> {
         // calculé avant : video_defaut reprend le verrou des options
-        let video = self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut());
+        let video = self.video_effective(chef);
         let mut a: Vec<String> = ["-u", &self.udid, "--sans-fenetre", "--ecoute", &chef.ecoute_sessions].map(str::to_owned).into();
         a.extend(["--port".to_owned(), self.port().to_string(), "--jeton".to_owned(), self.jeton.clone()]);
         a.extend(chef.options.lock().unwrap().iter().cloned());

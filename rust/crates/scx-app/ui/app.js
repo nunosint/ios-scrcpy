@@ -743,10 +743,13 @@ function blocVideo(t) {
       const raison = v1 ? `Ce mode passe par la V1 (Python), pas installée sur ${t.machine}`
         : v !== "quicktime" ? "" : f.quicktime === false ? `QuickTime sous Linux demande qvh, pas installé sur ${t.machine}`
         : f.systeme === "linux" && ios >= 27 ? "QuickTime sous Linux (qvh) n'envoie pas d'image avec iOS 27" : "";
-      const absent = !!raison;
-      return `<button data-video="${v}" class="${v === t.video ? "actif" : ""}" ${occupe || absent ? "disabled" : ""} ${absent ? `title="${esc(raison)}"` : ""}>${occupe === v ? ic("relance", "tourne") : ""}${l}</button>`; }).join("")}</div>
+      const absent = !!(raison || (v === "coredevice" && cdImpossible(ios)));
+      return `<button data-video="${v}" class="${v === t.video ? "actif" : ""}" ${occupe || absent ? "disabled" : ""} ${absent ? `title="${esc(raison || CD_IOS)}"` : ""}>${occupe === v ? ic("relance", "tourne") : ""}${l}</button>`; }).join("")}</div>
     <p class="aide-video">${esc(actuel[2])}</p></div>`;
 }
+// Flux vidéo CoreDevice (service d'affichage) : seulement à partir d'iOS 26 (version inconnue : laissé possible)
+const CD_IOS = "CoreDevice demande iOS 26 ou plus";
+const cdImpossible = (ios) => ios > 0 && ios < 26;
 async function choisirVideo(mode, t = trouverTel(etat.machine, etat.tel)) {
   if (!t || t.video === mode) return;
   const cle = t.machine + "/" + t.nom;
@@ -1122,7 +1125,7 @@ function etapeApple(o) {
   const bascule = `<div class="bascule-apple"><button data-mode-apple="identifiant" class="${mode === "identifiant" ? "actif" : ""}">Identifiant Apple</button><button data-mode-apple="cle" class="${mode === "cle" ? "actif" : ""}">Clé d'API</button></div>`;
   const note = applePassee() ? `<div class="note-passee">${ic("info")}<span>Étape passée : sans compte développeur, pas de WDA ; l'image passe par CoreDevice. Connecte-toi quand tu veux pour l'ajouter.</span></div>`
     : "";
-  const facultatif = appleOk() ? "" : `<div class="note-passee">${ic("info")}<span><b>Facultatif.</b> Sans compte, l'image passe par CoreDevice : l'iPhone s'affiche et se pilote déjà. Un compte développeur Apple permet d'installer WDA, qui voit aussi l'écran des apps qui le masquent pendant une recopie (banques, vidéos protégées : écran noir en CoreDevice), avec des captures plus rapides. Tu peux le connecter plus tard.</span></div>`;
+  const facultatif = appleOk() ? "" : `<div class="note-passee">${ic("info")}<span><b>Facultatif.</b> Sans compte, l'iPhone s'affiche et se pilote déjà par CoreDevice (vidéo à partir d'iOS 26, sinon une capture par seconde). Un compte développeur Apple permet d'installer WDA, qui voit aussi l'écran des apps qui le masquent pendant une recopie (banques, vidéos protégées : écran noir en CoreDevice), avec des captures plus rapides. Tu peux le connecter plus tard.</span></div>`;
   if (mode === "identifiant") {
     return `<div class="titre-apple"><h2>Ton compte Apple</h2>${bascule}</div>${note}` + (connecte ? blocAidAssistant()
       : `<p>Connecte-toi comme dans Xcode.</p>${applePassee() ? "" : facultatif}${blocIdentifiantApple(true)}`);
@@ -2036,7 +2039,7 @@ function ouvrirMenu(x, y, t) {
   h += `<div class="rangee-rapide">${rapide("fiche", "tel", "Ouvrir la fiche")}${allume ? rapide("verrouiller", "cadenas", "Verrouiller", "", pret) : rapide("deverrouiller", "ouvert", "Déverrouiller", "", pret)}${rapide("bouton", "maison", "Accueil", `data-nom="accueil"`, pret)}${rapide("bouton", "apps", "Apps ouvertes", `data-nom="apps"`, pret)}</div>`;
   h += `<div class="titre-sec">Image</div><div class="rangee-rapide">`;
   for (const [mode, l] of MODES_VIDEO) {
-    const impossible = mode === "quicktime" && qtImpossible;
+    const impossible = (mode === "quicktime" && qtImpossible) || (mode === "coredevice" && cdImpossible(ios));
     h += rapide("video", "m_" + mode, l + (t.video === mode ? " (actuel)" : ""), `data-mode="${mode}"`, !impossible, t.video === mode ? "coche" : "");
   }
   h += `</div>` + sep + item("tester", "test", "Tout tester", "", pret) + item("renommer", "crayon", "Renommer…");
@@ -2062,7 +2065,7 @@ document.addEventListener("click", async (e) => {
       const t = trouverTel(etat.machine, etat.tel);
       if (!t) return;
       const ios = parseInt((t.mesures || {}).ios || "0", 10), f = machineDe(t)?.ferme || {};
-      const choix = choixVideo([machineDe(t)].filter(Boolean)).map(([v, l, a, off]) => v === "quicktime" ? [v, l, f.quicktime === false ? "qvh pas installé sur " + t.machine : f.systeme === "linux" && ios >= 27 ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", f.quicktime === false || (f.systeme === "linux" && ios >= 27)] : [v, l, a, off]);
+      const choix = choixVideo([machineDe(t)].filter(Boolean)).map(([v, l, a, off]) => v === "quicktime" ? [v, l, f.quicktime === false ? "qvh pas installé sur " + t.machine : f.systeme === "linux" && ios >= 27 ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", f.quicktime === false || (f.systeme === "linux" && ios >= 27)] : v === "coredevice" && cdImpossible(ios) ? [v, l, CD_IOS, true] : [v, l, a, off]);
       return ouvrirDeroulant(der, choix, t.video, (v) => choisirVideo(v, t));
     }
     if (der.dataset.deroulant === "flotte") {
