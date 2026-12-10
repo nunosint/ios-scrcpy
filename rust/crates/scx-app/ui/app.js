@@ -261,7 +261,13 @@ function rendreNav() {
     const demarre = !m.ok && redemarrage(m) !== null;
     const pt = demarre ? "info" : s_eteint(m) ? "off" : !m.ok ? "bad" : liste.some((t) => ton(t) === "bad") ? "warn" : "ok";
     const k = "m:" + m.machine;
-    h += `<div class="ligne-nav">${lien(`data-vue="flotte" data-machine="${esc(m.machine)}"`, etat.vue === "flotte" && etat.machine === m.machine, `<span class="pt ${pt} ${demarre ? "pulse" : ""}"></span>`, m.machine, m.ok ? liste.length : demarre ? "…" : "—")}${m.ok ? fleche(k) : ""}</div>`;
+    let ligne = lien(`data-vue="flotte" data-machine="${esc(m.machine)}"`, etat.vue === "flotte" && etat.machine === m.machine, `<span class="pt ${pt} ${demarre ? "pulse" : ""}"></span>`, m.machine, m.ok ? liste.length : demarre ? "…" : "—");
+    // ferme pas à jour (son code diffère de celui de l'app) : une flèche bleue à côté du nom, un clic la met à jour
+    if (majServeurDispo(m) || etat.majSrv[m.machine]) {
+      const enCours = etat.majSrv[m.machine];
+      ligne = ligne.replace(`<span>${esc(m.machine)}</span>`, `<span>${esc(m.machine)}</span><button type="button" class="maj-srv" data-maj-serveur="${esc(m.machine)}" data-etat="${enCours ? "encours" : ""}" title="${esc(enCours ? "Mise à jour : " + enCours : "Pas à jour : clique pour mettre " + m.machine + " à jour")}">${ic("fleche-bas")}</button>`);
+    }
+    h += `<div class="ligne-nav">${ligne}${m.ok ? fleche(k) : ""}</div>`;
     if (m.ok) h += listeNav(k, liste.map((t) => ({ ...t, machine: m.machine })), false);
   }
   if (!WEB) h += lien(`data-vue="serveurs"`, etat.vue === "parametres" && etat.onglet === "serveurs", ic("plus"), "Ajouter un serveur");
@@ -602,6 +608,7 @@ function etapeArrivee(a) {
   return a.apple.etape === "signature" ? 5 : 4;
 }
 // Heure à laquelle l'étape s'est finie : historique gardé par la ferme (survit à ses redémarrages)
+const accessoiresOk = () => JSON.parse(localStorage.getItem("accessoiresOk") || "[]");
 function heureDe(a, i) {
   const motif = ETAPES[i][1];
   const etapes = (a.histoire && a.histoire.etapes) || (a.adoption && a.adoption.etapes) || [];
@@ -622,15 +629,29 @@ function pageArrivee() {
   const a = arrivees().find((x) => x.cle === etat.arrivee);
   if (!a) return `<div class="panneau"><div class="vide">${ic("coche", "ok-t")} Cet iPhone a fini son arrivée. <a data-vue="flotte">Voir la flotte</a></div></div>`;
   const n = etapeArrivee(a);
+  const sansSignature = !a.apple && !a.installation && etat.flotte.find((m) => m.machine === a.machine)?.ferme?.signer_auto === false;
   const desc = [a.machine, a.ios && "iOS " + a.ios, a.udid].filter(Boolean).join(" · ");
   let h = `<a class="retour" data-vue="traiter">‹ Suivi</a><div class="arrivee-tete"><div class="ic">${ic("tel")}</div><div><h1>${esc(modele(a.modele) || a.nom || "iPhone")} · nouveau</h1><div class="s selectionnable">${esc(desc)}</div></div>
-    <span class="pastille info">Étape ${n + 1} sur ${ETAPES.length}</span></div><div class="panneau" style="padding:22px 24px 10px"><div class="chrono">`;
+    <span class="pastille info">Étape ${n + 1} sur ${sansSignature ? 6 : ETAPES.length}</span></div><div class="panneau" style="padding:22px 24px 10px"><div class="chrono">`;
   ETAPES.forEach(([titre], i) => {
+    // signature coupée sur cette ferme : il s'arrête prêt en CoreDevice, la signature se fait à la demande
+    if (sansSignature && i > 4) return;
+    if (sansSignature && i === 4) {
+      h += `<span class="coche"></span><div class="titre-e futur">Prêt en CoreDevice <span>· signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »</span></div><span class="heure"></span>`;
+      return;
+    }
     const fait = i < n;
     h += `<span class="coche ${fait ? "ok" : i === n ? "actif" : ""}">${fait ? ic("coche") : ""}</span>`;
     const debut = debutEtape(a);
     if (i === n) h += `<div>${carteEnCours(a, i)}</div><span class="heure">${a.apple && debut ? "depuis " + duree(Date.now() / 1000 - debut / 1000) : ""}</span>`;
     else h += `<div class="titre-e ${fait ? "" : "futur"}">${esc(titre)}</div><span class="heure">${fait ? esc(heureDe(a, i)) : ""}</span>`;
+    // à faire sur l'iPhone, invisible pour la ferme : une coche à cocher soi-même
+    if (i === 1) {
+      const ok = accessoiresOk().includes(a.cle);
+      h += `<span class="coche ${ok ? "ok" : "main"}">${ok ? ic("coche") : ""}</span><div class="titre-e ${ok ? "" : "futur"}">Accessoires USB : « Toujours autoriser »
+        <span>· Réglages › Confidentialité et sécurité › Accessoires. Sinon l'iPhone coupe l'USB une heure après le verrouillage. La ferme ne peut pas le vérifier.</span></div>
+        <span class="heure">${ok ? "" : `<button class="btn petit" data-accessoires="${esc(a.cle)}">C'est fait</button>`}</span>`;
+    }
   });
   h += `</div></div>`;
   // Nom et notification (le nom se change dès que l'iPhone est dans la ferme)
@@ -654,6 +675,7 @@ function carteEnCours(a, i) {
   if (a.adoption) {
     const t = a.adoption.texte || "";
     const aide = /Se fier/.test(t) && !/touché/.test(t) ? "Déverrouille l'iPhone, touche « Se fier » puis tape son code."
+      : /mode développeur/.test(t) && /à distance/.test(t) ? "L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code."
       : /mode développeur/.test(t) && !/activé/.test(t) ? "Réglages › Confidentialité et sécurité › Mode développeur. L'iPhone redémarre, puis confirme « Activer »."
       : "Image développeur et réglages : rien à faire.";
     return `<div class="encours"><b>${esc(ETAPES[i][0])}</b><p>${esc(aide)}</p><div class="defile"></div><div class="pied"><span>${esc(t)}</span></div></div>`;
@@ -1073,11 +1095,11 @@ const interrupteurFerme = (m, cle, attr) => { const on = m.ferme[cle] !== false;
 function panneauNouveaux() {
   const fermes = machinesOk();
   if (!fermes.length) return "";
-  const ligne = (titre, texte, cle, attr) => `<div class="pref"><div><b>${titre}</b><p>${texte}</p></div>${fermes.length === 1 ? interrupteurFerme(fermes[0], cle, attr) : ""}</div>
-    ${fermes.length > 1 ? fermes.map((m) => `<div class="pref sous-pref"><div><b>${esc(m.machine)}</b></div>${interrupteurFerme(m, cle, attr)}</div>`).join("") : ""}`;
-  return `<div class="panneau prefs"><div class="t">${ic("tel")}Quand un nouvel iPhone est branché</div>
-    ${ligne("Activer le mode développeur", "À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». iOS ne le permet que sur un iPhone sans code ; sinon l'option est montrée dans Réglages et tu l'actives.", "mode_dev_auto", "data-mode-dev-auto")}
-    ${ligne("Signer automatiquement", "Inscrit au compte Apple et WDA signé d'office. Coupé : il tourne en CoreDevice, et « Signer cet iPhone (WDA)… » (clic droit sur l'iPhone) le fait à la demande.", "signer_auto", "data-signer-auto")}</div>`;
+  // une ferme : l'interrupteur à droite ; plusieurs : une pastille par machine sous le texte
+  const ligne = (titre, texte, cle, attr) => `<div class="pref"><div><b>${titre}</b><p>${texte}</p>${fermes.length > 1 ? `<div class="puces-machines">${fermes.map((m) => `<span class="puce-machine">${esc(m.machine)}${interrupteurFerme(m, cle, attr)}</span>`).join("")}</div>` : ""}</div>${fermes.length === 1 ? interrupteurFerme(fermes[0], cle, attr) : ""}</div>`;
+  return `<div class="titre-section">Quand un nouvel iPhone est branché</div><div class="panneau prefs">
+    ${ligne("Activer le mode développeur", "À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». Seulement sur un iPhone sans code ; sinon l'option apparaît dans Réglages.", "mode_dev_auto", "data-mode-dev-auto")}
+    ${ligne("Signer automatiquement", "Inscrit au compte Apple et WDA signé d'office. Coupé : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».", "signer_auto", "data-signer-auto")}</div>`;
 }
 function pageApple() {
   let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Compte Apple</h1><p class="sous">Compte développeur : iPhones inscrits, certificats et profils de signature.</p></div></div>`;
@@ -2631,7 +2653,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-mode-dev-auto],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-mode-dev-auto],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -2651,6 +2673,10 @@ document.addEventListener("click", async (ev) => {
   if (d.arrivee) return aller("arrivee", { arrivee: d.arrivee });
   if (d.lien) return ouvrirLien(d.lien);
   if (d.apple) return modifierApple(d.apple, d.id);
+  if (d.accessoires) {
+    localStorage.setItem("accessoiresOk", JSON.stringify([...new Set([...accessoiresOk(), d.accessoires])]));
+    return rendre();
+  }
   if (d.modeDevAuto) {
     const actif = !el.classList.contains("on");
     el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
@@ -3035,6 +3061,28 @@ document.addEventListener("mousedown", (e) => { if (e.button === 3 || e.button =
     if (Math.abs(cumul) > 140) { naviguer(cumul < 0 ? -1 : 1); cumul = 0; bloque = t + 700; }
   }, { passive: true });
 })();
+
+// Mise à jour d'un serveur depuis la flèche bleue du menu : il télécharge le code de cette version et le compile
+const majServeurDispo = (m) => !WEB && m.ok && m.hote && etat.version?.empreinte && m.ferme?.empreinte !== etat.version.empreinte;
+etat.majSrv = {};
+if (tauri) {
+  invoke("version_app").then((v) => { etat.version = v; rendre(); }).catch(() => {});
+  tauri.event?.listen("maj_serveur", (e) => { const p = e.payload || {}; if (etat.majSrv[p.machine]) { etat.majSrv[p.machine] = p.texte; rendre(); } });
+}
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-maj-serveur]");
+  if (!b) return;
+  ev.preventDefault(); ev.stopPropagation();
+  const machine = b.dataset.majServeur;
+  if (etat.majSrv[machine]) return toast(`${machine} : ${etat.majSrv[machine]}`);
+  etat.majSrv[machine] = "téléchargement du code";
+  toast(`Mise à jour de ${machine} : quelques minutes (compilation sur le serveur)`);
+  rendre();
+  try { toast(await invoke("mettre_a_jour_serveur", { machine }), 6000); }
+  catch (e) { toast(`${machine} : ${e}`, 9000); }
+  delete etat.majSrv[machine];
+  lireFlotte();
+}, true);
 
 // Nouvelle version sur GitHub : au démarrage puis toutes les 6 h ; le bouton n'apparaît qu'à ce moment-là
 async function verifierMaj() {
