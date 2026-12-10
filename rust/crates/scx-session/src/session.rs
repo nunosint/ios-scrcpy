@@ -270,14 +270,14 @@ impl Session {
             "deverrouiller" => {
                 // réveil, glissé vers le haut (iPhone sans bouton), puis le code s'il est connu
                 hid.bouton("accueil").await?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
                 let home = self.bouton_home.load(Ordering::Relaxed);
                 if home {
                     // « Appuyez sur le bouton principal pour déverrouiller » : le 1er appui allume, le 2e ouvre
-                    // « Touch ID / Utiliser le code »
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    // « Touch ID / Utiliser le code » (mesuré sur un SE 3 : à 150 ms le 2e appui est perdu, 400 passe)
+                    tokio::time::sleep(Duration::from_millis(400)).await;
                     hid.bouton("accueil").await?;
                 } else {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
                     hid.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.96, x2: 0.5, y2: 0.45, ms: 200 })?;
                 }
                 let code = code_iphone();
@@ -290,11 +290,12 @@ impl Session {
                 // Touch ID : on touche « Utiliser le code »
                 // pour avoir le pavé (sans effet si le pavé est déjà là ou si l'iPhone était ouvert)
                 if home {
-                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    // l'invite Touch ID est en place ~350 ms après le 2e appui ; le pavé ~300 ms après la touche
+                    tokio::time::sleep(Duration::from_millis(380)).await;
                     hid.envoyer(Ordre::Poser(0.5, 0.585))?;
-                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                     hid.envoyer(Ordre::Lever(Some((0.5, 0.585))))?;
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
                 }
                 let mut touches = None;
                 if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
@@ -316,7 +317,10 @@ impl Session {
                         tokio::time::sleep(Duration::from_millis(150)).await;
                     }
                 } else {
-                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    // le pavé est déjà là après la touche « Utiliser le code » (iPhone à bouton home)
+                    if !home {
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                    }
                     hid.envoyer(Ordre::Code(code))?;
                     // Si l'iPhone était déjà déverrouillé (invisible sur iOS 27), les chiffres ont pu ouvrir la
                     // recherche : un appui sur Accueil la referme et ne gêne pas sinon. En fond.
