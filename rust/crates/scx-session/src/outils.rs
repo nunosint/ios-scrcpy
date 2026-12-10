@@ -11,7 +11,9 @@ use plist::Value as P;
 use serde_json::{Value, json};
 
 pub const ETIQUETTES: &[(&str, &str)] = &[
-    ("nom", "Nom"), ("modele", "Modèle"), ("ios", "iOS"), ("serie", "Numéro de série"), ("udid", "UDID"),
+    ("nom", "Nom"), ("modele", "Modèle"), ("couleur", "Couleur"), ("capacite_go", "Capacité (Go)"), ("puce", "Puce"),
+    ("reference", "Référence"), ("region", "Vendu pour"), ("vente", "Vente"), ("fabrication", "Fabriqué"),
+    ("ios", "iOS"), ("serie", "Numéro de série"), ("imei", "IMEI"), ("udid", "UDID"), ("ecid", "ECID"), ("activation", "Activation"),
     ("langue", "Langue"), ("fuseau", "Fuseau horaire"), ("decalage_horloge_s", "Décalage d'horloge (s)"),
     ("stockage_libre_go", "Stockage libre (Go)"), ("stockage_total_go", "Stockage total (Go)"),
     ("batterie_pct", "Batterie (%)"), ("en_charge", "En charge"), ("branche", "Branché"), ("chargee", "Chargée"),
@@ -87,7 +89,29 @@ pub async fn infos(provider: &dyn IdeviceProvider) -> Result<Value> {
     let maintenant = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
     let go = |cle: &str, arrondi: f64| nombre(disque.get(cle)).map(|n| ((n / 1e9) * arrondi).round() / arrondi);
     let s = |cle: &str| json_de(v.get(cle));
+    let txt = |cle: &str| match v.get(cle) {
+        Some(plist::Value::String(x)) => x.clone(),
+        Some(plist::Value::Integer(i)) => i.as_signed().map(|n| n.to_string()).unwrap_or_default(),
+        _ => String::new(),
+    };
+    let (modele, udid) = (txt("ProductType"), txt("UniqueDeviceID"));
+    let (boitier, avant, numero, region, serie) = (txt("DeviceEnclosureColor"), txt("DeviceColor"), txt("ModelNumber"), txt("RegionInfo"), txt("SerialNumber"));
+    let d = scx_device::details::decrire(&scx_device::details::Brut {
+        modele: &modele,
+        udid: &udid,
+        couleur_boitier: &boitier,
+        couleur_avant: &avant,
+        numero_modele: &numero,
+        region: &region,
+        serie: &serie,
+        disque_octets: nombre(disque.get("TotalDiskCapacity")).map(|n| n as u64),
+    });
+    let vide = |x: &str| if x.is_empty() { Value::Null } else { json!(x) };
     let infos = json!({
+        "couleur": if d.couleur.is_empty() { vide(&d.couleur_code).as_str().map(|c| json!(format!("code {c}"))).unwrap_or(Value::Null) } else { json!(d.couleur) },
+        "couleur_hex": vide(&d.couleur_hex), "puce": vide(&d.puce), "capacite_go": d.stockage_go,
+        "reference": vide(&d.reference), "region": vide(&d.region), "vente": vide(&d.vente), "fabrication": vide(&d.fabrication),
+        "ecid": vide(&d.ecid), "imei": s("InternationalMobileEquipmentIdentity"), "activation": s("ActivationState"),
         "nom": s("DeviceName"), "modele": s("ProductType"),
         "ios": format!("{} ({})", v.get("ProductVersion").and_then(|x| x.as_string()).unwrap_or("?"), v.get("BuildVersion").and_then(|x| x.as_string()).unwrap_or("?")),
         "serie": s("SerialNumber"), "udid": s("UniqueDeviceID"),

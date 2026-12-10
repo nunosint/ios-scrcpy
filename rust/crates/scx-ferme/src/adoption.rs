@@ -82,8 +82,13 @@ fn etape(chef: &Chef, cle: &str, texte: &str) {
 fn decrire(chef: &Chef, cle: &str, nom: &str, infos: &scx_device::Infos) {
     if let Some(s) = chef.adoptions.lock().unwrap().get_mut(cle) {
         s["nom"] = json!(nom);
-        s["modele"] = json!(infos.modele);
-        s["ios"] = json!(infos.ios);
+        if !infos.modele.is_empty() {
+            s["modele"] = json!(infos.modele);
+        }
+        if !infos.ios.is_empty() {
+            s["ios"] = json!(infos.ios);
+        }
+        s["details"] = json!(infos.details);
     }
 }
 
@@ -92,7 +97,11 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
     let cle = cle_de(&udid);
     chef.noter(&udid, "nouvel iPhone branché", "");
 
-    // 1. « Se fier »
+    // 1. « Se fier » (avant : le modèle et la couleur, si iOS les donne sans jumelage)
+    if let Ok(i) = iphone.infos_sans_confiance().await {
+        let nom = chef.adoptions.lock().unwrap().get(&cle).and_then(|s| s["nom"].as_str().map(str::to_owned)).unwrap_or_default();
+        decrire(chef, &cle, &nom, &i);
+    }
     if !(iphone.dossier_jumelage().await && iphone.infos().await.is_ok()) {
         etape(chef, &cle, "attend « Se fier »");
         chef.noter(&udid, "touche « Se fier » sur l'iPhone (déverrouille-le d'abord), puis tape le code", "");
