@@ -835,9 +835,10 @@ async fn mettre_a_jour_serveur(app: tauri::AppHandle, machine: String) -> Result
     if m.hote.is_empty() {
         return Err("ce Mac se met à jour avec l'app".into());
     }
-    let dire = |texte: &str| { let _ = app.emit("maj_serveur", json!({"machine": machine, "texte": texte})); };
+    let dire = |texte: &str, pct: u32| { let _ = app.emit("maj_serveur", json!({"machine": machine, "texte": texte, "pct": pct})); };
     let commit = env!("SCX_COMMIT");
     let script = format!(r#"set -e
+exec 2>&1
 C="{commit}"; S="$HOME/.cache/scx-source"
 B=$(systemctl show -p ExecStart --value scx-ferme | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
 [ -x "$B" ] || {{ echo "ERREUR service scx-ferme introuvable"; exit 3; }}
@@ -849,7 +850,7 @@ rm -rf "$S"; mv "$S.neuf" "$S"
 echo "ETAPE compilation (quelques minutes)"
 . "$HOME/.cargo/env" 2>/dev/null || true
 command -v cargo >/dev/null || {{ echo "ERREUR Rust absent : relance l'installation du serveur"; exit 3; }}
-cd "$S/rust" && nice cargo build -q --profile essai -p scx -j"$(nproc)" 2>&1 | tail -n 5
+cd "$S/rust" && CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=60 nice cargo build --profile essai -p scx -j"$(nproc)"
 [ -x target/essai/scx ] || {{ echo "ERREUR compilation ratée"; exit 3; }}
 echo "ETAPE redémarrage de la ferme"
 sudo -n systemctl stop scx-ferme
@@ -857,18 +858,53 @@ cp "$B" "$B.avant-maj"; cp target/essai/scx "$B"
 sudo -n systemctl start scx-ferme
 echo "FINI"
 "#);
-    dire("téléchargement du code");
+    dire("téléchargement du code", 2);
     let mut c = ssh(&m.hote);
-    c.arg(format!("bash -c {}", shell_quote(&script))).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let enfant = c.spawn().map_err(|e| e.to_string())?;
-    let sortie = tokio::time::timeout(Duration::from_secs(1800), enfant.wait_with_output()).await.map_err(|_| "mise à jour trop longue (30 min)".to_owned())?.map_err(|e| e.to_string())?;
-    let texte = String::from_utf8_lossy(&sortie.stdout).to_string() + &String::from_utf8_lossy(&sortie.stderr);
-    if let Some(e) = texte.lines().find_map(|l| l.strip_prefix("ERREUR ")) {
+    c.arg(format!("bash -c {}", shell_quote(&script))).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut enfant = c.spawn().map_err(|e| e.to_string())?;
+    let mut sortie = enfant.stdout.take().ok_or("ssh sans sortie")?;
+    // Lignes coupées sur \n et \r (la barre de cargo se réécrit avec \r) : « ETAPE … » et « Building [==> ] 120/345 »
+    // donnent l'avancement (téléchargement 0-10 %, compilation 10-95 %, redémarrage 95-100 %).
+    let lire = async {
+        use tokio::io::AsyncReadExt;
+        let (mut tampon, mut morceau, mut lignes) = (Vec::new(), [0u8; 4096], Vec::<String>::new());
+        let mut dernier = 0u32;
+        loop {
+            let n = sortie.read(&mut morceau).await.map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            for &o in &morceau[..n] {
+                if o != b'\n' && o != b'\r' { tampon.push(o); continue; }
+                let l = String::from_utf8_lossy(&tampon).trim().to_string();
+                tampon.clear();
+                if l.is_empty() { continue; }
+                if let Some(e) = l.strip_prefix("ETAPE ") {
+                    let pct = if e.starts_with("compilation") { 10 } else if e.starts_with("redémarrage") { 95 } else { 2 };
+                    dernier = pct;
+                    dire(e, pct);
+                } else if l.starts_with("Building") {
+                    if let Some((f, t)) = l.split(']').nth(1).and_then(|r| r.trim().split(':').next()).and_then(|x| x.split_once('/')) {
+                        if let (Ok(f), Ok(t)) = (f.trim().parse::<u32>(), t.trim().parse::<u32>()) {
+                            let pct = 10 + 85 * f / t.max(1);
+                            if pct != dernier { dernier = pct; dire(&format!("compilation {f}/{t}"), pct); }
+                        }
+                    }
+                    continue;
+                }
+                lignes.push(l);
+                if lignes.len() > 40 { lignes.remove(0); }
+            }
+        }
+        Ok::<_, String>(lignes)
+    };
+    let lignes = tokio::time::timeout(Duration::from_secs(1800), lire).await.map_err(|_| "mise à jour trop longue (30 min)".to_owned())??;
+    let _ = enfant.wait().await;
+    if let Some(e) = lignes.iter().find_map(|l| l.strip_prefix("ERREUR ")) {
         return Err(e.to_owned());
     }
-    if !texte.contains("FINI") {
-        return Err(texte.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("échec").to_owned());
+    if !lignes.iter().any(|l| l == "FINI") {
+        return Err(lignes.iter().rev().find(|l| l.contains("error")).or(lignes.last()).cloned().unwrap_or_else(|| "échec".into()));
     }
+    dire("ferme relancée", 100);
     Ok(format!("{machine} est à jour : sa ferme redémarre"))
 }
 

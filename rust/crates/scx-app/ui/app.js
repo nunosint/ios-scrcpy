@@ -145,7 +145,12 @@ function arrivees() {
   for (const m of machinesOk()) {
     for (const [cle, a] of Object.entries(m.ferme.nouveaux || {})) liste.push({ ...a, cle, machine: m.machine, adoption: a });
     for (const [cle, a] of Object.entries(m.ferme.attente_apple || {})) {
-      if (liste.some((x) => x.cle === cle)) continue;
+      // même iPhone suivi par deux fermes (passé de l'une à l'autre) : garder la date d'inscription la plus ancienne
+      const deja = liste.find((x) => x.cle === cle);
+      if (deja) {
+        if (deja.apple && a.inscrit && (!deja.apple.inscrit || Date.parse(a.inscrit) < Date.parse(deja.apple.inscrit))) deja.apple = { ...deja.apple, inscrit: a.inscrit };
+        continue;
+      }
       const t = (m.ferme.telephones || []).find((x) => cleDe(x.udid) === cle);
       const mes = (t && t.mesures) || {};
       liste.push({ cle, machine: m.machine, apple: a, nom: a.nom || (t && t.nom), udid: a.udid, modele: mes.modele, ios: mes.ios });
@@ -265,7 +270,9 @@ function rendreNav() {
     // ferme pas à jour (son code diffère de celui de l'app) : une flèche bleue à côté du nom, un clic la met à jour
     if (majServeurDispo(m) || etat.majSrv[m.machine]) {
       const enCours = etat.majSrv[m.machine];
-      ligne = ligne.replace(`<span>${esc(m.machine)}</span>`, `<span>${esc(m.machine)}</span><button type="button" class="maj-srv" data-maj-serveur="${esc(m.machine)}" data-etat="${enCours ? "encours" : ""}" title="${esc(enCours ? "Mise à jour : " + enCours : "Pas à jour : clique pour mettre " + m.machine + " à jour")}">${ic("fleche-bas")}</button>`);
+      // en cours : un cercle qui se remplit avec l'avancement (téléchargement, compilation, redémarrage)
+      const cercle = (p) => `<svg viewBox="0 0 20 20" class="anneau"><circle cx="10" cy="10" r="8" pathLength="100"/><circle cx="10" cy="10" r="8" pathLength="100" class="plein" style="stroke-dasharray:${Math.max(3, p)} 100"/></svg>`;
+      ligne = ligne.replace(`<span>${esc(m.machine)}</span>`, `<span>${esc(m.machine)}</span><button type="button" class="maj-srv" data-maj-serveur="${esc(m.machine)}" data-etat="${enCours ? "encours" : ""}" title="${esc(enCours ? `Mise à jour ${enCours.pct} % : ${enCours.texte}` : "Pas à jour : clique pour mettre " + m.machine + " à jour")}">${enCours ? cercle(enCours.pct) : ic("fleche-bas")}</button>`);
     }
     h += `<div class="ligne-nav">${ligne}${m.ok ? fleche(k) : ""}</div>`;
     if (m.ok) h += listeNav(k, liste.map((t) => ({ ...t, machine: m.machine })), false);
@@ -3067,15 +3074,15 @@ const majServeurDispo = (m) => !WEB && m.ok && m.hote && etat.version?.empreinte
 etat.majSrv = {};
 if (tauri) {
   invoke("version_app").then((v) => { etat.version = v; rendre(); }).catch(() => {});
-  tauri.event?.listen("maj_serveur", (e) => { const p = e.payload || {}; if (etat.majSrv[p.machine]) { etat.majSrv[p.machine] = p.texte; rendre(); } });
+  tauri.event?.listen("maj_serveur", (e) => { const p = e.payload || {}; if (etat.majSrv[p.machine]) { etat.majSrv[p.machine] = { texte: p.texte, pct: p.pct ?? etat.majSrv[p.machine].pct }; rendre(); } });
 }
 document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("[data-maj-serveur]");
   if (!b) return;
   ev.preventDefault(); ev.stopPropagation();
   const machine = b.dataset.majServeur;
-  if (etat.majSrv[machine]) return toast(`${machine} : ${etat.majSrv[machine]}`);
-  etat.majSrv[machine] = "téléchargement du code";
+  if (etat.majSrv[machine]) return toast(`${machine} : ${etat.majSrv[machine].pct} % · ${etat.majSrv[machine].texte}`);
+  etat.majSrv[machine] = { texte: "téléchargement du code", pct: 0 };
   toast(`Mise à jour de ${machine} : quelques minutes (compilation sur le serveur)`);
   rendre();
   try { toast(await invoke("mettre_a_jour_serveur", { machine }), 6000); }

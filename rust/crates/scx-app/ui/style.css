@@ -1182,6 +1182,8 @@ nav { scrollbar-width: none; }
 .maj-srv { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 6px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); cursor: pointer; vertical-align: -3px; flex: none; }
 .maj-srv svg { width: 12px; height: 12px; }
 .maj-srv:hover { background: var(--accent); color: #fff; }
-.maj-srv[data-etat="encours"] svg { animation: maj-srv 1.2s ease-in-out infinite; }
-@keyframes maj-srv { 50% { translate: 0 -2px; opacity: .5; } }
+.maj-srv[data-etat="encours"] { background: none; }
+.maj-srv .anneau { width: 16px; height: 16px; rotate: -90deg; }
+.maj-srv .anneau circle { fill: none; stroke: color-mix(in srgb, var(--accent) 25%, transparent); stroke-width: 2.6; }
+.maj-srv .anneau circle.plein { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .4s ease; }
 .coche.main { border-style: dashed; border-color: var(--warn, #e0a030); }
