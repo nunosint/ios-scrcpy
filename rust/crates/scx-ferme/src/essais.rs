@@ -1450,3 +1450,15 @@ async fn adresses_https() {
     let sans = Banc::nouveau("sans-https").chef(json!({"hote": "m", "telephones": [{"udid": "A", "nom": "01", "port": 8701}]}));
     assert!(sans.trouver("01").unwrap().url(&sans).starts_with("http://m:8701/"));
 }
+
+#[test]
+fn coredevice_remplace_avant_ios_26() {
+    let banc = Banc::nouveau("coredevice-ios");
+    let chef = banc.chef(json!({"video": "coredevice", "telephones": [{"udid": "A", "nom": "01"}, {"udid": "B", "nom": "02"}, {"udid": "C", "nom": "03"}]}));
+    *tel(&chef, 0).mesures.lock().unwrap() = json!({"ios": "18.7.12"});
+    *tel(&chef, 1).mesures.lock().unwrap() = json!({"ios": "26.1"});
+    assert_eq!(video_retenue(&tel(&chef, 0).arguments(&chef)), "captures", "iOS 18 sans WDA signé : captures");
+    assert_eq!(tel(&chef, 0).resume(&chef)["video"], "captures", "l'app voit le mode vraiment lancé");
+    assert_eq!(video_retenue(&tel(&chef, 1).arguments(&chef)), "coredevice");
+    assert_eq!(video_retenue(&tel(&chef, 2).arguments(&chef)), "coredevice", "version pas encore relevée : on essaie");
+}
