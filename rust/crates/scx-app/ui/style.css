@@ -1214,3 +1214,11 @@ nav { scrollbar-width: none; }
   -webkit-mask: radial-gradient(circle, transparent 4.6px, #000 5px); mask: radial-gradient(circle, transparent 4.6px, #000 5px); }
 .maj-srv .anneau-maj.fini { background: var(--accent); -webkit-mask: none; mask: none; display: grid; place-items: center; color: #fff; }
 .maj-srv .anneau-maj.fini svg { width: 11px; height: 11px; stroke-width: 3; }
+
+/* arrivée terminée sans iPhone retrouvé */
+.arrivee-finie { display: grid; justify-items: center; gap: 8px; margin: 18vh auto 0; text-align: center; max-width: 360px; }
+.arrivee-finie h2 { margin: 6px 0 0; font-size: 18px; }
+.arrivee-finie p { margin: 0 0 10px; color: var(--muted); }
+.arrivee-finie-coche { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+  background: var(--ok); }
+.arrivee-finie-coche svg { width: 24px; height: 24px; stroke-width: 3; }

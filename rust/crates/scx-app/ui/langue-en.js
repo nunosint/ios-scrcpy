@@ -1098,5 +1098,8 @@ window.TRADUCTION_EN = {
 "Référence": "Reference",
 "Vendu pour": "Sold for",
 "Fabriqué": "Made",
-"N° de série": "Serial no."
+"N° de série": "Serial no.",
+"Arrivée terminée": "Arrival complete",
+"Cet iPhone n'est plus en cours d'arrivée.": "This iPhone is no longer arriving.",
+"Ouverture de": "Opening"
 };

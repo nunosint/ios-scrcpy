@@ -272,6 +272,10 @@ function contenu(frame) {
     }
     l = L; h = H;
   }
+  // Hauteur calée sur la forme exacte de l'écran (750×1334 pour un SE, 9/19,5 sinon) : quelques lignes noires de
+  // trop en bas passaient la tolérance, l'image affichée était plus haute que l'écran et les touches tombaient
+  // au-dessus du doigt (barre d'espace → lettres), d'autant plus qu'on descendait.
+  if (formeEcran(l, h)) { const r = l / h < 0.51 ? 1080 / 2340 : 750 / 1334; h = Math.min(H, Math.round(l / r)); }
   if (l < L * 0.9 && h < H * 0.9) return [l, h, L, H];
   // La médiane des dernières mesures : ni le bruit de l'encodeur dans le noir (qui agrandit), ni un écran
   // momentanément sombre en bas (qui rétrécit) ne font bouger l'affichage.

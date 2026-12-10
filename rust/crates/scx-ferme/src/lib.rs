@@ -1692,8 +1692,10 @@ impl Telephone {
         if video == "coredevice" && ios27 == Some(false) {
             return if signe && scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda).is_ok() { "wda" } else { "captures" }.into();
         }
+        // sans WDA : CoreDevice par défaut (même tant que la version d'iOS n'est pas connue) ; les captures en
+        // dernier recours, seulement quand CoreDevice est connu pour ne pas filmer
         if video == "wda" && !signe {
-            return if ios27 == Some(true) { "coredevice" } else { "captures" }.into();
+            return if ios27 == Some(false) { "captures" } else { "coredevice" }.into();
         }
         video
     }
