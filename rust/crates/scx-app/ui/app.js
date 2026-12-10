@@ -704,8 +704,8 @@ function teteTel(t) {
   const titre = `<h1 data-tauri-drag-region><span class="nom-tel" data-m="${esc(t.machine)}" data-tel="${esc(t.nom)}" spellcheck="false" title="Double-clic pour renommer">${esc(t.nom)}</span><small class="sous-tel" data-tauri-drag-region>${sous}</small></h1>`;
   const allume = etat.sombre[cle] === false;
   const verrou = allume
-    ? `<button class="btn" data-g="verrouiller" ${pret && !etat.occupe[cle + "verrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "verrouiller"] ? ic("relance", "tourne") : ic("cadenas")}Verrouiller</button>`
-    : `<button class="btn bleu" data-g="deverrouiller" ${pret && !etat.occupe[cle + "deverrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "deverrouiller"] ? ic("relance", "tourne") : ic("ouvert")}Déverrouiller</button>`;
+    ? `<button class="btn" data-g="verrouiller" title="Verrouiller" ${pret && !etat.occupe[cle + "verrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "verrouiller"] ? ic("relance", "tourne") : ic("cadenas")}Verrouiller</button>`
+    : `<button class="btn bleu" data-g="deverrouiller" title="Déverrouiller" ${pret && !etat.occupe[cle + "deverrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "deverrouiller"] ? ic("relance", "tourne") : ic("ouvert")}Déverrouiller</button>`;
   return `<div class="entete entete-tel" data-tauri-drag-region><div class="titre-tel" data-tauri-drag-region>${titre}</div>
     <div class="actions-flotte">${boutonSigner(t)}<div class="groupe-affichage">${selecteurTel(t)}</div>${verrou}${pastilleEnCours(t.machine)}</div></div>`;
 }
