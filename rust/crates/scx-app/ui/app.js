@@ -743,7 +743,9 @@ function carteEnCours(a, i) {
   }
   if (a.adoption) {
     const t = a.adoption.texte || "";
-    const aide = /Se fier/.test(t) && !/touché/.test(t) ? "Déverrouille l'iPhone, touche « Se fier » puis tape son code."
+    const refuse = /Ne pas se fier/.test(t);
+    const aide = refuse ? "L'iPhone a gardé un « Ne pas se fier » pour cette machine : il ne reposera la question qu'au prochain branchement. Débranche le câble, rebranche-le, puis touche « Se fier » sur l'iPhone déverrouillé."
+      : /Se fier/.test(t) && !/touché/.test(t) ? "Déverrouille l'iPhone, touche « Se fier » puis tape son code."
       : /mode développeur/.test(t) && /à distance/.test(t) ? "L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code."
       : /mode développeur/.test(t) && !/activé/.test(t) ? "Réglages › Confidentialité et sécurité › Mode développeur. L'iPhone redémarre, puis confirme « Activer »."
       : "Image développeur et réglages : rien à faire.";
@@ -751,7 +753,7 @@ function carteEnCours(a, i) {
     const abs = a.adoption.absent;
     const pied = abs ? `<span class="warn-t">plus sur l'USB depuis ${abs} s : redémarrage en cours ou débranché ? Arrêt à 90 s s'il ne revient pas</span>` : `<span>${esc(t)}</span>`;
     // « Se fier » fermé ou parti avec le verrouillage : le bouton refait apparaître la question sur l'iPhone
-    const renvoi = /Se fier/.test(t) && !/touché/.test(t) && !abs ? `<button class="btn petit" data-redemander-confiance="${esc(a.cle)}">${ic("relance")}Redemander « Se fier »</button>` : "";
+    const renvoi = /Se fier/.test(t) && !/touché/.test(t) && !abs && !refuse ? `<button class="btn petit" data-redemander-confiance="${esc(a.cle)}">${ic("relance")}Redemander « Se fier »</button>` : "";
     return `<div class="encours"><b>${esc(ETAPES[i][0])}</b><p>${esc(aide)}</p><div class="defile"></div><div class="pied">${pied}${renvoi}</div></div>`;
   }
   const ap = a.apple;
