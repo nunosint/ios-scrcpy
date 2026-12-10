@@ -113,22 +113,42 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
 
     // 2. Mode développeur : la personne l'active dans Réglages (il faut le code de l'iPhone et un redémarrage).
     if !iphone.mode_developpeur().await? {
-        let _ = iphone.reveler_mode_developpeur().await;
-        etape(chef, &cle, "attend le mode développeur");
-        chef.noter(
-            &nom,
-            "active le mode développeur : Réglages › Confidentialité et sécurité › Mode développeur",
-            "l'iPhone redémarre, puis confirme « Activer »",
-        );
+        // À distance si permis (iOS refuse quand l'iPhone a un code) : il redémarre, puis la demande
+        // « Activer » s'affiche dessus. Sinon l'option est montrée dans Réglages et la personne l'active.
+        let mut a_distance = false;
+        if chef.mode_dev_auto() {
+            match iphone.activer_mode_developpeur().await {
+                Ok(()) => {
+                    a_distance = true;
+                    etape(chef, &cle, "mode développeur demandé : redémarrage");
+                    chef.noter(&nom, "mode développeur activé à distance : l'iPhone redémarre", "déverrouille-le, puis confirme « Activer » et tape le code");
+                }
+                Err(e) => chef.noter(&nom, &format!("mode développeur pas activable à distance ({e:#})"), "iOS le refuse quand l'iPhone a un code : à faire dans Réglages"),
+            }
+        }
+        if !a_distance {
+            let _ = iphone.reveler_mode_developpeur().await;
+            etape(chef, &cle, "attend le mode développeur");
+            chef.noter(
+                &nom,
+                "active le mode développeur : Réglages › Confidentialité et sécurité › Mode développeur",
+                "l'iPhone redémarre, puis confirme « Activer »",
+            );
+        }
         let debut = Instant::now();
+        let mut demande_affichee = false;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             // Après le redémarrage, il réapparaît sous un autre objet : on le recherche.
             let present = scx_device::lister().await.ok().and_then(|l| l.into_iter().find(|i| i.udid == udid));
-            if let Some(i) = present
-                && i.mode_developpeur().await.unwrap_or(false)
-            {
-                break;
+            if let Some(i) = present {
+                if i.mode_developpeur().await.unwrap_or(false) {
+                    break;
+                }
+                // revenu après le redémarrage : la demande « Activer le mode développeur ? » s'affiche
+                if a_distance && !demande_affichee && i.accepter_mode_developpeur().await.is_ok() {
+                    demande_affichee = true;
+                }
             }
             if debut.elapsed() > MODE_DEV_MAX {
                 return Err(anyhow!("mode développeur pas activé en 30 min"));

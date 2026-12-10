@@ -518,8 +518,6 @@ function ongletImage() {
       ${machinesOk().length > 1 ? `<div class="t">${ic("serveur")}${esc(m.machine)}</div>` : ""}
       <div class="pref"><div><b>Image par défaut</b><p>Pour les nouveaux iPhones et ceux sans choix propre, à leur prochain démarrage.</p></div>
         <button type="button" class="liste" data-deroulant="defaut" data-m="${esc(m.machine)}">${ic("m_" + d)}<span>${MODES_VIDEO.find((x) => x[0] === d)[1]}</span>${ic("chevron")}</button></div>
-      <div class="pref"><div><b>Signer les nouveaux iPhones</b><p>Inscrits au compte Apple et WDA signé pour eux d'office. Coupé : ils tournent en CoreDevice, et « Signer cet iPhone (WDA)… » (clic droit sur l'iPhone) le fait à la demande.</p></div>
-        <button type="button" class="interrupteur ${m.ferme.signer_auto !== false ? "on" : ""}" data-signer-auto="${esc(m.machine)}" role="switch" aria-checked="${m.ferme.signer_auto !== false}"><i></i></button></div>
       <div class="pref"><div><b>H.264 encodé par l'iPhone</b><p>Mode WDA : plus fluide et plus léger que le MJPEG.</p></div>
         <button type="button" class="interrupteur ${r.h264 ? "on" : ""}" data-h264 role="switch" aria-checked="${!!r.h264}"><i></i></button></div>
       <div class="table-flux">
@@ -547,6 +545,7 @@ function pageParametres() {
   h += `<div class="panneau prefs"><div class="pref"><div><b>${ic("globe")} Langue · Language</b><p>Auto suit la langue du système.</p></div>
     <div class="bascule-apple bascule-langue">${[["auto", "Auto"], ["fr", "Français"], ["en", "English"]].map(([k, l]) =>
       `<button data-langue="${k}" class="${k === langue ? "actif" : ""}" data-brut>${l}</button>`).join("")}</div></div></div>`;
+  h += panneauNouveaux();
   h += `<div class="panneau prefs">`;
   for (const [nom, p] of Object.entries(PREFS)) {
     const on = nom === "directCartes" ? etat.directCartes : pref(nom);
@@ -1069,9 +1068,21 @@ function pageServeurs() {
 }
 
 // ---------------------------------------------------------------- compte Apple
+// Ce que la ferme fait seule quand on branche un nouvel iPhone : un interrupteur par ferme et par réglage
+const interrupteurFerme = (m, cle, attr) => { const on = m.ferme[cle] !== false; return `<button type="button" class="interrupteur ${on ? "on" : ""}" ${attr}="${esc(m.machine)}" role="switch" aria-checked="${on}"><i></i></button>`; };
+function panneauNouveaux() {
+  const fermes = machinesOk();
+  if (!fermes.length) return "";
+  const ligne = (titre, texte, cle, attr) => `<div class="pref"><div><b>${titre}</b><p>${texte}</p></div>${fermes.length === 1 ? interrupteurFerme(fermes[0], cle, attr) : ""}</div>
+    ${fermes.length > 1 ? fermes.map((m) => `<div class="pref sous-pref"><div><b>${esc(m.machine)}</b></div>${interrupteurFerme(m, cle, attr)}</div>`).join("") : ""}`;
+  return `<div class="panneau prefs"><div class="t">${ic("tel")}Quand un nouvel iPhone est branché</div>
+    ${ligne("Activer le mode développeur", "À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». iOS ne le permet que sur un iPhone sans code ; sinon l'option est montrée dans Réglages et tu l'actives.", "mode_dev_auto", "data-mode-dev-auto")}
+    ${ligne("Signer automatiquement", "Inscrit au compte Apple et WDA signé d'office. Coupé : il tourne en CoreDevice, et « Signer cet iPhone (WDA)… » (clic droit sur l'iPhone) le fait à la demande.", "signer_auto", "data-signer-auto")}</div>`;
+}
 function pageApple() {
   let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Compte Apple</h1><p class="sous">Compte développeur : iPhones inscrits, certificats et profils de signature.</p></div></div>`;
   h += blocIdentifiantApple();
+  h += panneauNouveaux();
   if (etat.appleErreur) return h + (etat.aid?.etat?.connecte ? "" : `<div class="bandeau warn">${ic("cle")}<span>Ou avec une clé d'API App Store Connect : ${esc(etat.appleErreur)}</span><a class="voir" data-vue="assistant" data-etape="1">Configurer</a></div>`);
   const a = etat.apple;
   if (!a) return h + `<div class="vide">Lecture du compte Apple…</div>`;
@@ -2620,7 +2631,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-mode-dev-auto],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -2640,6 +2651,13 @@ document.addEventListener("click", async (ev) => {
   if (d.arrivee) return aller("arrivee", { arrivee: d.arrivee });
   if (d.lien) return ouvrirLien(d.lien);
   if (d.apple) return modifierApple(d.apple, d.id);
+  if (d.modeDevAuto) {
+    const actif = !el.classList.contains("on");
+    el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
+    try { await invoke("mode_dev_auto", { machine: d.modeDevAuto, actif }); toast(actif ? "Mode développeur activé à distance quand iOS le permet" : "Mode développeur activé à la main"); }
+    catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
+    return lireFlotte();
+  }
   if (d.signerAuto) {
     const actif = !el.classList.contains("on");
     el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);

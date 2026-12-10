@@ -125,6 +125,16 @@ impl Iphone {
         Ok(AmfiClient::connect(&*self.provider).await?.get_developer_mode_status().await?)
     }
 
+    /// Active le mode développeur à distance : l'iPhone redémarre. iOS le refuse si l'iPhone a un code.
+    pub async fn activer_mode_developpeur(&self) -> Result<()> {
+        Ok(AmfiClient::connect(&*self.provider).await?.enable_developer_mode().await?)
+    }
+
+    /// Après le redémarrage : affiche la demande « Activer le mode développeur ? » sur l'iPhone.
+    pub async fn accepter_mode_developpeur(&self) -> Result<()> {
+        Ok(AmfiClient::connect(&*self.provider).await?.accept_developer_mode().await?)
+    }
+
     /// Fait apparaître « Mode développeur » dans Réglages (caché tant qu'aucun outil ne l'a demandé).
     pub async fn reveler_mode_developpeur(&self) -> Result<()> {
         Ok(AmfiClient::connect(&*self.provider).await?.reveal_developer_mode_option_in_ui().await?)
