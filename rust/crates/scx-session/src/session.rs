@@ -618,7 +618,7 @@ impl Session {
         let mut args: Vec<String> = std::env::args().skip(1).collect();
         args.extend(["--port".into(), self.port.load(Ordering::Relaxed).to_string()]);
         if let Some(j) = &self.jeton {
-            args.extend(["--jeton".into(), j.clone()]);
+            args.push(format!("--jeton={j}"));
         }
         journal("iPhone revenu : la session repart");
         reexecuter(args);

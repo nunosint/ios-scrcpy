@@ -116,6 +116,12 @@ pub struct Chef {
     fichier_historique: PathBuf,
     /// Une signature de WDA à la fois
     verrou_signature: tokio::sync::Mutex<()>,
+    /// Inscrire chez Apple (puis signer WDA pour eux) les nouveaux iPhones tout seuls (« signer_auto », oui par
+    /// défaut). Sinon seulement ceux demandés depuis l'app (a_signer).
+    signer_auto: std::sync::atomic::AtomicBool,
+    a_signer: Mutex<HashSet<String>>,
+    /// iPhones couverts par le profil de WDA, relu quand wda.ipa change : (date du fichier, clés)
+    cache_couverts: Mutex<Option<(Option<std::time::SystemTime>, Option<HashSet<String>>)>>,
     adopter_nouveaux: bool,
     verrou_config: tokio::sync::Mutex<()>,
     arret: AtomicBool,
@@ -365,6 +371,10 @@ fn jeton_aleatoire() -> String {
             sortie.push(ALPHABET[(n >> decalage & 63) as usize] as char);
         }
     }
+    // jamais de « - » en tête : passé en argument, il serait pris pour une option
+    if sortie.starts_with(['-', '_']) {
+        sortie.replace_range(..1, "j");
+    }
     sortie
 }
 
@@ -471,6 +481,9 @@ impl Chef {
             historique: Mutex::new(historique),
             fichier_historique,
             verrou_signature: tokio::sync::Mutex::new(()),
+            signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
+            a_signer: Mutex::new(HashSet::new()),
+            cache_couverts: Mutex::new(None),
             adopter_nouveaux: config.get("adopter_nouveaux").and_then(|v| v.as_bool()).unwrap_or(false)
                 || config.get("adopter_nouveaux").and_then(|v| v.as_str()) == Some("demander"),
             verrou_config: tokio::sync::Mutex::new(()),
@@ -902,6 +915,15 @@ impl Chef {
         self.telephones.lock().unwrap().iter().find(|t| t.nom() == cle || t.udid == cle || cle_de(cle) == t.cle).cloned()
     }
 
+    pub(crate) fn signer_auto(&self) -> bool {
+        self.signer_auto.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Le profil de WDA couvre-t-il cet iPhone ? None : on ne sait pas (pas de wda.ipa lisible).
+    pub(crate) fn wda_couvre(&self, cle: &str) -> Option<bool> {
+        signature::couverts(self).map(|c| c.contains(cle))
+    }
+
     pub fn resume(&self) -> Value {
         let tels: Vec<Value> = self.telephones.lock().unwrap().iter().map(|t| t.resume(self)).collect();
         let journal: Vec<Value> = {
@@ -916,6 +938,7 @@ impl Chef {
             "repos_s": self.repos.lock().unwrap().as_secs(),
             "reglages_video": self.reglages_video(),
             "attente_apple": *self.attente_apple.lock().unwrap(),
+            "signer_auto": self.signer_auto(),
             "arrivees": *self.historique.lock().unwrap(),
             "machine": charge_machine(),
             // version web de l'app servie par la ferme (/app/), jeton à ajouter : #jeton=…
@@ -1050,7 +1073,7 @@ impl Chef {
         Ok(())
     }
 
-    async fn servir_requete(&self, flux: &mut tokio::net::TcpStream) {
+    async fn servir_requete(self: &Arc<Self>, flux: &mut tokio::net::TcpStream) {
         let requete = match tokio::time::timeout(Duration::from_secs(10), http::lire_requete(flux)).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => return http::repondre(flux, 400, &json!({"erreur": e.to_string()})).await,
@@ -1148,12 +1171,7 @@ impl Chef {
                     return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {cible}")})).await;
                 };
                 if chemin == "/api/relancer_session" {
-                    t.fermer();
-                    let fin = Instant::now() + Duration::from_secs(20);
-                    while Instant::now() < fin && t.etat.lock().unwrap().pid.is_some() {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                    }
-                    t.ouvrir();
+                    t.relancer_session().await;
                     self.noter(&t.nom(), "session relancée depuis l'app", "");
                     return http::repondre(flux, 200, &json!({"ok": true, "message": "Session relancée"})).await;
                 }
@@ -1217,6 +1235,42 @@ impl Chef {
                         *self.video_ferme.lock().unwrap() = Some(mode.clone());
                         self.noter("ferme", &format!("image par défaut : {mode}"), "");
                         http::repondre(flux, 200, &json!({"video_defaut": mode})).await
+                    }
+                    Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            // Faire signer WDA pour cet iPhone (inscription chez Apple, puis re-signature) : quand « signer_auto » est coupé
+            ("POST", "/api/signer") => {
+                let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
+                let Some(t) = self.trouver(tel) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
+                };
+                if self.wda_couvre(&t.cle) == Some(true) {
+                    return http::repondre(flux, 200, &json!({"ok": true, "message": "Déjà signé"})).await;
+                }
+                self.a_signer.lock().unwrap().insert(t.cle.clone());
+                self.noter(&t.nom(), "signature demandée depuis l'app", "inscription chez Apple");
+                let chef = self.clone();
+                tokio::spawn(async move { signature::examiner(&chef).await });
+                http::repondre(flux, 200, &json!({"ok": true, "message": "Signature lancée : inscription chez Apple"})).await
+            }
+            ("POST", "/api/signer_auto") => {
+                let actif = requete.corps.get("actif").and_then(|t| t.as_bool()).unwrap_or(true);
+                let ecrit: Result<()> = async {
+                    let _verrou = self.verrou_config.lock().await;
+                    let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+                    config["signer_auto"] = json!(actif);
+                    let provisoire = self.reglages.config.with_extension("json.nouveau");
+                    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+                    std::fs::rename(&provisoire, &self.reglages.config)?;
+                    Ok(())
+                }
+                .await;
+                match ecrit {
+                    Ok(()) => {
+                        self.signer_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
+                        self.noter("ferme", if actif { "nouveaux iPhones signés d'office" } else { "nouveaux iPhones signés seulement à la demande" }, "");
+                        http::repondre(flux, 200, &json!({"signer_auto": actif})).await
                     }
                     Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
                 }
@@ -1427,7 +1481,20 @@ impl Telephone {
             "video": video,
             "video_choisie": self.video.lock().unwrap().is_some(),
             "moteur": moteur,
+            // WDA signé pour cet iPhone (null : inconnu) ; signature en cours chez Apple
+            "signe": chef.wda_couvre(&self.cle),
+            "signature_en_cours": chef.attente_apple.lock().unwrap().contains_key(&self.cle),
         })
+    }
+
+    /// Ferme la session, attend qu'elle soit partie (20 s au plus), puis la rouvre.
+    pub(crate) async fn relancer_session(&self) {
+        self.fermer();
+        let fin = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < fin && self.etat.lock().unwrap().pid.is_some() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        self.ouvrir();
     }
 
     /// Attend `duree`, ou moins si on le réveille (ouverture, fermeture, arrêt).
@@ -1546,8 +1613,15 @@ impl Telephone {
         let video = self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut());
         // Flux CoreDevice : seulement à partir d'iOS 26 (iPhone XR en 18.7 : « pas de flux vidéo CoreDevice »).
         // Version connue plus ancienne : WDA s'il y a un WDA signé, sinon des captures.
-        if video == "coredevice" && self.ios_majeur().is_some_and(|n| n < 26) {
-            return if scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda).is_ok() { "wda" } else { "captures" }.into();
+        // WDA seulement pour un iPhone que son profil couvre (signé) : sinon CoreDevice, qui marche sans signature
+        // (iOS 26 ou plus), ou des captures ; il repasse en WDA une fois signé (signature::suivre le relance).
+        let signe = chef.wda_couvre(&self.cle) != Some(false);
+        let ios26 = self.ios_majeur().map(|n| n >= 26);
+        if video == "coredevice" && ios26 == Some(false) {
+            return if signe && scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda).is_ok() { "wda" } else { "captures" }.into();
+        }
+        if video == "wda" && !signe {
+            return if ios26 == Some(true) { "coredevice" } else { "captures" }.into();
         }
         video
     }
@@ -1635,7 +1709,8 @@ impl Telephone {
         // calculé avant : video_defaut reprend le verrou des options
         let video = self.video_effective(chef);
         let mut a: Vec<String> = ["-u", &self.udid, "--sans-fenetre", "--ecoute", &chef.ecoute_sessions].map(str::to_owned).into();
-        a.extend(["--port".to_owned(), self.port().to_string(), "--jeton".to_owned(), self.jeton.clone()]);
+        // --jeton=… collé : un jeton qui commence par « - » serait pris pour une option
+        a.extend(["--port".to_owned(), self.port().to_string(), format!("--jeton={}", self.jeton)]);
         a.extend(chef.options.lock().unwrap().iter().cloned());
         a.extend(self.options.iter().cloned());
         // le dernier --video l'emporte : le choix fait pour ce téléphone passe devant celui de la ferme
@@ -1813,12 +1888,8 @@ impl Telephone {
                 continue;
             }
             self.etat.lock().unwrap().absent_depuis = None;
-            let apple = chef.attente_apple.lock().unwrap().get(&self.cle).cloned();
-            if let Some(suivi) = apple {
-                self.regler("attend Apple", suivi.get("texte").and_then(|t| t.as_str()).unwrap_or_default().to_owned());
-                self.pause(Duration::from_secs(5)).await;
-                continue;
-            }
+            // En attente d'Apple, l'iPhone tourne quand même : sans WDA signé, video_effective prend CoreDevice ou
+            // des captures.
             let (attente, panne) = {
                 let e = self.etat.lock().unwrap();
                 (e.attendre_jusqua.map(|a| a.saturating_duration_since(Instant::now())), e.panne.clone())

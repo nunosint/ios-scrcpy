@@ -15,13 +15,22 @@ const PAS_APPLE: Duration = Duration::from_secs(60);
 
 static SUIVIS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-fn couverts(chef: &Chef) -> Option<HashSet<String>> {
-    match scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda) {
+/// iPhones (clés) que le profil de wda.ipa couvre ; relu seulement quand le fichier change. None : illisible.
+pub(crate) fn couverts(chef: &Chef) -> Option<HashSet<String>> {
+    let date = std::fs::metadata(&chef.reglages.ipa_wda).and_then(|m| m.modified()).ok();
+    if let Some((d, c)) = chef.cache_couverts.lock().unwrap().as_ref()
+        && *d == date
+    {
+        return c.clone();
+    }
+    let c = match scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda) {
         Ok(l) => Some(cles_du_profil(&l)),
         // WDA livré sans signature (version téléchargée) : aucun iPhone couvert, tous à inscrire puis signer
         Err(e) if e.to_string().starts_with("pas de profil dans") => Some(HashSet::new()),
         Err(_) => None,
-    }
+    };
+    *chef.cache_couverts.lock().unwrap() = Some((date, c.clone()));
+    c
 }
 
 /// Les UDID d'un profil en clés de la ferme (sans tirets, en majuscules).
@@ -45,6 +54,14 @@ pub async fn examiner(chef: &Arc<Chef>) {
     for t in tels {
         if !absents.contains(&t.cle) {
             chef.attente_apple.lock().unwrap().remove(&t.cle);
+            chef.a_signer.lock().unwrap().remove(&t.cle);
+            continue;
+        }
+        // « signer_auto » coupé : seulement ceux qu'on a demandé de signer (ou déjà en cours chez Apple)
+        if !chef.signer_auto()
+            && !chef.a_signer.lock().unwrap().contains(&t.cle)
+            && !chef.attente_apple.lock().unwrap().contains_key(&t.cle)
+        {
             continue;
         }
         let nouveau = SUIVIS.lock().unwrap().get_or_insert_with(HashSet::new).insert(t.cle.clone());
@@ -71,6 +88,22 @@ pub async fn examiner(chef: &Arc<Chef>) {
             SUIVIS.lock().unwrap().get_or_insert_with(HashSet::new).remove(&cle);
         });
     }
+}
+
+/// Inscription chez Apple dès que l'iPhone est fié, avant le mode développeur et l'ajout à la ferme : le traitement
+/// d'Apple (des heures) avance pendant ce temps. Le suivi et la re-signature restent à `examiner`, une fois l'iPhone
+/// ajouté ; inscrire deux fois ne fait rien (`inscrire` rend l'appareil déjà inscrit).
+pub(crate) fn inscrire_tot(chef: &Arc<Chef>, nom: &str, udid: &str, cle: &str) {
+    if !chef.signer_auto() || couverts(chef).is_none_or(|c| c.contains(cle)) || scx_apple::Config::lire().is_err() {
+        return;
+    }
+    let (chef, nom, udid) = (chef.clone(), nom.to_owned(), udid.to_owned());
+    tokio::spawn(async move {
+        match async { scx_apple::Apple::depuis_config()?.inscrire(&udid, &nom).await }.await {
+            Ok(a) => chef.noter(&nom, &format!("inscrit au compte Apple : {}", a.etat), "Apple le traite pendant la préparation"),
+            Err(e) => chef.noter(&nom, &format!("inscription Apple pas encore faite : {e:#}"), "réessayée une fois l'iPhone ajouté"),
+        }
+    });
 }
 
 pub async fn boucle(chef: Arc<Chef>) {
@@ -142,9 +175,16 @@ async fn suivre(chef: &Arc<Chef>, nom: &str, udid: &str, cle: &str) -> Result<()
         chef.noter(nom, &format!("WDA re-signé : profil « {} », {n} iPhones", profil.nom), "");
     }
     chef.histoire(cle, udid, nom, "WDA re-signé avec cet iPhone");
-    // Tous ceux que le nouveau profil couvre peuvent démarrer.
+    // Tous ceux que le nouveau profil couvre sont signés : ceux qui voulaient WDA (et tournaient en CoreDevice ou en
+    // captures en attendant) sont relancés dessus.
     if let Some(c) = couverts(chef) {
         chef.attente_apple.lock().unwrap().retain(|k, _| !c.contains(k));
+        chef.a_signer.lock().unwrap().retain(|k| !c.contains(k));
+        let tels: Vec<_> = chef.telephones.lock().unwrap().clone();
+        for t in tels.into_iter().filter(|t| c.contains(&t.cle) && t.video_effective(chef) == "wda") {
+            chef.noter(&t.nom(), "signé : la session repart avec WDA", "");
+            tokio::spawn(async move { t.relancer_session().await });
+        }
     }
     Ok(())
 }

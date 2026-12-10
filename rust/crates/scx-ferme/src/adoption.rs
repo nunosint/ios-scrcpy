@@ -106,6 +106,8 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
     let infos = iphone.infos().await?;
     let nom = nom_libre(chef, &infos.nom, &cle);
     decrire(chef, &cle, &nom, &infos);
+    // Apple met des heures à traiter un iPhone inscrit : l'inscription part tout de suite, pendant le mode développeur
+    crate::signature::inscrire_tot(chef, &nom, &udid, &cle);
     etape(chef, &cle, "préparation");
     chef.noter(&nom, &format!("{} · iOS {}", infos.modele, infos.ios), "préparation : mode développeur, image");
 

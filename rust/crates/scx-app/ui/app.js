@@ -488,6 +488,8 @@ function ongletImage() {
       ${machinesOk().length > 1 ? `<div class="t">${ic("serveur")}${esc(m.machine)}</div>` : ""}
       <div class="pref"><div><b>Image par défaut</b><p>Pour les nouveaux iPhones et ceux sans choix propre, à leur prochain démarrage.</p></div>
         <button type="button" class="liste" data-deroulant="defaut" data-m="${esc(m.machine)}">${ic("m_" + d)}<span>${MODES_VIDEO.find((x) => x[0] === d)[1]}</span>${ic("chevron")}</button></div>
+      <div class="pref"><div><b>Signer les nouveaux iPhones</b><p>Inscrits au compte Apple et WDA signé pour eux d'office. Coupé : ils tournent en CoreDevice, et « Signer cet iPhone (WDA)… » (clic droit sur l'iPhone) le fait à la demande.</p></div>
+        <button type="button" class="interrupteur ${m.ferme.signer_auto !== false ? "on" : ""}" data-signer-auto="${esc(m.machine)}" role="switch" aria-checked="${m.ferme.signer_auto !== false}"><i></i></button></div>
       <div class="pref"><div><b>H.264 encodé par l'iPhone</b><p>Mode WDA : plus fluide et plus léger que le MJPEG.</p></div>
         <button type="button" class="interrupteur ${r.h264 ? "on" : ""}" data-h264 role="switch" aria-checked="${!!r.h264}"><i></i></button></div>
       <div class="table-flux">
@@ -990,7 +992,7 @@ function blocFermeLocale() {
   const fl = etat.fermeLocale || {}, mac = etat.flotte.find((m) => !m.hote);
   if (!etat.fermeLocale) invoke("ferme_locale_etat").then((e) => { etat.fermeLocale = e; rendre(); }).catch(() => {});
   return `<div class="panneau prefs"><div class="pref"><div><b>${ic("tel")} iPhones branchés sur ce Mac</b>
-    <p>${fl.active ? (mac && mac.ok ? `Ferme de ce Mac active · ${(mac.ferme.telephones || []).length} iPhone${(mac.ferme.telephones || []).length > 1 ? "s" : ""} (« Ce Mac » dans le menu). Elle redémarre seule avec ta session.` : `<span class="pt info pulse"></span> Démarrage de la ferme de ce Mac…${fl.journal ? `<br><small class="muet">${esc(fl.journal)}</small>` : ""}`)
+    <p>${fl.active ? (mac && mac.ok ? `Ferme de ce Mac active · ${(mac.ferme.telephones || []).length} iPhone${(mac.ferme.telephones || []).length > 1 ? "s" : ""} (« Ce Mac » dans le menu). Elle démarre avec l'app et s'arrête quand tu la quittes.` : `<span class="pt info pulse"></span> Démarrage de la ferme de ce Mac…${fl.journal ? `<br><small class="muet">${esc(fl.journal)}</small>` : ""}`)
       : "Le Mac devient une machine comme les serveurs. Un iPhone branché ici est seulement montré : il n'entre dans la ferme que si tu l'ajoutes."}</p></div>
     <button class="interrupteur ${fl.active ? "on" : ""}" data-ferme-locale role="switch" aria-checked="${!!fl.active}" ${etat.occupe.fermeLocale ? "disabled" : ""}><i></i></button></div></div>`;
 }
@@ -1885,6 +1887,14 @@ document.addEventListener("contextmenu", (e) => {
   const lienM = e.target.closest("nav [data-machine]");
   if (lienM) ouvrirMenuServeur(e.clientX, e.clientY, lienM.dataset.machine);
 });
+// Signer un iPhone pas encore couvert par WDA : inscription chez Apple (jusqu'à 72 h), puis re-signature de WDA ;
+// il tourne en CoreDevice ou en captures en attendant, puis repart tout seul en WDA
+async function signerTel(t) {
+  if (!(await confirmer({ titre: `Signer ${t.nom} ?`, texte: "L'iPhone est inscrit au compte Apple, puis WDA est re-signé pour lui. Apple peut mettre jusqu'à 72 h ; en attendant il reste utilisable en CoreDevice (ou en captures avant iOS 26), puis il passe tout seul en WDA.", bouton: "Signer" }))) return;
+  try { const r = await invoke("signer_tel", { machine: t.machine, tel: t.nom }); toast(r.message || "Signature lancée"); }
+  catch (e) { toast(String(e), 7000); }
+  relireApres(t.machine, t.nom);
+}
 // Clic droit sur un serveur du menu de gauche : la ferme, l'USB, le serveur lui-même
 function ouvrirMenuServeur(x, y, nom) {
   fermerMenu();
@@ -2056,6 +2066,8 @@ function ouvrirMenu(x, y, t) {
   h += item("relancer_session", "direct", "Relancer la session", "", t.voulu);
   h += item("relancer_usb", "usb", "Relancer la prise USB", "", t.voulu);
   h += t.voulu ? item("fermer", "marche", "Débrancher proprement") : item("ouvrir", "marche", "Démarrer la session");
+  // pas encore signé (WDA) : tourne en CoreDevice ou en captures ; signer l'inscrit chez Apple puis re-signe WDA
+  if (t.signe === false) h += sep + item("signer", "cle", t.signature_en_cours ? "Signature en cours chez Apple" : "Signer cet iPhone (WDA)…", "", !t.signature_en_cours);
   h += sep + item("retirer_tel", "corbeille", "Retirer de la ferme…", `class="danger"`);
   h += infosTel(t) + `</div>`;
   document.body.insertAdjacentHTML("beforeend", h);
@@ -2132,6 +2144,7 @@ document.addEventListener("click", async (e) => {
   if (action === "renommer") { aller("tel", { machine: t.machine, tel: t.nom }); return requestAnimationFrame(editerNom); }
   if (action === "video") return choisirVideo(b.dataset.mode, t);
   if (action === "retirer_tel") return retirerTel(t);
+  if (action === "signer") return signerTel(t);
   await faireGeste(t.machine, t.nom, action, b.dataset.nom ? { nom: b.dataset.nom } : {});
   relireApres(t.machine, t.nom);
 }, true);
@@ -2343,7 +2356,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -2363,6 +2376,13 @@ document.addEventListener("click", async (ev) => {
   if (d.arrivee) return aller("arrivee", { arrivee: d.arrivee });
   if (d.lien) return ouvrirLien(d.lien);
   if (d.apple) return modifierApple(d.apple, d.id);
+  if (d.signerAuto) {
+    const actif = !el.classList.contains("on");
+    el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
+    try { await invoke("signer_auto", { machine: d.signerAuto, actif }); toast(actif ? "Nouveaux iPhones signés d'office" : "Nouveaux iPhones signés à la demande"); }
+    catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
+    return lireFlotte();
+  }
   if (el.hasAttribute("data-direct-cartes")) {
     // L'interrupteur glisse d'abord, puis seuls les écrans des cartes changent, en fondu (pas de page vide)
     etat.directCartes = !etat.directCartes; localStorage.setItem("directCartes", etat.directCartes ? "oui" : "non");
