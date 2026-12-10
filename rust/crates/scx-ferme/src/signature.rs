@@ -56,6 +56,7 @@ pub async fn examiner(chef: &Arc<Chef>) {
         return;
     }
     let tels: Vec<_> = chef.telephones.lock().unwrap().clone();
+    let avant_demandes = chef.a_signer.lock().unwrap().len();
     let absents = hors_profil(tels.iter().map(|t| t.cle.as_str()), &couverts);
     for t in tels {
         if !absents.contains(&t.cle) {
@@ -65,22 +66,25 @@ pub async fn examiner(chef: &Arc<Chef>) {
         }
         // « signer_auto » coupé : seulement ceux qu'on a demandé de signer (ou déjà en cours chez Apple)
         if !chef.signer_auto()
-            && !chef.a_signer.lock().unwrap().contains(&t.cle)
+            && !chef.a_signer.lock().unwrap().contains_key(&t.cle)
             && !chef.attente_apple.lock().unwrap().contains_key(&t.cle)
         {
             continue;
         }
+        // début de la signature, gardé dans ferme.json (aussi pour les signatures d'office)
+        let maintenant = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let depuis = *chef.a_signer.lock().unwrap().entry(t.cle.clone()).or_insert(maintenant);
         let nouveau = SUIVIS.lock().unwrap().get_or_insert_with(HashSet::new).insert(t.cle.clone());
         if !nouveau {
             // déjà suivi (retiré puis rebranché pendant l'attente) : qu'il reste « attend Apple »
             chef.attente_apple.lock().unwrap().entry(t.cle.clone()).or_insert_with(
-                || json!({"texte": "inscription chez Apple en cours", "etape": "traitement", "nom": t.nom(), "udid": t.udid}),
+                || json!({"texte": "inscription chez Apple en cours", "etape": "traitement", "nom": t.nom(), "udid": t.udid, "depuis": depuis}),
             );
             continue;
         }
         chef.attente_apple.lock().unwrap().insert(
             t.cle.clone(),
-            json!({"texte": "pas dans le profil de WDA : inscription chez Apple", "etape": "inscription", "nom": t.nom(), "udid": t.udid}),
+            json!({"texte": "pas dans le profil de WDA : inscription chez Apple", "etape": "inscription", "nom": t.nom(), "udid": t.udid, "depuis": depuis}),
         );
         let (chef, nom, udid, cle) = (chef.clone(), t.nom(), t.udid.clone(), t.cle.clone());
         tokio::spawn(async move {
@@ -95,6 +99,9 @@ pub async fn examiner(chef: &Arc<Chef>) {
             }
             SUIVIS.lock().unwrap().get_or_insert_with(HashSet::new).remove(&cle);
         });
+    }
+    if chef.a_signer.lock().unwrap().len() != avant_demandes {
+        chef.garder_a_signer().await;
     }
 }
 
@@ -187,7 +194,8 @@ async fn suivre(chef: &Arc<Chef>, nom: &str, udid: &str, cle: &str) -> Result<()
     // captures en attendant) sont relancés dessus.
     if let Some(c) = couverts(chef) {
         chef.attente_apple.lock().unwrap().retain(|k, _| !c.contains(k));
-        chef.a_signer.lock().unwrap().retain(|k| !c.contains(k));
+        chef.a_signer.lock().unwrap().retain(|k, _| !c.contains(k));
+        chef.garder_a_signer().await;
         let tels: Vec<_> = chef.telephones.lock().unwrap().clone();
         for t in tels.into_iter().filter(|t| c.contains(&t.cle) && t.video_effective(chef) == "wda") {
             chef.noter(&t.nom(), "signé : la session repart avec WDA", "");

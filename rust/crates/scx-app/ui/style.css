@@ -1222,3 +1222,28 @@ nav { scrollbar-width: none; }
 .arrivee-finie-coche { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: #fff;
   background: var(--ok); }
 .arrivee-finie-coche svg { width: 24px; height: 24px; stroke-width: 3; }
+
+/* signature en direct sur la fiche, détail au survol */
+.sig-direct { position: relative; display: inline-flex; }
+.sig-direct .btn[disabled] { opacity: 1; cursor: default; gap: 8px; }
+.sig-point { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: sig-pouls 1.6s ease-in-out infinite; }
+.sig-direct.err .sig-point { background: var(--bad); animation: none; }
+@keyframes sig-pouls { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
+.sig-bulle { position: absolute; top: calc(100% + 8px); right: 0; z-index: 50; width: 300px; padding: 14px 16px;
+  background: var(--card-2); border: 1px solid var(--line-2); border-radius: var(--r); box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+  opacity: 0; transform: translateY(-4px); pointer-events: none; transition: opacity .15s, transform .15s; font-size: 12.5px; }
+.sig-direct:hover .sig-bulle { opacity: 1; transform: none; }
+.sig-titre { display: block; font-size: 13.5px; margin-bottom: 10px; }
+.sig-etapes { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
+.sig-etapes li { padding-left: 20px; position: relative; color: var(--dim); }
+.sig-etapes li::before { content: ""; position: absolute; left: 3px; top: 4px; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--line-2); }
+.sig-etapes li.fait { color: var(--muted); }
+.sig-etapes li.fait::before { background: var(--ok); border-color: var(--ok); }
+.sig-etapes li.ici { color: var(--text); font-weight: 600; }
+.sig-etapes li.ici::before { background: var(--accent); border-color: var(--accent); animation: sig-pouls 1.6s ease-in-out infinite; }
+.sig-bulle p { margin: 0 0 10px; color: var(--muted); line-height: 1.4; }
+.sig-bulle p.sig-err { color: var(--bad); }
+.sig-lignes { display: grid; gap: 5px; margin-bottom: 10px; }
+.sig-lignes div { display: flex; justify-content: space-between; gap: 12px; }
+.sig-lignes span { color: var(--dim); }
+.sig-bulle small { color: var(--dim); line-height: 1.4; display: block; }

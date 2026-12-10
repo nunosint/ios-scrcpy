@@ -1101,5 +1101,19 @@ window.TRADUCTION_EN = {
 "N° de série": "Serial no.",
 "Arrivée terminée": "Arrival complete",
 "Cet iPhone n'est plus en cours d'arrivée.": "This iPhone is no longer arriving.",
-"Ouverture de": "Opening"
+"Ouverture de": "Opening",
+"Signature en échec": "Signing failed",
+"Signature de WDA…": "Signing WDA…",
+"Inscription au compte Apple": "Registering with the Apple account",
+"Apple traite l'iPhone": "Apple is processing the iPhone",
+"Re-signature de WDA": "Re-signing WDA",
+"Signature demandée": "Signing requested",
+"Envoi à la ferme…": "Sending to the farm…",
+"Signature en cours": "Signing in progress",
+"Commencée": "Started",
+"État chez Apple": "Status at Apple",
+"Dernière vérification": "Last check",
+"Prochaine": "Next",
+"Envoi…": "Sending…",
+"Apple met parfois jusqu'à 72 h. L'iPhone passera tout seul en WDA, rien à faire.": "Apple can take up to 72 h. The iPhone will switch to WDA on its own, nothing to do."
 };

@@ -127,7 +127,9 @@ pub struct Chef {
     /// Oublier un iPhone resté débranché plus de OUBLI_DEBRANCHE (« oublier_debranches », non par défaut). Le délai
     /// laisse passer un redémarrage (iOS coupe l'USB jusqu'au premier déverrouillage).
     oublier_debranches: std::sync::atomic::AtomicBool,
-    a_signer: Mutex<HashSet<String>>,
+    /// clé → début de la demande (secondes UNIX) ; gardé dans ferme.json (« a_signer ») : une relance de la ferme
+    /// (mise à jour) ne fait plus oublier une signature demandée.
+    a_signer: Mutex<HashMap<String, u64>>,
     /// iPhones couverts par le profil de WDA, relu quand wda.ipa change : (date du fichier, clés)
     cache_couverts: Mutex<Option<(Option<std::time::SystemTime>, Option<HashSet<String>>)>>,
     adopter_nouveaux: bool,
@@ -500,7 +502,11 @@ impl Chef {
             signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             oublier_debranches: std::sync::atomic::AtomicBool::new(config.get("oublier_debranches").and_then(|v| v.as_bool()).unwrap_or(false)),
-            a_signer: Mutex::new(HashSet::new()),
+            a_signer: Mutex::new(
+                config.get("a_signer").and_then(|v| v.as_object())
+                    .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_u64().unwrap_or(0))).collect())
+                    .unwrap_or_default(),
+            ),
             cache_couverts: Mutex::new(None),
             adopter_nouveaux: config.get("adopter_nouveaux").and_then(|v| v.as_bool()).unwrap_or(false)
                 || config.get("adopter_nouveaux").and_then(|v| v.as_str()) == Some("demander"),
@@ -804,6 +810,23 @@ impl Chef {
         }
         self.noter(nom, &format!("renommé (avant : {ancien})"), "");
         Ok(())
+    }
+
+    /// Écrit les signatures demandées (a_signer) dans ferme.json.
+    pub(crate) async fn garder_a_signer(&self) {
+        let valeur = json!(self.a_signer.lock().unwrap().clone());
+        let _verrou = self.verrou_config.lock().await;
+        let ecrit = (|| -> Result<()> {
+            let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+            config["a_signer"] = valeur;
+            let provisoire = self.reglages.config.with_extension("json.nouveau");
+            std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+            std::fs::rename(&provisoire, &self.reglages.config)?;
+            Ok(())
+        })();
+        if let Err(e) = ecrit {
+            eprintln!("signatures demandées non gardées : {e:#}");
+        }
     }
 
     /// Le mode vidéo des options de la ferme (« --video X »), wda sinon.
@@ -1315,7 +1338,9 @@ impl Chef {
                 if self.wda_couvre(&t.cle) == Some(true) {
                     return http::repondre(flux, 200, &json!({"ok": true, "message": "Déjà signé"})).await;
                 }
-                self.a_signer.lock().unwrap().insert(t.cle.clone());
+                let maintenant = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                self.a_signer.lock().unwrap().entry(t.cle.clone()).or_insert(maintenant);
+                self.garder_a_signer().await;
                 self.noter(&t.nom(), "signature demandée depuis l'app", "inscription chez Apple");
                 let chef = self.clone();
                 tokio::spawn(async move { signature::examiner(&chef).await });
@@ -1562,6 +1587,8 @@ impl Telephone {
             // WDA signé pour cet iPhone (null : inconnu) ; signature en cours chez Apple
             "signe": chef.wda_couvre(&self.cle),
             "signature_en_cours": chef.attente_apple.lock().unwrap().contains_key(&self.cle),
+            // où en est la signature (étape, état Apple, début, vérifications) : l'app l'affiche en direct
+            "signature": chef.attente_apple.lock().unwrap().get(&self.cle).cloned(),
             // CoreDevice essayé sur cet iPhone, sans flux vidéo (iOS 26) : l'app le grise
             "sans_flux_coredevice": self.sans_flux_coredevice.load(std::sync::atomic::Ordering::Relaxed),
         })
