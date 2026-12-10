@@ -862,5 +862,6 @@ window.TRADUCTION_EN = {
 "Indisponible : signature en cours chez Apple": "Unavailable: signing in progress at Apple",
 "Indisponible : iPhone pas signé": "Unavailable: iPhone not signed",
 "Signature en cours chez Apple (jusqu'à 72 h) : l'iPhone passera tout seul en WDA": "Signing in progress at Apple (up to 72 h): the iPhone will switch to WDA on its own",
-"Inscrire l'iPhone au compte Apple et signer WDA pour lui": "Register the iPhone with the Apple account and sign WDA for it"
+"Inscrire l'iPhone au compte Apple et signer WDA pour lui": "Register the iPhone with the Apple account and sign WDA for it",
+"Accueil (double clic : apps ouvertes)": "Home (double-click: open apps)"
 };

@@ -160,6 +160,8 @@ pub struct Session {
     dernier_code: Mutex<Option<Instant>>,
     /// iOS 27 et plus : les touches du code sont invisibles pour WDA (5 s perdues à les chercher)
     touches_invisibles: AtomicBool,
+    /// iPhone à bouton home (Touch ID : SE, 8 et avant) : le code passe par « Utiliser le code »
+    bouton_home: AtomicBool,
     wda_vu: Mutex<(Option<Instant>, bool)>,
     pub derniere_activite: Mutex<Option<Instant>>,
     pages_vues: Mutex<HashMap<String, bool>>,
@@ -277,6 +279,15 @@ impl Session {
                     return Ok(());
                 }
                 *self.dernier_code.lock().unwrap() = Some(Instant::now());
+                // Touch ID : le glissé ouvre « Touch ID / Utiliser le code » ; on touche « Utiliser le code »
+                // pour avoir le pavé (sans effet si le pavé est déjà là ou si l'iPhone était ouvert)
+                if self.bouton_home.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    hid.envoyer(Ordre::Poser(0.5, 0.585))?;
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    hid.envoyer(Ordre::Lever(Some((0.5, 0.585))))?;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
                 let mut touches = None;
                 if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
                     let fin = Instant::now() + Duration::from_secs(5);
@@ -764,6 +775,7 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         echelle,
         dernier_code: Mutex::new(None),
         touches_invisibles: AtomicBool::new(false),
+        bouton_home: AtomicBool::new(false),
         wda_vu: Mutex::new((None, false)),
         derniere_activite: Mutex::new(None),
         pages_vues: Mutex::new(HashMap::new()),
@@ -789,6 +801,9 @@ pub async fn lancer(mut o: Options) -> Result<()> {
     });
     // iOS 27 et plus : les touches du code sont invisibles pour WDA, on le sait dès le départ
     let fiche = s.iphone.infos().await.ok();
+    if let Some(i) = &fiche {
+        s.bouton_home.store(a_bouton_home(&i.modele), Ordering::Relaxed);
+    }
     if let Some(i) = &fiche
         && i.ios.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 27)
     {
@@ -934,5 +949,32 @@ mod tests {
         assert_eq!(c.o.port, 8703);
         assert_eq!(c.o.echelle_cache, Some(10));
         assert!(c.o.garder_wda && c.o.h264);
+    }
+}
+
+/// iPhone à bouton home et Touch ID, d'après son ProductType : 5s à 8 Plus, SE 1re, 2e et 3e génération
+/// (iPhone10,3 et 10,6 sont des iPhone X).
+pub fn a_bouton_home(modele: &str) -> bool {
+    let Some((maj, min)) = modele.strip_prefix("iPhone").and_then(|m| m.split_once(',')) else { return false };
+    let (Ok(maj), Ok(min)) = (maj.parse::<u32>(), min.parse::<u32>()) else { return false };
+    match maj {
+        6..=9 => true,
+        10 => !matches!(min, 3 | 6),
+        12 => min == 8,
+        14 => min == 6,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod essais_bouton_home {
+    #[test]
+    fn modeles() {
+        for m in ["iPhone14,6", "iPhone12,8", "iPhone10,4", "iPhone9,3", "iPhone8,4"] {
+            assert!(super::a_bouton_home(m), "{m}");
+        }
+        for m in ["iPhone10,3", "iPhone13,1", "iPhone14,7", "iPhone11,8", "iPad7,5", ""] {
+            assert!(!super::a_bouton_home(m), "{m}");
+        }
     }
 }
