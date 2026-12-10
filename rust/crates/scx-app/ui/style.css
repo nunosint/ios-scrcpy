@@ -1190,3 +1190,10 @@ nav { scrollbar-width: none; }
 .maj-srv .anneau circle.plein { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .4s ease; }
 .chrono .titre-e .sous-e { margin: 3px 0 0; font-size: 12.5px; font-weight: 400; line-height: 1.45; color: var(--dim); max-width: 620px; }
 .pastille-couleur { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; box-shadow: 0 0 0 1px rgba(255,255,255,.25); }
+.nouveau-nav { display: flex; align-items: center; gap: 8px; margin: 1px 0 2px 22px; padding: 5px 10px; border-radius: 8px; font-size: 12.5px; color: #f2c14e; background: rgba(242,193,78,.08); cursor: pointer; text-decoration: none; }
+.nouveau-nav span:not(.pt) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.nouveau-nav small { font-size: 11px; opacity: .8; white-space: nowrap; }
+.nouveau-nav .pt { width: 7px; height: 7px; border-radius: 50%; background: #f2c14e; flex: none; }
+.nouveau-nav.geste .pt { animation: pulse-nouveau 1.4s ease-in-out infinite; }
+.nouveau-nav:hover, .nouveau-nav.actif { background: rgba(242,193,78,.16); }
+@keyframes pulse-nouveau { 50% { opacity: .35; } }
