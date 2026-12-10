@@ -451,13 +451,14 @@ function carteTel(t) {
   const v = etat.vignettes[cle];
   const pret = t.etat === "prêt";
   // Éteint : d'après la capture de WDA (juste), pas d'après la mesure du direct (se trompait sur un écran figé)
-  const eteint = !!(v && v.sombre) && !(Date.now() - (etat.allumeA[cle] || 0) < 8000);
-  const voileEteint = `<span class="eteint">${ic("cadenas")}<b>Écran éteint</b><small>${esc(details(t))}</small></span>`;
   const direct = pret && etat.directCartes && etat.directs[cle] ? etat.directs[cle] + "&apercu" : "";
+  // Le direct noir dit aussi « éteint » : la capture de WDA peut rendre l'ancienne image (couleurs) écran éteint
+  const eteint = !!((v && v.sombre) || (direct && etat.sombreDirect[cle] === true)) && !(Date.now() - (etat.allumeA[cle] || 0) < 8000);
+  const voileEteint = `<span class="eteint">${ic("cadenas")}<b>Écran éteint</b><small>${esc(details(t))}</small></span>`;
   const ecran = direct
     // Jamais un écran noir sans rien : la dernière capture reste dessous tant que le direct n'a pas montré sa
     // première image ; sans capture, « Connexion à l'écran… »
-    ? `${v ? `<img class="fond" src="${v.src}" alt="" draggable="false">` : ""}<iframe src="${esc(direct)}" data-url="${esc(direct)}" tabindex="-1"></iframe>${eteint ? voileEteint : !v ? `<span class="attente-carte"><span class="rond-attente"></span><small>Connexion à l'écran…</small></span>` : ""}`
+    ? `${v && !eteint ? `<img class="fond" src="${v.src}" alt="" draggable="false">` : ""}<iframe src="${esc(direct)}" data-url="${esc(direct)}" tabindex="-1"></iframe>${eteint ? voileEteint : !v ? `<span class="attente-carte"><span class="rond-attente"></span><small>Connexion à l'écran…</small></span>` : ""}`
     : v && pret
     ? `<img src="${v.src}" alt="" draggable="false">${v.sombre ? voileEteint : ""}`
     : ["démarrage", "en file"].includes(t.etat)
@@ -2608,7 +2609,9 @@ async function lireVignette(machine, nom) {
 // (noir quand l'écran dort) dit vrai. null : pas de direct, on juge la capture.
 function sombreDuDirect(cle) {
   const t = trouverTel(...cle.split(/\/(.*)/s).slice(0, 2));
-  if (!t || !["coredevice", "quicktime", "captures"].includes(t.video)) return null;
+  if (!t) return null;
+  // WDA : sa capture peut garder l'ancienne image écran éteint ; un direct noir l'emporte, sinon on juge la capture
+  if (!["coredevice", "quicktime", "captures"].includes(t.video)) return etat.sombreDirect[cle] === true ? true : null;
   return typeof etat.sombreDirect[cle] === "boolean" ? etat.sombreDirect[cle] : null;
 }
 // Écran éteint : la capture est presque noire (iOS 27 ne dit pas à WDA s'il est verrouillé).
