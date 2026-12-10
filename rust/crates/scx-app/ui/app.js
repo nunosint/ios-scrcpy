@@ -2337,13 +2337,26 @@ async function toutDeverrouiller(action = "deverrouiller") {
   }, i * 250))));
   etat.occupe[cle] = false; rendre();
 }
-// iPhone pas signé (WDA impossible) : « Signer » à côté du choix de l'image ; « En cours » pendant qu'Apple traite
+// iPhone pas signé (WDA impossible) : « Signer » à côté du choix de l'image. Pendant la signature : où elle en est,
+// en direct (étape et durée), et le détail au survol (état chez Apple, début, vérifications).
 function boutonSigner(t) {
   if (t.signe !== false) return "";
-  const enCours = t.signature_en_cours || etat.occupe[t.machine + "/" + t.nom + "signer"];
-  return enCours
-    ? `<button class="btn" disabled title="Signature en cours chez Apple (jusqu'à 72 h) : l'iPhone passera tout seul en WDA">En cours</button>`
-    : `<button class="btn" data-signer-tel title="Inscrire l'iPhone au compte Apple et signer WDA pour lui">Signer</button>`;
+  const s = t.signature, envoi = etat.occupe[t.machine + "/" + t.nom + "signer"];
+  if (!t.signature_en_cours && !envoi) return `<button class="btn" data-signer-tel title="Inscrire l'iPhone au compte Apple et signer WDA pour lui">Signer</button>`;
+  const maintenant = Date.now() / 1000;
+  const etapes = [["inscription", "Inscription au compte Apple"], ["traitement", "Apple traite l'iPhone"], ["signature", "Re-signature de WDA"]];
+  const n = Math.max(0, etapes.findIndex(([e]) => e === s?.etape));
+  const ecoule = s?.depuis ? duree(maintenant - s.depuis) : "";
+  const court = !s ? "Envoi…" : s.erreur ? "Signature en échec" : n === 2 ? "Signature de WDA…" : `Signature · ${ecoule || "en cours"}`;
+  const ligne = (k, v) => (v ? `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>` : "");
+  const date = (x) => new Date(x * 1000).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const bulle = !s ? `<div class="sig-bulle"><b class="sig-titre">Signature demandée</b><p>Envoi à la ferme…</p></div>`
+    : `<div class="sig-bulle"><b class="sig-titre">${s.erreur ? "Signature en échec" : "Signature en cours"}</b>
+      <ol class="sig-etapes">${etapes.map(([, l], k) => `<li class="${k < n ? "fait" : k === n ? "ici" : ""}">${esc(l)}</li>`).join("")}</ol>
+      <p class="${s.erreur ? "sig-err" : ""}">${esc(s.texte || "")}</p>
+      <div class="sig-lignes">${ligne("Commencée", s.depuis ? `${date(s.depuis)} · il y a ${ecoule}` : "")}${ligne("État chez Apple", s.etat_apple || "")}${ligne("Dernière vérification", s.verifie ? `il y a ${duree(maintenant - s.verifie)}` : "")}${ligne("Prochaine", s.prochain ? (s.prochain > maintenant ? `dans ${duree(s.prochain - maintenant)}` : "imminente") : "")}</div>
+      <small>Apple met parfois jusqu'à 72 h. L'iPhone passera tout seul en WDA, rien à faire.</small></div>`;
+  return `<span class="sig-direct ${s?.erreur ? "err" : ""}"><button class="btn" disabled><i class="sig-point"></i>${esc(court)}</button>${bulle}</span>`;
 }
 // Image de l'écran d'un iPhone : la même liste déroulante que celle de la flotte, en haut de la fiche
 function selecteurTel(t) {

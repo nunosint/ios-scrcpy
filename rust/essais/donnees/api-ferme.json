@@ -6,13 +6,13 @@
       "url": "http://127.0.0.1:8750/?jeton=FAUXjeton001", "pid": 4242,
       "mesures": {"modele": "iPhone13,1", "ios": "18.2", "nom_iphone": "iPhone", "batterie": 87, "sante": 91,
                   "temperature": 31.4, "cycles": 120, "en_charge": true, "heure": "2026-12-10 09:00:00"},
-      "dernier_test": null, "video": "wda", "video_choisie": false, "moteur": "rust", "port": 8750, "port_voulu": 8750, "signe": true, "signature_en_cours": false, "sans_flux_coredevice": false
+      "dernier_test": null, "video": "wda", "video_choisie": false, "moteur": "rust", "port": 8750, "port_voulu": 8750, "signe": true, "signature_en_cours": false, "signature": null, "sans_flux_coredevice": false
     },
     {
       "nom": "iphone-02", "udid": "00008101-000B1B2C3D4E5F61", "etat": "démarrage", "message": "branche le doigt (HID)",
       "etape": 2, "depuis": 7, "voulu": true, "relances": 1, "verrouille": true, "regardee": false,
       "url": null, "pid": 4243, "mesures": {}, "dernier_test": null, "video": "quicktime", "video_choisie": true,
-      "moteur": "python", "port": 8760, "port_voulu": 8760, "signe": true, "signature_en_cours": false, "sans_flux_coredevice": false
+      "moteur": "python", "port": 8760, "port_voulu": 8760, "signe": true, "signature_en_cours": false, "signature": null, "sans_flux_coredevice": false
     },
     {
       "nom": "iphone-03", "udid": "00008120-000C1B2C3D4E5F62", "etat": "en panne",
@@ -21,7 +21,7 @@
       "mesures": {"modele": "iPhone15,2", "ios": "18.1", "batterie": 54},
       "dernier_test": {"wda": {"ok": true}, "doigt": {"ok": true}, "deverrouillage": {"ok": false, "ms": 4200},
                        "image": {"ok": true, "ms": 180}, "heure": "2026-12-10 08:55:00"},
-      "video": "wda", "video_choisie": false, "moteur": "rust", "port": 8771, "port_voulu": 8770, "signe": true, "signature_en_cours": false, "sans_flux_coredevice": false
+      "video": "wda", "video_choisie": false, "moteur": "rust", "port": 8771, "port_voulu": 8770, "signe": true, "signature_en_cours": false, "signature": null, "sans_flux_coredevice": false
     }
   ],
   "file": ["iphone-02"],
