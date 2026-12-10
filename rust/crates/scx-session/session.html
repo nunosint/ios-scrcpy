@@ -308,9 +308,15 @@ function rognageMesure(frame, utileL, utileH) {
     if (!gris(Math.floor(uW) - 2, Math.floor(uH) - 2)) return null;
     for (let e = 0.2; e <= 0.95; e += 0.01) {
       const cw = Math.ceil(uW * e) + 1, ch = Math.ceil(uH * e) + 1;
-      let n = 0, g = 0;
-      for (let y = 0; y < uH; y += 1) for (let x = (y < ch ? cw : 0); x < uW; x += 1) { n++; if (gris(x, y)) g++; }
-      if (n > 20 && g / n > 0.97) return [Math.round(utileL * e), Math.round(utileH * e)];
+      let n = 0, g = 0, bas = 255, haut = 0;
+      for (let y = 0; y < uH; y += 1) for (let x = (y < ch ? cw : 0); x < uW; x += 1) {
+        n++;
+        if (gris(x, y)) { g++; if (x >= cw + 2 || y >= ch + 2) { const v = d[(y * W + x) * 4]; if (v < bas) bas = v; if (v > haut) haut = v; } }
+      }
+      // Le remplissage de l'iPhone est un gris uni : un fond d'écran gris flouté (écran verrouillé, Touch ID,
+      // saisie du code) est gris aussi mais nuancé, et le prendre pour du remplissage zoomait l'écran ×2. (Mesuré
+      // à deux points du bord de l'image réduite, où la compression mélange les deux.)
+      if (n > 20 && g / n > 0.97 && haut - bas <= 4) return [Math.round(utileL * e), Math.round(utileH * e)];
     }
     return null;
   } catch (e) { return null; }
