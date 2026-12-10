@@ -1294,6 +1294,8 @@ fn profil_iphones_absents() {
     let ferme = ["00008101000A1B2C3D4E5F60", "00008110000D1B2C3D4E5F63", "00008120000C1B2C3D4E5F62", "AAAA"];
     assert_eq!(signature::hors_profil(ferme, &couverts), HashSet::from(["00008110000D1B2C3D4E5F63".to_owned(), "AAAA".to_owned()]));
     assert!(signature::hors_profil(ferme, &HashSet::new()).len() == 4, "profil vide : tous absents");
+    assert!(signature::reseau_coupe("Apple injoignable: error sending request for url (https://api.appstoreconnect.apple.com/v1/devices): client error (Connect): dns error: failed to lookup address information"));
+    assert!(!signature::reseau_coupe("désactivé dans le compte Apple : réactive-le sur developer.apple.com"));
     assert!(signature::hors_profil([], &couverts).is_empty());
 }
 
@@ -1480,4 +1482,10 @@ fn jeton_sans_tiret_en_tete() {
         assert!(!j.starts_with(['-', '_']), "{j}");
         assert_eq!(j.len(), 12);
     }
+}
+
+#[test]
+fn appairage_manquant_pas_une_panne() {
+    assert!(crate::pas_appaire("arrêtée au démarrage : tunnel CoreDevice : unexpected response from device: missing PairRecordData in pair record response"));
+    assert!(!crate::pas_appaire("arrêtée au démarrage : WDA absent"));
 }

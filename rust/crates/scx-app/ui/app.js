@@ -85,7 +85,7 @@ const modele = (id) => MODELES[id] || id || "";
 
 // ---------------------------------------------------------------- état
 const etat = {
-  boites: {}, vuOk: {}, redemarrages: {}, allumages: {}, verrouAvant: {}, allumeA: {}, vuCarte: {},
+  boites: {}, vuOk: {}, redemarrages: {}, allumages: {}, extinctions: {}, verrouAvant: {}, allumeA: {}, vuCarte: {},
   vue: "flotte", machine: null, tel: null, arrivee: null, etape: 0,
   flotte: [], lu: false, apple: null, appleErreur: null, appleLu: 0, outils: null,
   vignettes: {}, infos: {}, tests: {}, occupe: {}, tuto: { os: "mac", compte: "avec" },
@@ -259,7 +259,7 @@ function rendreNav() {
     if (m.ok && !m.hote && etat.fermeLocale) delete etat.fermeLocale.depuis;
     const liste = m.ok ? m.ferme.telephones || [] : [];
     const demarre = !m.ok && redemarrage(m) !== null;
-    const pt = demarre ? "info" : !m.ok && m.eteinte ? "off" : !m.ok ? "bad" : liste.some((t) => ton(t) === "bad") ? "warn" : "ok";
+    const pt = demarre ? "info" : s_eteint(m) ? "off" : !m.ok ? "bad" : liste.some((t) => ton(t) === "bad") ? "warn" : "ok";
     const k = "m:" + m.machine;
     h += `<div class="ligne-nav">${lien(`data-vue="flotte" data-machine="${esc(m.machine)}"`, etat.vue === "flotte" && etat.machine === m.machine, `<span class="pt ${pt} ${demarre ? "pulse" : ""}"></span>`, m.machine, m.ok ? liste.length : demarre ? "…" : "—")}${m.ok ? fleche(k) : ""}</div>`;
     if (m.ok) h += listeNav(k, liste.map((t) => ({ ...t, machine: m.machine })), false);
@@ -311,10 +311,23 @@ function tuiles(tels) {
 function bandeaux(machine, tout = false) {
   let h = "";
   for (const m of etat.flotte) {
-    if (!m.ok && m.hote && !m.eteinte && redemarrage(m) === null && (!machine || m.machine === machine)) h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : ${esc(m.erreur)}</span></div>`;
+    if (!m.ok && m.hote && !s_eteint(m) && redemarrage(m) === null && (!machine || m.machine === machine)) h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : ${esc(m.erreur)}</span></div>`;
+  }
+  // Refus d'Apple : une seule ligne courte par raison (le détail reste dans « Voir » et au survol)
+  const refus = {};
+  for (const a of arrivees()) {
+    if ((machine && a.machine !== machine) || a.adoption || a.installation || !a.apple?.erreur) continue;
+    const brut = String(a.apple.texte || "").replace(/^signature impossible : /, "");
+    const raison = brut.split(/: (?=[a-z])/)[0].slice(0, 90);
+    (refus[raison] ||= []).push({ a, brut });
+  }
+  for (const [raison, l] of Object.entries(refus)) {
+    const noms = l.map((x) => x.a.nom).join(", ");
+    h += `<div class="bandeau bad" title="${esc(l.map((x) => x.a.nom + " : " + x.brut).join("\n"))}">${ic("alerte")}<span>${l.length > 1 ? `${l.length} iPhones pas signés` : `${esc(noms)} pas signé`} : ${esc(raison)}${l.length > 1 ? ` <span class="muet">(${esc(noms)})</span>` : ""}</span><a class="voir" data-arrivee="${esc(l[0].a.cle)}">Voir</a></div>`;
   }
   for (const a of arrivees()) {
     if (machine && a.machine !== machine) continue;
+    if (!a.adoption && !a.installation && a.apple?.erreur) continue;
     let texte, cls;
     if (a.adoption?.accord === false) {
       // adoption au clic (Mac personnel) : rien ne se fait sur cet iPhone sans l'accord de la personne
@@ -408,8 +421,10 @@ function carteTel(t) {
 
 const enAttente = (t) => ["attend Apple", "en file", "démarrage", "débranché", "arrêt"].includes(t.etat);
 // Une ferme injoignable qui redémarre : relancée depuis l'app, joignable il y a peu, ou ferme de ce Mac activée
+const s_eteint = (m) => !m.ok && (m.eteinte || Date.now() - (etat.extinctions[m.machine] || 0) < 300000);
 function redemarrage(m) {
   if (m.ok) return null;
+  if (Date.now() - (etat.extinctions[m.machine] || 0) < 300000 && !etat.allumages[m.machine]) return null;
   // éteinte : « redémarre » seulement si l'app vient de la redémarrer ou de l'allumer (4 min au plus)
   if (m.eteinte) {
     const d = etat.redemarrages[m.machine];
@@ -427,6 +442,7 @@ function blocRedemarrage(m, s) {
 // Machine éteinte : un bouton pour l'allumer (Wake-on-LAN), ou comment le rendre possible
 function blocEteinte(m) {
   const occ = etat.occupe["allumer:" + m.machine];
+  m = { ...m, allumable: m.allumable || m.reveil };
   return `<div class="panneau eteinte"><div class="rond-off">${ic("power")}</div><div class="txt"><b>${esc(m.machine)} est éteinte</b>
     <p>${m.allumable ? "Ses iPhones reviendront avec elle." : "Pour l'allumer d'ici, active l'allumage à distance la prochaine fois qu'elle est allumée."}</p></div>
     ${m.allumable && !WEB ? `<button class="btn bleu" data-allumer="${esc(m.machine)}" ${occ ? "disabled" : ""}>${occ ? ic("relance", "tourne") : ic("power")}Allumer</button>` : ""}</div>`;
@@ -446,7 +462,7 @@ function pageFlotte() {
     if (m.ok || (machine && m.machine !== machine)) continue;
     const s = redemarrage(m);
     if (s !== null) h += `<div class="groupe"><b>${esc(m.machine)}</b> · ${etat.allumages[m.machine] ? "allumage" : "redémarrage"}</div>` + blocRedemarrage(m, s);
-    else if (m.eteinte) h += `<div class="groupe"><b>${esc(m.machine)}</b> · éteinte</div>` + blocEteinte(m);
+    else if (s_eteint(m)) h += `<div class="groupe"><b>${esc(m.machine)}</b> · éteinte</div>` + blocEteinte(m);
   }
   // toute la flotte sans tri par machine : une seule grille, la machine écrite sur chaque carte
   if (!machine && !grouper()) {
@@ -467,7 +483,7 @@ function pageFlotte() {
     h += `<div class="groupe"><b>${esc(m.machine)}</b> · ${tous.length} iPhone${tous.length > 1 ? "s" : ""}${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
     h += liste.length ? `<div class="grille">${liste.map(carteTel).join("")}</div>` : `<div class="vide">Aucun iPhone sur cette machine : branches-en un, il entrera seul dans la ferme.</div>`;
   }
-  if (!machinesOk().length && !etat.flotte.some((m) => redemarrage(m) !== null || m.eteinte)) h += `<div class="panneau"><div class="vide">Aucune machine joignable. Ajoute un serveur, ou suis la mise en route.</div></div>`;
+  if (!machinesOk().length && !etat.flotte.some((m) => redemarrage(m) !== null || s_eteint(m))) h += `<div class="panneau"><div class="vide">Aucune machine joignable. Ajoute un serveur, ou suis la mise en route.</div></div>`;
   return h;
 }
 
@@ -1018,7 +1034,7 @@ document.addEventListener("submit", (e) => {
 const formulaireServeur = () => `<form id="ajout" class="form-serveur"><div class="champs">
     <div class="champ"><label>Nom affiché</label><input name="nom" placeholder="serveur-1" required autocomplete="off"><small>Le nom dans le menu de gauche</small></div>
     <div class="champ"><label>Hôte SSH</label><input name="hote" placeholder="utilisateur@192.168.1.10" required autocomplete="off" spellcheck="false"><small>Alias de ~/.ssh/config ou utilisateur@adresse</small></div>
-  </div><div class="pied-form"><span class="muet">La ferme ios-scrcpy doit déjà tourner dessus (Tutoriels › Linux).</span><button class="btn bleu" type="submit">Vérifier et ajouter</button></div></form>`;
+  </div><div class="pied-form"><span class="muet">La ferme ios-scrcpy doit déjà tourner dessus.</span><button class="btn bleu" type="submit">Vérifier et ajouter</button></div></form>`;
 
 // Ce Mac : sa propre ferme, pour les iPhones branchés dessus (Paramètres › Serveurs et Mise en route)
 function blocFermeLocale() {
@@ -1041,7 +1057,7 @@ function pageServeurs() {
   const nouveau = serveurs.find((m) => m.machine === etat.proposerReseau && m.ok);
   if (nouveau) h += `<div class="bandeau info">${ic("serveur")}<span>${esc(nouveau.machine)} est ajouté. Active l'allumage à distance pour pouvoir le rallumer d'ici, et Tailscale pour le joindre de partout.</span>
     <button class="btn petit" data-reseau-plus-tard="1">Plus tard</button>${nouveau.reveil ? "" : `<button class="btn petit" data-reveil="${esc(nouveau.machine)}">Allumage à distance</button>`}${nouveau.par_tailscale ? "" : `<button class="btn petit bleu" data-tailscale="${esc(nouveau.machine)}">Installer Tailscale</button>`}</div>`;
-  h += `<div class="panneau"><div class="t">${ic("plus")}Ajouter un serveur</div>${formulaireServeur()}</div>`;
+  h += `<div class="panneau"><div class="t">${ic("plus")}Ajouter un serveur</div>${WEB ? formulaireServeur() : assistantServeur()}</div>`;
   h += `<div class="panneau"><div class="t">${ic("serveur")}Tes serveurs</div><div class="lignes">` +
     (serveurs.length ? serveurs.map((m) => `<div><span class="pt ${m.ok ? "ok" : m.eteinte ? "off" : "bad"}"></span><b>${esc(m.machine)}</b><code>${pref("masquerIP") ? "••••••••••" : esc(m.hote)}</code>
       <span class="d">${m.ok ? `${(m.ferme.telephones || []).length} iPhones · CPU ${m.ferme.machine && m.ferme.machine.pourcent != null ? Math.round(m.ferme.machine.pourcent) + " %" : "—"}` : m.eteinte ? "éteinte" : `<span class="bad-t">${esc(m.erreur)}</span>`}</span>
@@ -1187,10 +1203,67 @@ function etapeApple(o) {
   if ((o.apple || c.resultat) && !o.signature) h += `<div class="bandeau warn">${ic("cle")}<span>Il reste à créer le certificat de signature d'ios-scrcpy.</span><a class="voir" data-creer-certificat>Le créer</a></div>`;
   return h + `</div>`;
 }
+// Ajouter un serveur : une question, puis la suite selon la réponse. Un PC sous Linux : l'app y entre avec son
+// mot de passe (une fois) et installe tout elle-même, étape par étape, à l'écran (événement « installation_serveur »).
+const srv = () => (etat.srv ||= { choix: null, suivi: null });
+const CHOIX_SERVEUR = [
+  ["linux", "serveur", "Oui, un PC sous Linux", "L'app installe tout dessus"],
+  ["pret", "coche", "Oui, ios-scrcpy y tourne déjà", "Il suffit de l'ajouter"],
+  ["rien", "plus", "Non, pas encore", "On en prépare un ensemble"],
+];
+function assistantServeur() {
+  const s = srv(), suivi = s.suivi;
+  if (suivi) return suiviInstallation(suivi);
+  if (!s.choix) return `<div class="question-srv"><b>Tu as déjà un serveur pour brancher des iPhones ?</b><div class="choix-srv">${CHOIX_SERVEUR.map(([k, i, t, d]) => `<button data-choix-srv="${k}">${ic(i)}<span><b>${t}</b><small>${d}</small></span></button>`).join("")}</div></div>`;
+  const retour = `<button class="lien-retour" data-choix-srv="">${ic("chevron")}Changer de réponse</button>`;
+  if (s.choix === "pret") return retour + formulaireServeur();
+  if (s.choix === "rien") {
+    const carte = (n, titre, texte, bouton = "") => `<div class="carte-prep"><span class="num">${n}</span><b>${titre}</b><p>${texte}</p>${bouton}</div>`;
+    return `${retour}<div class="prep-srv">
+      ${carte(1, "Un PC en Ethernet", "N'importe lequel, même ancien. Câble réseau vers ta box, hub USB alimenté pour les iPhones.")}
+      ${carte(2, "Debian sur une clé USB", "Démarre le PC sur la clé. Garde tout par défaut, coche juste « serveur SSH ».", `<div class="liens-prep"><button class="btn petit" data-lien="https://www.debian.org/download">Debian</button><button class="btn petit" data-lien="https://etcher.balena.io">balenaEtcher</button></div>`)}
+      ${carte(3, "Son adresse", "Sur le PC, tape <code>hostname -I</code> : le premier nombre.")}
+      </div><div class="pied-prep"><button class="btn bleu" data-choix-srv="linux">C'est prêt, on installe</button></div>`;
+  }
+  return `${retour}<form id="installation" class="form-serveur"><div class="champs">
+    <div class="champ"><label>Adresse</label><input name="adresse" placeholder="192.168.1.20" required autocomplete="off" spellcheck="false"></div>
+    <div class="champ"><label>Utilisateur</label><input name="utilisateur" placeholder="celui créé avec Debian" required autocomplete="off" spellcheck="false"></div>
+    <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" placeholder="pour l'autoriser une fois" autocomplete="off"><small>Jamais gardé : il sert à autoriser ce Mac</small></div>
+    <div class="champ"><label>Nom affiché</label><input name="nom" placeholder="serveur-1" required autocomplete="off"></div>
+  </div><div class="pied-form"><span class="muet">${ic("cadenas")}Ferme, allumage à distance, Tailscale : tout est installé et réglé.</span><button class="btn bleu" type="submit">Tout installer</button></div></form>`;
+}
+function suiviInstallation(x) {
+  const fini = x.fini, rate = !!x.erreur;
+  const etapes = (x.etapes || []).map((e) => `<li data-etat="${e.etat}"><span class="pastille">${e.etat === "fait" ? ic("coche") : e.etat === "erreur" ? ic("croix") : e.etat === "encours" ? ic("relance", "tourne") : ""}</span><div><b>${esc(e.titre)}</b>${e.detail ? `<small>${esc(e.detail)}</small>` : ""}</div></li>`).join("");
+  const ts = x.tailscale_url ? `<div class="appel-ts">${ic("direct")}<div><b>Valide ce serveur sur Tailscale</b><small>Pour le joindre de partout. Connecte-toi, puis « Connect ».</small></div><button class="btn bleu" data-lien="${esc(x.tailscale_url)}">Ouvrir</button></div>` : "";
+  const tete = fini ? `${ic("coche")}<b>${esc(x.nom)} est prêt</b><small>Branche un iPhone sur son hub : il entrera seul dans la ferme.</small>`
+    : rate ? `${ic("croix")}<b>Installation arrêtée</b><small>${esc(x.erreur)}</small>`
+    : `${ic("relance", "tourne")}<b>Installation de ${esc(x.nom)}</b><small>Tu peux faire autre chose : ça continue tout seul.</small>`;
+  const pied = fini ? `<button class="btn" data-fin-install>Ajouter un autre serveur</button>` : rate ? `<button class="btn" data-fin-install>Revenir</button>` : "";
+  return `<div class="suivi-install ${fini ? "ok" : rate ? "rate" : ""}"><div class="tete-install">${tete}</div>${ts}<ol>${etapes}</ol>${pied ? `<div class="pied-prep">${pied}</div>` : ""}</div>`;
+}
+tauri?.event?.listen("installation_serveur", (ev) => { srv().suivi = ev.payload; if (ev.payload?.fini) lireFlotte(); rendre(); });
+document.addEventListener("click", (e) => {
+  const c = e.target.closest("[data-choix-srv],[data-fin-install]");
+  if (!c) return;
+  if (c.dataset.finInstall !== undefined) { const rate = !!srv().suivi?.erreur; srv().suivi = null; if (!rate) srv().choix = null; }
+  else srv().choix = c.dataset.choixSrv || null;
+  rendre();
+});
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "installation") return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const f = new FormData(e.target);
+  const u = String(f.get("utilisateur")).trim(), a = String(f.get("adresse")).trim(), nom = String(f.get("nom")).trim();
+  srv().suivi = { nom, etapes: [{ titre: "Connexion au serveur", etat: "encours", detail: "" }] };
+  rendre();
+  try { await invoke("installer_serveur", { nom, hote: `${u}@${a}`, mdp: String(f.get("mdp") || "") }); lireFlotte(); lireOutils(); }
+  catch (err) { const s = srv(); if (s.suivi && !s.suivi.erreur) s.suivi.erreur = String(err); rendre(); }
+}, true);
 function etapeServeurs() {
   const serveurs = etat.flotte.filter((m) => m.hote);
   return `<h2>Tes machines</h2><p>Là où les iPhones sont branchés : ce Mac, et tes serveurs (l'app y entre en SSH avec ta clé).</p>${blocFermeLocale()}
-    <div class="sous-t-assistant">Ajouter un serveur</div>${formulaireServeur()}
+    <div class="sous-t-assistant">Ajouter un serveur</div>${WEB ? formulaireServeur() : assistantServeur()}
     <div class="lignes" style="margin-top:18px">${serveurs.map((m) => `<div><span class="pt ${m.ok ? "ok" : "bad"}"></span><b>${esc(m.machine)}</b><span class="d">${m.ok ? (m.ferme.telephones || []).length + " iPhones" : esc(m.erreur)}</span></div>`).join("")}</div>`;
 }
 function etapeCodes() {
@@ -1378,7 +1451,13 @@ function rendre() {
   const champs = memeVue ? new Map([...page.querySelectorAll("input[name], input[id], textarea[id]")]
     .filter((i) => !["checkbox", "radio", "file"].includes(i.type) && i.value !== i.defaultValue)
     .map((i) => [i.id || i.name, i.value])) : null;
-  page.innerHTML = PAGES[etat.vue]();
+  const html = PAGES[etat.vue]();
+  // rien n'a changé : on ne touche à rien (défilement, sélection et focus restent où ils sont)
+  if (memeVue && page._html === html) { placerAssistant(); return majComptes(); }
+  // zones qui défilent dans la page (contenu de la mise en route…) : remises au même endroit après le rendu
+  const defiles = memeVue ? [...page.querySelectorAll("div")].filter((e) => e.scrollTop > 0 && e.className).map((e) => [e.className, e.scrollTop]) : [];
+  page.innerHTML = html; page._html = html;
+  for (const [c, t] of defiles) { const e = page.querySelector("." + c.trim().split(/\s+/).map(CSS.escape).join(".")); if (e) e.scrollTop = t; }
   if (volets) page.querySelectorAll("details").forEach((d) => { const o = volets.get(d.querySelector("summary")?.textContent || ""); if (o !== undefined) d.open = o; });
   if (champs) page.querySelectorAll("input[name], input[id], textarea[id]").forEach((i) => { const v = champs.get(i.id || i.name); if (v !== undefined) i.value = v; });
   if (avant && avant.size) {
@@ -1470,7 +1549,9 @@ async function fermerTel(vue = "flotte", extra = {}) {
   // L'écran de la fiche (en image) rétrécit jusqu'à sa carte pendant que la flotte apparaît en fondu
   const vitre = document.querySelector(".cadre .vitre");
   const quitte = etat.machine + "/" + etat.tel;
-  if (!vitre || !pref("animations")) return aller(vue, extra);
+  // vers une autre page que la flotte (Mise en route, Réglages…) : pas de carte où revenir, la page change net
+  // (l'écran qui s'effaçait en fondu par-dessus faisait un voile noir)
+  if (!vitre || !pref("animations") || vue !== "flotte") return aller(vue, extra);
   const r = vitre.getBoundingClientRect(), rayon = getComputedStyle(vitre).borderRadius;
   const image = await clicheCarte(document.querySelector(".cadre"));
   const fantome = document.createElement("div");
@@ -1483,10 +1564,7 @@ async function fermerTel(vue = "flotte", extra = {}) {
   page.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" });
   const carte = [...document.querySelectorAll(".tel[data-tel]")].find((c) => c.dataset.m + "/" + c.dataset.tel === quitte);
   const ecran = carte?.querySelector(".ecran");
-  if (!ecran) {
-    fantome.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.92)" }], { duration: 200, easing: "ease-in" }).onfinish = () => fantome.remove();
-    return;
-  }
+  if (!ecran) return fantome.remove(); // carte masquée ou hors de la vue : rien à rejoindre
   const e = ecran.getBoundingClientRect(), s = e.height / r.height;
   ecran.style.opacity = 0;
   const anim = fantome.animate([{ transform: "none" }, { transform: `translate(${e.left - r.left}px, ${e.top - r.top}px) scale(${s})` }], { ...ANIM, fill: "forwards" });
@@ -1578,7 +1656,7 @@ async function lireFlotte() {
       if (typeof t.verrouille === "boolean" && etat.verrouAvant[cle] !== undefined && etat.verrouAvant[cle] !== t.verrouille) setTimeout(() => lireVignette(t.machine, t.nom), 1200);
       etat.verrouAvant[cle] = t.verrouille;
     }
-    for (const m of etat.flotte) if (m.ok) { etat.vuOk[m.machine] = Date.now(); if (etat.redemarrages[m.machine] && Date.now() - etat.redemarrages[m.machine] > 3000) { delete etat.redemarrages[m.machine]; delete etat.allumages[m.machine]; } } verifierNotifications(); if (etat.vue === "tel") ouvrirDirect(); if (etat.vue === "flotte" && etat.directCartes) telephones(etat.machine).filter((t) => t.etat === "prêt").slice(0, 12).forEach((t) => ouvrirDirect(t)); } catch (e) { toast(String(e)); }
+    for (const m of etat.flotte) if (m.ok) { etat.vuOk[m.machine] = Date.now(); if (etat.redemarrages[m.machine] && Date.now() - etat.redemarrages[m.machine] > 3000) { delete etat.redemarrages[m.machine]; delete etat.allumages[m.machine]; } if (Date.now() - (etat.extinctions[m.machine] || 0) > 60000) delete etat.extinctions[m.machine]; } verifierNotifications(); if (etat.vue === "tel") ouvrirDirect(); if (etat.vue === "flotte" && etat.directCartes) telephones(etat.machine).filter((t) => t.etat === "prêt").slice(0, 12).forEach((t) => ouvrirDirect(t)); } catch (e) { toast(String(e)); }
   lireFlotte.enCours = false; if (lireFlotte.n <= 2) trace("flotte reçue " + lireFlotte.n);
   rendre();
 }
@@ -1953,28 +2031,42 @@ function ouvrirMenuServeur(x, y, nom) {
   if (!m) return;
   const tels = telephones(nom), prets = tels.filter((t) => t.etat === "prêt").length;
   const item = (action, icone, texte, actif = true, cls = "") => `<button data-serveur="${action}" class="${cls}" ${actif ? "" : "disabled"}>${ic(icone)}<span>${texte}</span></button>`;
-  let h = `<div class="menu-ctx" role="menu"><div class="tete">${esc(nom)}<small>${m.ok ? `${tels.length} iPhone${tels.length > 1 ? "s" : ""} · ${prets} prêt${prets > 1 ? "s" : ""}` : "ferme injoignable"}</small></div>`;
-  if (!m.ok && m.eteinte && !WEB) h += item("allumer", "power", "Allumer", !!m.allumable);
-  h += item("voir", "grille", "Voir ses iPhones", m.ok);
-  const masques = pref("masquerAttente"), nonMontes = tels.filter(enAttente).length;
-  h += item("masquer_attente", masques ? "oeil_ouvert" : "oeil", masques ? "Montrer les iPhones non montés" : `Masquer les iPhones non montés${nonMontes ? ` (${nonMontes})` : ""}`);
-  h += item("deverrouiller", "ouvert", "Tout déverrouiller", m.ok && prets > 0);
-  h += `<hr><div class="titre-sec">Ferme</div>`;
-  h += m.ok ? item("ferme_relancer", "relance", "Relancer la ferme") + item("ferme_arreter", "carre", "Arrêter la ferme") : item("ferme_demarrer", "lecture", "Démarrer la ferme");
-  h += `<hr><div class="titre-sec">Branchements</div>`;
-  // Le tunnel go-ios ne sert qu'aux sessions Python (V1) : caché quand la ferme dit qu'aucune ne s'en sert (null)
-  h += item("usb_relancer", "usb", "Relancer l'USB") + (m.ferme?.tunnel_go_ios === null ? "" : item("tunnel_relancer", "route", "Relancer le tunnel des iPhones"));
-  if (!WEB && m.hote) h += `<hr><div class="titre-sec">À distance</div>` + item("reveil", "power", m.reveil ? "Allumage à distance : réactiver" : "Activer l'allumage à distance", m.ok)
-    + item("tailscale", "globe", m.par_tailscale ? "Joint par Tailscale" : "Accès de partout (Tailscale)", m.ok && !m.par_tailscale);
-  if (!WEB) h += `<hr>` + item("lien_web", "globe", "Copier le lien web", m.ok && !!m.ferme?.site) + item("copier", "copier", "Copier l'adresse SSH", !!m.hote) + item("redemarrer", "power", "Redémarrer le serveur…", true, "danger")
-    + (m.hote ? item("supprimer", "corbeille", "Supprimer ce serveur…", true, "danger") : "");
+  const eteint = s_eteint(m);
+  const etatTexte = m.ok ? `${tels.length} iPhone${tels.length > 1 ? "s" : ""} · ${prets} prêt${prets > 1 ? "s" : ""}` : eteint ? "éteinte" : "ferme injoignable";
+  let h = `<div class="menu-ctx" role="menu"><div class="tete">${esc(nom)}<small>${etatTexte}</small></div>`;
+  if (eteint) {
+    // éteinte : l'allumer, ou la retirer ; rien d'autre ne marche
+    if (!WEB && m.hote) h += item("allumer", "power", "Allumer", !!(m.allumable || m.reveil));
+    if (!(m.allumable || m.reveil)) h += `<div class="vide-menu">Allumage à distance pas activé : rallume-la avec son bouton.</div>`;
+  } else {
+    if (m.ok) {
+      const masques = pref("masquerAttente"), nonMontes = tels.filter(enAttente).length;
+      h += item("voir", "grille", "Voir ses iPhones") + (prets ? item("deverrouiller", "ouvert", "Tout déverrouiller") : "");
+      if (nonMontes || masques) h += item("masquer_attente", masques ? "oeil_ouvert" : "oeil", masques ? "Montrer les iPhones non montés" : `Masquer les iPhones non montés (${nonMontes})`);
+      h += `<hr>`;
+    }
+    h += `<div class="titre-sec">Ferme</div>`;
+    h += m.ok ? item("ferme_relancer", "relance", "Relancer la ferme") : item("ferme_demarrer", "lecture", "Démarrer la ferme");
+    // Le tunnel go-ios ne sert qu'aux sessions Python (V1) : caché quand la ferme dit qu'aucune ne s'en sert (null)
+    h += item("usb_relancer", "usb", "Relancer l'USB") + (m.ok && m.ferme?.tunnel_go_ios !== null ? item("tunnel_relancer", "route", "Relancer le tunnel des iPhones") : "");
+    if (m.ok) h += item("ferme_arreter", "carre", "Arrêter la ferme");
+    // à distance : seulement ce qui reste à faire
+    if (!WEB && m.hote && m.ok && (!m.reveil || !m.par_tailscale)) {
+      h += `<hr><div class="titre-sec">À distance</div>`;
+      if (!m.reveil) h += item("reveil", "power", "Activer l'allumage à distance");
+      if (!m.par_tailscale) h += item("tailscale", "globe", "Accès de partout (Tailscale)");
+    }
+  }
+  if (!WEB) {
+    const copies = (m.ok && m.ferme?.site ? item("lien_web", "globe", "Copier le lien web") : "") + (m.hote ? item("copier", "copier", "Copier l'adresse SSH") : "");
+    if (copies) h += `<hr>` + copies;
+    if (m.hote) h += `<hr>` + (eteint ? "" : item("redemarrer", "relance", "Redémarrer le serveur…", true, "danger") + item("eteindre", "power", "Éteindre le serveur…", true, "danger")) + item("supprimer", "corbeille", "Supprimer de l'app…", true, "danger");
+  }
   h += `</div>`;
   document.body.insertAdjacentHTML("beforeend", h);
   const menu = document.querySelector(".menu-ctx:not(.sortie)");
   menu.dataset.serveur = nom;
-  const r = menu.getBoundingClientRect();
-  menu.style.left = Math.min(x, innerWidth - r.width - 8) + "px";
-  menu.style.top = Math.min(y, innerHeight - r.height - 8) + "px";
+  placerMenu(menu, x, y);
 }
 const ACTIONS_SERVEUR = {
   ferme_relancer: ["Relancer la ferme ?", "Toutes les sessions s'arrêtent, puis les iPhones redémarrent un par un (environ 10 s chacun).", "Relancer"],
@@ -1982,6 +2074,7 @@ const ACTIONS_SERVEUR = {
   usb_relancer: ["Relancer l'USB ?", "usbmuxd, le tunnel puis la ferme redémarrent : chaque iPhone est revu et repart (1 à 2 min).", "Relancer"],
   tunnel_relancer: ["Relancer le tunnel ?", "À faire quand des iPhones restent « en panne » après un rebranchement (adresse du tunnel périmée).", "Relancer"],
   redemarrer: ["Redémarrer le serveur ?", "La machine entière redémarre : ferme, USB et iPhones sont coupés 1 à 2 min.", "Redémarrer"],
+  eteindre: ["Éteindre le serveur ?", "La machine s'éteint : sa ferme et ses iPhones sont coupés jusqu'à ce qu'elle soit rallumée.", "Éteindre"],
 };
 // Allumer une machine éteinte (Wake-on-LAN, depuis ce Mac et par son relais sur son réseau)
 async function allumerMachine(nom) {
@@ -2047,11 +2140,12 @@ async function actionServeur(nom, action) {
     toast(`${nom} supprimé de l'app`);
     await lireFlotte(); return rendre();
   }
-  const [titre, texte, bouton] = ACTIONS_SERVEUR[action] || [];
-  if (titre && !(await confirmer({ titre, texte, bouton }))) return;
+  let [titre, texte, bouton] = ACTIONS_SERVEUR[action] || [];
+  if (action === "eteindre") texte += m?.reveil ? " Tu pourras la rallumer d'ici (bouton « Allumer »)." : " L'allumage à distance n'est pas activé : il faudra appuyer sur son bouton pour la rallumer.";
+  if (titre && !(await confirmer({ titre, texte, bouton, danger: action === "eteindre" || action === "redemarrer" }))) return;
   etat.occupe["serveur:" + nom] = true; rendre();
   const suivi = ["ferme_relancer", "ferme_demarrer", "usb_relancer", "tunnel_relancer"].includes(action) ? suivreFerme(nom, action) : null;
-  try { const texte = await invoke("serveur_action", { machine: nom, action }); suivi ? suivi.repondu(texte) : toast(texte, 6000); if (action === "redemarrer") etat.redemarrages[nom] = Date.now(); }
+  try { const texte = await invoke("serveur_action", { machine: nom, action }); suivi ? suivi.repondu(texte) : toast(texte, 6000); if (action === "redemarrer") etat.redemarrages[nom] = Date.now(); if (action === "eteindre") etat.extinctions[nom] = Date.now(); }
   catch (err) { suivi ? suivi.echec(String(err)) : toast(String(err), 7000); }
   delete etat.occupe["serveur:" + nom];
   await lireFlotte(); rendre();
@@ -2145,6 +2239,17 @@ async function videoFlotte(mode) {
   document.getElementById("page").innerHTML = "";
   await lireFlotte(); rendre();
 }
+// Place un menu près du clic : dans la fenêtre, au-dessus du clic s'il n'y a pas la place en dessous
+function placerMenu(menu, x, y) {
+  const marge = 10;
+  menu.style.maxHeight = innerHeight - 2 * marge + "px";
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(marge, Math.min(x, innerWidth - r.width - marge)) + "px";
+  let haut = y;
+  if (y + r.height > innerHeight - marge) haut = y - r.height >= marge ? y - r.height : innerHeight - r.height - marge;
+  menu.style.top = Math.max(marge, haut) + "px";
+  menu.style.transformOrigin = haut < y ? "bottom" : "top";
+}
 function fermerMenu() {
   const m = document.querySelector(".menu-ctx:not(.sortie)");
   if (!m) return;
@@ -2173,20 +2278,20 @@ function ouvrirMenu(x, y, t) {
     h += rapide("video", "m_" + mode, l + (t.video === mode ? " (actuel)" : ""), `data-mode="${mode}"`, !impossible, t.video === mode ? "coche" : "");
   }
   h += `</div>` + sep + item("tester", "test", "Tout tester", "", pret) + item("renommer", "crayon", "Renommer…");
-  h += sep + item("relancer", "relance", "Relancer WDA", "", pret);
-  h += item("relancer_session", "direct", "Relancer la session", "", t.voulu);
-  h += item("relancer_usb", "usb", "Relancer la prise USB", "", t.voulu);
+  // Relancer : trois petits boutons sur une ligne
+  const puce = (action, texte, titre, actif) => `<button data-menu="${action}" class="puce-menu" title="${titre}" ${actif ? "" : "disabled"}>${texte}</button>`;
+  h += sep + `<div class="titre-sec">Relancer</div><div class="rangee-puces">${puce("relancer", "WDA", "Relancer WDA", pret)}${puce("relancer_session", "Session", "Relancer la session", t.voulu)}${puce("relancer_usb", "USB", "Relancer la prise USB", t.voulu)}</div>`;
   h += t.voulu ? item("fermer", "marche", "Débrancher proprement") : item("ouvrir", "marche", "Démarrer la session");
   // pas encore signé (WDA) : tourne en CoreDevice ou en captures ; signer l'inscrit chez Apple puis re-signe WDA
   if (t.signe === false) h += sep + item("signer", "cle", t.signature_en_cours ? "Signature en cours chez Apple" : "Signer cet iPhone (WDA)…", "", !t.signature_en_cours);
   h += sep + item("retirer_tel", "corbeille", "Retirer de la ferme…", `class="danger"`);
-  h += infosTel(t) + `</div>`;
+  const ouvert = localStorage.getItem("detailsTel") === "oui";
+  h += sep + `<button data-details-tel class="details-tel ${ouvert ? "ouvert" : ""}">${ic("info")}<span>Détails</span>${ic("chevron")}</button>`;
+  h += `<div class="details-corps" ${ouvert ? "" : "hidden"}>${infosTel(t)}</div></div>`;
   document.body.insertAdjacentHTML("beforeend", h);
   const menu = document.querySelector(".menu-ctx:not(.sortie)");
   menu.dataset.m = t.machine; menu.dataset.t = t.nom;
-  const r = menu.getBoundingClientRect();
-  menu.style.left = Math.min(x, innerWidth - r.width - 8) + "px";
-  menu.style.top = Math.min(y, innerHeight - r.height - 8) + "px";
+  placerMenu(menu, x, y);
 }
 document.addEventListener("click", async (e) => {
   const der = e.target.closest("[data-deroulant]");
@@ -2252,6 +2357,16 @@ document.addEventListener("click", async (e) => {
   }
   const fv = e.target.closest("[data-flotte-video]");
   if (fv) { e.stopPropagation(); fermerMenu(); return videoFlotte(fv.dataset.flotteVideo); }
+  const det = e.target.closest(".menu-ctx [data-details-tel]");
+  if (det) {
+    e.stopPropagation();
+    const corps = det.nextElementSibling, ouvert = corps.hidden;
+    corps.hidden = !ouvert; det.classList.toggle("ouvert", ouvert);
+    localStorage.setItem("detailsTel", ouvert ? "oui" : "non");
+    const menu = det.closest(".menu-ctx"), r = menu.getBoundingClientRect();
+    if (r.bottom > innerHeight - 10) menu.style.top = Math.max(10, innerHeight - r.height - 10) + "px";
+    return;
+  }
   const bs = e.target.closest(".menu-ctx [data-serveur]");
   if (bs) { e.stopPropagation(); const nom = bs.closest(".menu-ctx").dataset.serveur; fermerMenu(); return actionServeur(nom, bs.dataset.serveur); }
   const b = e.target.closest(".menu-ctx [data-menu]");

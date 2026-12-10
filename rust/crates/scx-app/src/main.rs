@@ -41,6 +41,9 @@ struct Reveil {
     /// Son adresse Tailscale
     #[serde(default)]
     tailscale: String,
+    /// Adresse de diffusion de son réseau local (ex. 192.168.1.255)
+    #[serde(default)]
+    diffusion: String,
 }
 
 fn port_defaut() -> u16 {
@@ -334,6 +337,9 @@ async fn allumer_machine(machine: String) -> Result<String, String> {
     let paquet: Vec<u8> = [vec![0xffu8; 6], octets.repeat(16)].concat();
     let mut cibles = vec!["255.255.255.255".to_owned()];
     cibles.extend(diffusion(&adresse));
+    if !r.diffusion.is_empty() && !cibles.contains(&r.diffusion) {
+        cibles.push(r.diffusion.clone());
+    }
     let mut par = Vec::new();
     if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
         let _ = sock.set_broadcast(true);
@@ -401,6 +407,7 @@ command -v ethtool >/dev/null && echo "wol=$(sudo -n ethtool $IF 2>/dev/null | a
         Some((u32::from(a) & masque, masque))
     };
     let mut relais = String::new();
+    let diffusion_lan = reseau(&ip).map(|(net, masque)| std::net::Ipv4Addr::from(net | !masque).to_string()).unwrap_or_default();
     if let Some((net, masque)) = reseau(&ip) {
         let autres: Vec<Machine> = lire_machines().into_iter().filter(|x| x.nom != m.nom && !x.hote.is_empty()).collect();
         let essais = autres.iter().map(|x| async move {
@@ -417,7 +424,7 @@ command -v ethtool >/dev/null && echo "wol=$(sudo -n ethtool $IF 2>/dev/null | a
         ok.sort_by_key(|(t, _)| !*t);
         relais = ok.into_iter().next().map(|(_, n)| n).unwrap_or_default();
     }
-    m.reveil = Some(Reveil { mac: mac.clone(), relais: relais.clone(), tailscale: ts.clone() });
+    m.reveil = Some(Reveil { mac: mac.clone(), relais: relais.clone(), tailscale: ts.clone(), diffusion: diffusion_lan });
     let mut machines = lire_machines();
     if let Some(x) = machines.iter_mut().find(|x| x.nom == m.nom) {
         x.reveil = m.reveil.clone();
@@ -466,6 +473,286 @@ async fn tailscale_etat(machine: String) -> Result<Value, String> {
         "etat": v["BackendState"], "connecte": v["BackendState"] == "Running", "url": v["AuthURL"], "ip": ip,
         "mac_tailscale": std::path::Path::new(tailscale_bin()).exists(),
     }))
+}
+
+// ---------------------------------------------------------------- installation d'un serveur, suivie en direct
+
+/// Le script d'installation des serveurs, livré avec l'app (même version qu'elle)
+const INSTALLEUR_LINUX: &str = include_str!("../../../../installer/linux.sh");
+
+#[derive(Clone, Default, Serialize)]
+struct EtapeInstall {
+    titre: String,
+    /// attente, encours, fait, erreur
+    etat: String,
+    detail: String,
+}
+
+#[derive(Clone, Default, Serialize)]
+struct SuiviInstall {
+    nom: String,
+    etapes: Vec<EtapeInstall>,
+    /// lien pour ajouter le serveur au compte Tailscale, tant qu'il n'est pas validé
+    tailscale_url: String,
+    fini: bool,
+    erreur: String,
+}
+
+impl SuiviInstall {
+    fn envoyer(&self, app: &tauri::AppHandle) {
+        use tauri::Emitter;
+        let _ = app.emit("installation_serveur", self);
+    }
+    fn commencer(&mut self, app: &tauri::AppHandle, titre: &str) {
+        if let Some(e) = self.etapes.iter_mut().find(|e| e.etat == "encours") {
+            e.etat = "fait".into();
+        }
+        self.etapes.push(EtapeInstall { titre: titre.into(), etat: "encours".into(), detail: String::new() });
+        self.envoyer(app);
+    }
+    fn detail(&mut self, app: &tauri::AppHandle, d: &str) {
+        if let Some(e) = self.etapes.iter_mut().rev().find(|e| e.etat == "encours") {
+            e.detail = d.to_owned();
+        }
+        self.envoyer(app);
+    }
+    fn finir_etape(&mut self, app: &tauri::AppHandle) {
+        if let Some(e) = self.etapes.iter_mut().find(|e| e.etat == "encours") {
+            e.etat = "fait".into();
+        }
+        self.envoyer(app);
+    }
+    fn echec(&mut self, app: &tauri::AppHandle, raison: String) -> String {
+        if let Some(e) = self.etapes.iter_mut().find(|e| e.etat == "encours") {
+            e.etat = "erreur".into();
+        }
+        self.erreur = raison.clone();
+        self.envoyer(app);
+        raison
+    }
+}
+
+/// Lance une commande SSH en lui donnant un texte sur son entrée (mot de passe, script). Sortie et code.
+async fn ssh_avec_entree(mut c: Command, entree: &str, secondes: u64) -> Result<(bool, String), String> {
+    use tokio::io::AsyncWriteExt;
+    let mut enfant = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    if let Some(mut e) = enfant.stdin.take() {
+        let _ = e.write_all(entree.as_bytes()).await;
+    }
+    let o = tokio::time::timeout(Duration::from_secs(secondes), enfant.wait_with_output()).await.map_err(|_| "trop long".to_owned())?.map_err(|e| e.to_string())?;
+    let texte = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    Ok((o.status.success(), texte))
+}
+
+/// Ce Mac a-t-il une clé SSH ? Sinon une clé ed25519 est créée (sans phrase de passe).
+async fn cle_ssh() -> Result<PathBuf, String> {
+    let cle = maison().join(".ssh/id_ed25519");
+    if !cle.exists() {
+        let _ = std::fs::create_dir_all(maison().join(".ssh"));
+        let o = Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", ""]).arg("-f").arg(&cle).stdin(Stdio::null()).output().await.map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err("impossible de créer la clé SSH de ce Mac".into());
+        }
+    }
+    Ok(cle)
+}
+
+/// Autorise la clé de ce Mac sur le serveur avec son mot de passe (une fois) : ssh-copy-id, le mot de passe
+/// donné par SSH_ASKPASS (jamais écrit sur le disque, ni dans une commande).
+async fn autoriser_cle(hote: &str, mdp: &str) -> Result<(), String> {
+    let cle = cle_ssh().await?;
+    let aide = std::env::temp_dir().join(format!("scx-askpass-{}", std::process::id()));
+    std::fs::write(&aide, "#!/bin/sh\nprintf '%s\\n' \"$SCX_MDP\"\n").map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&aide, std::fs::Permissions::from_mode(0o700));
+    }
+    let o = tokio::time::timeout(
+        Duration::from_secs(40),
+        Command::new("ssh-copy-id")
+            .arg("-i")
+            .arg(cle.with_extension("pub"))
+            .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-o", "PreferredAuthentications=password,keyboard-interactive", hote])
+            .env("SSH_ASKPASS", &aide)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env("DISPLAY", ":0")
+            .env("SCX_MDP", mdp)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await;
+    let _ = std::fs::remove_file(&aide);
+    let o = o.map_err(|_| "le serveur ne répond pas".to_owned())?.map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        return Err(if err.contains("Permission denied") { "mot de passe ou utilisateur refusé".into() } else { err.trim().lines().last().unwrap_or("échec").to_owned() });
+    }
+    Ok(())
+}
+
+/// Ajoute un serveur et y installe tout ce qu'il faut, en racontant chaque étape à l'app (événement
+/// « installation_serveur ») : connexion, droits, paquets, usbmuxd, Rust, ferme, réveil, Tailscale.
+#[tauri::command]
+async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, nom: String, hote: String, mdp: String) -> Result<Value, String> {
+    let (nom, hote) = (nom.trim().to_owned(), hote.trim().to_owned());
+    if nom.is_empty() || hote.is_empty() || hote.starts_with('-') || hote.contains(char::is_whitespace) {
+        return Err("nom et adresse requis".into());
+    }
+    if nom == "Ce Mac" || lire_machines().iter().any(|m| m.nom == nom) {
+        return Err(format!("« {nom} » existe déjà"));
+    }
+    let mut s = SuiviInstall { nom: nom.clone(), ..Default::default() };
+
+    // 1. connexion : la clé de ce Mac, sinon le mot de passe une fois
+    s.commencer(&app, "Connexion au serveur");
+    let essai = |h: String| async move {
+        tokio::time::timeout(Duration::from_secs(15), Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", &h, "true"]).stdin(Stdio::null()).output())
+            .await
+            .map(|r| r.is_ok_and(|o| o.status.success()))
+            .unwrap_or(false)
+    };
+    if !essai(hote.clone()).await {
+        let adresse = adresse_ssh(&hote).await;
+        let ouvert = port_ssh_ouvert(&adresse).await || tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect((adresse.as_str(), 22))).await.is_ok_and(|r| r.is_ok());
+        if !ouvert {
+            return Err(s.echec(&app, format!("Rien ne répond à l'adresse {adresse} : vérifie qu'il est allumé, branché à ta box, et que « serveur SSH » était coché en installant Debian")));
+        }
+        if mdp.is_empty() {
+            return Err(s.echec(&app, "Ce Mac n'est pas encore autorisé sur le serveur : donne son mot de passe".into()));
+        }
+        s.detail(&app, "autorisation de ce Mac (clé SSH)");
+        if let Err(e) = autoriser_cle(&hote, &mdp).await {
+            return Err(s.echec(&app, format!("Connexion impossible : {e}")));
+        }
+        if !essai(hote.clone()).await {
+            return Err(s.echec(&app, "Connexion impossible après l'autorisation".into()));
+        }
+    }
+    let m = Machine { nom: nom.clone(), hote: hote.clone(), port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None };
+
+    // déjà une ferme : rien à installer
+    let deja = etat.appel(&m, reqwest::Method::GET, "ferme", None).await.is_ok();
+    if !deja {
+        // 2. droits : sudo sans mot de passe le temps de l'installation (retiré à la fin)
+        s.commencer(&app, "Droits d'installation");
+        let sans_mdp = matches!(tokio::time::timeout(Duration::from_secs(15), ssh(&hote).arg("sudo -n true").output()).await, Ok(Ok(ref o)) if o.status.success());
+        if !sans_mdp {
+            if mdp.is_empty() {
+                return Err(s.echec(&app, "Il faut le mot de passe du serveur pour installer".into()));
+            }
+            let mut c = Command::new("ssh");
+            c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", &hote]);
+            c.arg(r#"command -v sudo >/dev/null || { echo SANS_SUDO; exit 3; }; U=$(id -un); sudo -S -p '' sh -c "echo '$U ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/scx-installation && chmod 440 /etc/sudoers.d/scx-installation""#);
+            let (ok, sortie) = ssh_avec_entree(c, &format!("{mdp}\n"), 30).await.map_err(|e| s.echec(&app, e))?;
+            if !ok {
+                let raison = if sortie.contains("SANS_SUDO") {
+                    "sudo n'est pas installé : réinstalle Debian en laissant le mot de passe root vide".to_owned()
+                } else if sortie.contains("not in the sudoers") || sortie.contains("n'apparaît pas dans") {
+                    "cet utilisateur n'a pas le droit d'administrer le serveur (sudo)".to_owned()
+                } else {
+                    "mot de passe refusé par sudo".to_owned()
+                };
+                return Err(s.echec(&app, raison));
+            }
+        }
+
+        // 3. le script d'installation, lu ligne à ligne : chaque « == étape » devient une étape de l'app
+        // déposé dans un fichier d'abord : lu sur l'entrée, apt et curl en mangeraient la suite
+        let mut c = Command::new("ssh");
+        c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", &hote, "cat > /tmp/scx-installation.sh"]);
+        let (ok, sortie) = ssh_avec_entree(c, INSTALLEUR_LINUX, 30).await.map_err(|e| s.echec(&app, e))?;
+        if !ok {
+            return Err(s.echec(&app, format!("envoi du script impossible : {}", sortie.trim())));
+        }
+        let mut c = ssh(&hote);
+        c.arg("bash /tmp/scx-installation.sh; r=$?; rm -f /tmp/scx-installation.sh; exit $r").stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut enfant = c.spawn().map_err(|e| s.echec(&app, e.to_string()))?;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        for flux in [enfant.stdout.take().map(|x| Box::new(x) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), enfant.stderr.take().map(|x| Box::new(x) as Box<dyn tokio::io::AsyncRead + Unpin + Send>)].into_iter().flatten() {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt;
+                let mut l = tokio::io::BufReader::new(flux).lines();
+                while let Ok(Some(ligne)) = l.next_line().await {
+                    let _ = tx.send(ligne);
+                }
+            });
+        }
+        drop(tx);
+        let ansi = |t: &str| {
+            let mut r = String::new();
+            let mut dans = false;
+            for ch in t.chars() {
+                if ch == '\u{1b}' { dans = true; continue; }
+                if dans { if ch.is_ascii_alphabetic() { dans = false; } continue; }
+                r.push(ch);
+            }
+            r.trim().to_owned()
+        };
+        let limite = tokio::time::Instant::now() + Duration::from_secs(3600);
+        loop {
+            let ligne = match tokio::time::timeout_at(limite, rx.recv()).await {
+                Ok(Some(l)) => ansi(&l),
+                Ok(None) => break,
+                Err(_) => { let _ = enfant.kill().await; return Err(s.echec(&app, "installation trop longue (plus d'une heure)".into())); }
+            };
+            if ligne.is_empty() { continue; }
+            if let Some(t) = ligne.strip_prefix("== ") {
+                s.tailscale_url.clear();
+                s.commencer(&app, t);
+            } else if let Some(u) = ligne.split_whitespace().find(|w| w.starts_with("https://login.tailscale.com/")) {
+                s.tailscale_url = u.to_owned();
+                s.detail(&app, "à valider sur ton compte Tailscale");
+            } else {
+                if s.tailscale_url.is_empty() || ligne.contains("Tailscale connecté") {
+                    if ligne.contains("Tailscale connecté") { s.tailscale_url.clear(); }
+                    s.detail(&app, ligne.trim_start_matches('✓').trim());
+                }
+            }
+        }
+        let fin = enfant.wait().await.map_err(|e| s.echec(&app, e.to_string()))?;
+        if !fin.success() {
+            let derniere = s.etapes.iter().rev().find(|e| e.etat == "encours").map(|e| e.detail.clone()).unwrap_or_default();
+            return Err(s.echec(&app, format!("l'installation s'est arrêtée{}", if derniere.is_empty() { String::new() } else { format!(" : {derniere}") })));
+        }
+        s.finir_etape(&app);
+    }
+
+    // 4. dans l'app : la ferme, puis l'allumage à distance et Tailscale si possible
+    s.commencer(&app, "Ajout dans l'app");
+    let mut ferme = Err(String::new());
+    for _ in 0..20 {
+        ferme = etat.appel(&m, reqwest::Method::GET, "ferme", None).await;
+        if ferme.is_ok() { break; }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    if let Err(e) = ferme {
+        return Err(s.echec(&app, format!("la ferme ne répond pas : {e}")));
+    }
+    let mut machines = lire_machines();
+    machines.push(m.clone());
+    ecrire_machines(&machines).map_err(|e| s.echec(&app, e))?;
+    s.finir_etape(&app);
+    s.commencer(&app, "Allumage à distance");
+    match configurer_reveil(nom.clone()).await {
+        Ok(r) => s.detail(&app, &format!("actif ({}){}", r["mac"].as_str().unwrap_or(""), r["relais"].as_str().filter(|x| !x.is_empty()).map(|x| format!(", relais {x}")).unwrap_or_default())),
+        Err(e) => s.detail(&app, &format!("pas activé : {e}")),
+    }
+    s.finir_etape(&app);
+    if matches!(tailscale_etat(nom.clone()).await, Ok(ref v) if v["connecte"] == true) {
+        s.commencer(&app, "Accès de partout (Tailscale)");
+        match passer_tailscale(etat.clone(), nom.clone()).await {
+            Ok(t) => s.detail(&app, &t),
+            Err(e) => s.detail(&app, &e),
+        }
+        s.finir_etape(&app);
+    }
+    // les droits d'installation sont retirés (l'installeur a posé les droits restreints de l'app)
+    let _ = tokio::time::timeout(Duration::from_secs(15), ssh(&self::machine(&nom).map(|x| x.hote).unwrap_or(hote.clone())).arg("sudo -n rm -f /etc/sudoers.d/scx-installation").output()).await;
+    s.fini = true;
+    s.envoyer(&app);
+    Ok(serde_json::to_value(&s).unwrap_or_default())
 }
 
 /// Joint la machine par son adresse Tailscale (de partout) au lieu de son adresse locale.
@@ -824,6 +1111,7 @@ async fn serveur_action(machine: String, action: String) -> Result<String, Strin
         ),
         "tunnel_relancer" => ("sudo -n systemctl restart ios-tunnel", "Tunnel des iPhones relancé"),
         "redemarrer" => ("sudo -n systemctl reboot", "Serveur en cours de redémarrage (1 à 2 min)"),
+        "eteindre" => ("sudo -n systemctl poweroff", "Serveur en cours d'extinction"),
         _ => return Err("action inconnue".into()),
     };
     let sortie = tokio::time::timeout(Duration::from_secs(60), ssh(&m.hote).arg(commande).output())
@@ -831,7 +1119,7 @@ async fn serveur_action(machine: String, action: String) -> Result<String, Strin
         .map_err(|_| format!("{} ne répond pas en SSH", m.nom))?
         .map_err(|e| e.to_string())?;
     // le redémarrage coupe la liaison SSH : ce n'est pas une erreur
-    if !sortie.status.success() && action != "redemarrer" {
+    if !sortie.status.success() && action != "redemarrer" && action != "eteindre" {
         let err = String::from_utf8_lossy(&sortie.stderr);
         return Err(format!("{} : {}", m.nom, err.trim().lines().last().unwrap_or("échec")));
     }
@@ -1300,7 +1588,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil
         ])
