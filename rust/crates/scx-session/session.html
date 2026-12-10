@@ -1,0 +1,878 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Écran iPhone</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232F6BFF' stroke-width='2' stroke-linecap='round'%3E%3Crect x='6' y='2' width='12' height='20' rx='3'/%3E%3Cpath d='M11 18h2'/%3E%3C/svg%3E">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #ddd;
+               font: 12px -apple-system, system-ui, sans-serif; }
+  .zone { height: 100%; display: flex; align-items: center; justify-content: center; }
+  /* Page ouverte dans un navigateur (pas la fenêtre native) : l'écran tient dans la page, à sa proportion. */
+  body.navigateur #ecran { width: auto; height: auto; max-width: 100%; max-height: 100%; margin: auto; }
+  /* Dans la fenêtre native, elle est déjà à la proportion de l'iPhone : l'image la remplit. Dans un
+     navigateur, la page a la forme qu'elle veut : l'écran s'y inscrit sans être étiré (le canvas garde
+     sa proportion propre, comme une image). */
+  #ecran { width: 100%; height: 100%; display: block; background: #000;
+           object-fit: contain;
+           touch-action: none; user-select: none; -webkit-user-select: none;
+           -webkit-tap-highlight-color: transparent; outline: none; }
+  .haut { position: fixed; top: 0; left: 0; right: 0; height: 14px; z-index: 2; }
+  .barre { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; align-items: center; padding: 6px;
+           background: rgba(20,20,22,.9); opacity: 0; transform: translateY(-100%); transition: .15s; }
+  .haut:hover { height: auto; }
+  .haut:hover .barre { opacity: 1; transform: none; }
+  button { background: #2c2c2e; color: #eee; border: 0; border-radius: 6px; padding: 5px 8px;
+           font: inherit; cursor: pointer; }
+  button:hover { background: #3a3a3c; }
+  .poignee { padding: 5px 8px; color: #888; cursor: move; }
+  html.integre .haut, html.integre #etat, html.integre #stats, html.integre #infos, html.integre #bandeau { display: none !important; }
+  #etat { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 90%; z-index: 3;
+          background: rgba(20,20,22,.9); padding: 6px 10px; border-radius: 8px; pointer-events: none; }
+  #etat:empty { display: none; }
+  #stats { position: fixed; top: 6px; left: 6px; z-index: 3; background: rgba(0,0,0,.6); color: #9f9;
+           font: 11px ui-monospace, monospace; padding: 3px 6px; border-radius: 5px; pointer-events: none; }
+  #stats[hidden], #infos[hidden], #depot[hidden], #bandeau[hidden], #panneau-notes[hidden] { display: none; }
+  button.actif { background: #2F6BFF; color: #fff; }
+  body.equipe .proprio { display: none; }
+  #bandeau { position: fixed; left: 8px; right: 8px; bottom: 44px; z-index: 3; display: flex; gap: 8px;
+             align-items: center; justify-content: space-between; padding: 6px 8px; border-radius: 8px;
+             background: #5a3a12; color: #ffe2b8; }
+  #panneau-notes { position: fixed; top: 44px; left: 8px; right: 8px; z-index: 4; display: flex; flex-direction: column;
+                   gap: 6px; padding: 8px; border-radius: 8px; background: rgba(20,20,22,.96); }
+  #note { height: 140px; resize: vertical; background: #1c1c1e; color: #eee; border: 1px solid #3a3a3c;
+          border-radius: 6px; padding: 6px; font: inherit; }
+  #depot { position: fixed; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center;
+           background: rgba(47,107,255,.25); border: 3px dashed #2F6BFF; color: #fff; font-size: 15px; }
+  #infos { position: fixed; top: 28px; left: 6px; right: 6px; max-height: 70%; overflow: auto; z-index: 3;
+           background: rgba(20,20,22,.92); color: #ddd; font: 11px ui-monospace, monospace; padding: 6px 8px;
+           border-radius: 6px; pointer-events: none; white-space: pre; }
+  .touche { position: fixed; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%;
+            background: rgba(255,255,255,.35); border: 2px solid rgba(255,255,255,.8);
+            pointer-events: none; z-index: 1; display: none; }
+</style></head><body>
+<div class="zone" id="zone"><canvas id="ecran" width="390" height="844"></canvas></div>
+<div id="depot" hidden>Déposer pour envoyer à l'iPhone</div>
+<div class="touche" id="touche"></div>
+<div id="stats" hidden></div>
+<div id="infos" hidden></div>
+<div class="haut"><div class="barre">
+  <span class="poignee pywebview-drag-region" title="Déplacer la fenêtre">Déplacer</span>
+  <button data-b="accueil" title="Ctrl+H ou clic droit">Accueil</button>
+  <button data-b="apps" title="Ctrl+A">Apps</button>
+  <button data-b="verrouiller" title="Ctrl+L">Verrouiller</button>
+  <button data-b="deverrouiller" title="Ctrl+U">Déverrouiller</button>
+  <button data-b="volumeDown" class="proprio" title="Ctrl+↓ : le vrai volume de l'iPhone">Vol −</button>
+  <button data-b="volumeUp" class="proprio" title="Ctrl+↑ : le vrai volume de l'iPhone">Vol +</button>
+  <button id="son" title="Écouter l'iPhone ici, même volume à zéro">Son</button>
+  <button data-f="haut" title="Balayer vers le haut">↑</button>
+  <button data-f="bas" title="Balayer vers le bas">↓</button>
+  <button data-f="gauche" title="Balayer vers la gauche">←</button>
+  <button data-f="droite" title="Balayer vers la droite">→</button>
+  <button id="texte" title="Ctrl+T">Texte</button>
+  <button id="capture" title="Ctrl+S">Capture</button>
+  <button id="copier" title="Ctrl+Maj+C">Copier de l'iPhone</button>
+  <button id="envoyer" title="Ctrl+Maj+V">Envoyer à l'iPhone</button>
+  <button id="voir-infos" title="Ctrl+I">Infos</button>
+  <button id="voir-arbre" title="Ctrl+E">Éléments</button>
+  <button id="notes" title="Notes de cet iPhone">Notes</button>
+  <button id="relancer" title="Refaire le flux et le doigt">Relancer</button>
+  <button id="redemarrer" class="proprio" title="Éteindre et rallumer l'iPhone">Redémarrer</button>
+  <button id="preparer" class="proprio" title="AirDrop coupé, verrouillage auto sur jamais">Réglages ferme</button>
+</div></div>
+<div id="bandeau" hidden><span id="bandeau-texte"></span><button id="bandeau-relancer">Relancer</button></div>
+<div id="panneau-notes" hidden><textarea id="note" placeholder="Notes sur cet iPhone"></textarea>
+  <button id="note-ok">Enregistrer</button></div>
+<div id="etat">Connexion à l'iPhone…</div>
+<script>
+const ecran = document.getElementById('ecran'), etat = document.getElementById('etat');
+const ctx = ecran.getContext('2d', { alpha: false });
+const touche = document.getElementById('touche'), stats = document.getElementById('stats');
+// Intégrée dans ios-scrcpy (?integre) : ni barre ni bulle, l'app affiche l'état à sa façon.
+const INTEGRE = new URLSearchParams(location.search).has('integre');
+// Dans l'app, la page est dans un cadre d'une autre origine : le cookie (SameSite=Strict) n'y est pas envoyé.
+// Le jeton de l'adresse accompagne alors chaque appel à la session.
+const JETON_ADRESSE = new URLSearchParams(location.search).get('jeton');
+if (JETON_ADRESSE) {
+  const avecJeton = (u) => (typeof u === 'string' && u.startsWith('/') && !/[?&]jeton=/.test(u))
+    ? u + (u.includes('?') ? '&' : '?') + 'jeton=' + encodeURIComponent(JETON_ADRESSE) : u;
+  const fetchOrigine = window.fetch.bind(window);
+  window.fetch = (u, o) => fetchOrigine(avecJeton(u), o);
+  const WSOrigine = window.WebSocket;
+  window.WebSocket = function (u, p) {
+    if (typeof u === 'string') { const x = new URL(u); if (!x.searchParams.has('jeton')) x.searchParams.set('jeton', JETON_ADRESSE); u = x.toString(); }
+    return new WSOrigine(u, p);
+  };
+  window.WebSocket.prototype = WSOrigine.prototype;
+  Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  if (navigator.sendBeacon) { const b = navigator.sendBeacon.bind(navigator); navigator.sendBeacon = (u, d) => b(avecJeton(u), d); }
+}
+if (INTEGRE) {
+  document.documentElement.classList.add('integre');
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  // Vignette de la flotte : le clic droit ouvre le menu de l'iPhone dans l'app (pas « Accueil » comme sur la fiche)
+  if (new URLSearchParams(location.search).has('apercu')) document.addEventListener('contextmenu', (e) => {
+    e.preventDefault();  // jamais le menu du navigateur (« Open Frame », « Reload »)
+    e.stopImmediatePropagation();
+    window.parent.postMessage({ scx_menu: { x: e.clientX, y: e.clientY } }, '*');
+  }, true);
+  // L'écran est-il éteint ? (iOS 27 ne dit pas s'il est verrouillé) : l'app en tire son voile et son bouton cadenas.
+  // Mesuré sur l'image elle-même au moment où elle est dessinée (mesurerSombre) : relire le canevas affiché
+  // rendait parfois du noir sous WebKit alors que l'écran était allumé. Ici on redit seulement l'état.
+  setInterval(() => { if (sombreAvant !== null) parent.postMessage({ scx_sombre: sombreAvant }, '*'); }, 3000);
+}
+// Une vraie erreur (pas une simple attente) : l'app l'affiche avec son titre, son détail et « Réessayer ».
+const erreurVue = (titre, detail) => {
+  if (INTEGRE) { ditAvant = null; try { parent.postMessage({ scx_erreur: { titre, detail } }, '*'); } catch (e) {} }
+  else etat.textContent = titre + (detail ? ' — ' + detail : '');
+};
+let ditAvant = null;
+const dire = t => {
+  etat.textContent = t;
+  if (INTEGRE && t !== ditAvant) { ditAvant = t; try { parent.postMessage({ scx_etat: t }, '*'); } catch (e) {} }
+};
+const CONFIG = __CONFIG__;
+if (CONFIG.titre) document.title = CONFIG.titre;
+// La fenêtre native est déjà à la proportion de l'iPhone ; une page ouverte dans un navigateur ne l'est
+// pas, l'écran s'y inscrit au lieu d'être étiré.
+if (!new URLSearchParams(location.search).has('fenetre')) document.body.classList.add('navigateur');
+stats.hidden = !CONFIG.stats;
+
+// ---- vidéo : messages [longueur][type][données] sur /flux ; JPEG/PNG dessinés, H.264/HEVC décodés (WebCodecs)
+let images = 0, codec = '', taille = '', derniereClef = 0;
+// Suivi (page ouverte avec ?diag=1) : une ligne par seconde envoyée au journal de la session,
+// pour voir d'où vient un figement sans avoir à ouvrir la console du navigateur.
+const diag = new URLSearchParams(location.search).has('diag');
+const compte = { recues: 0, decodees: 0, sorties: 0, dessinees: 0, sautees: 0, clefs: 0 };
+// Temps passé dans le décodeur, image par image (instant d'envoi au décodeur, par horodatage).
+const envoiDecodeur = new Map();
+let retardDec = { total: 0, n: 0, max: 0 };
+let diagT = performance.now();
+// Luminosité moyenne de ce qui est réellement peint dans le canevas (0 = noir).
+function lumiere() {
+  try {
+    const d = ctx.getImageData(0, 0, ecran.width, ecran.height).data;
+    let t = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4 * 997) { t += d[i] + d[i + 1] + d[i + 2]; n += 3; }
+    return n ? Math.round(t / n) : -1;
+  } catch (e) { return 'illisible'; }
+}
+if (diag) setInterval(() => {
+  const f = decodeur ? decodeur.decodeQueueSize : -1;
+  // L'écart réel entre deux rapports : s'il vaut 1000 ms alors que le serveur les reçoit en rafale,
+  // c'est le réseau ; s'il vaut plusieurs secondes, c'est la page elle-même qui s'est arrêtée.
+  const ecart = Math.round(performance.now() - diagT); diagT = performance.now();
+  post('/diag', { texte: `ecart=${ecart}ms recues=${compte.recues} decodees=${compte.decodees} sorties=${compte.sorties} `
+    + `dessinees=${compte.dessinees} sautees=${compte.sautees} clefs=${compte.clefs} file=${f} `
+    + `etat=${decodeur ? decodeur.state : 'aucun'} canevas=${ecran.width}x${ecran.height} `
+    + `affiche=${ecran.clientWidth}x${ecran.clientHeight} lumiere=${lumiere()} `
+    + `decodeur_ms=${retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-'}/${Math.round(retardDec.max)} `
+    + `retenues=${compte.decodees - compte.sorties}` });
+  retardDec = { total: 0, n: 0, max: 0 };
+  for (const k in compte) compte[k] = 0;
+}, 1000);
+setInterval(() => {
+  const r = ecran.getBoundingClientRect();
+  const brut = utileCache ? ` (brut ${utileCache[2]}×${utileCache[3]})` : '';
+  stats.textContent = `${CONFIG.video} · ${images} i/s · ${taille}${brut} · fenêtre ${Math.round(r.width)}×${Math.round(r.height)}`
+    + ` sur ${innerWidth}×${innerHeight}${codec ? ' · ' + codec : ''}`;
+  images = 0;
+}, 1000);
+
+// Écran éteint ? Mesuré au plus toutes les 0,7 s sur l'image dessinée, réduite à 8×16. Noir confirmé deux fois
+// de suite avant de le dire (une image noire de passage ne suffit pas) ; allumé dit tout de suite.
+const echantillon = document.createElement('canvas'); echantillon.width = 8; echantillon.height = 16;
+const echCtx = echantillon.getContext('2d', { willReadFrequently: true });
+let sombreAvant = null, mesureT = 0, minuteNoir = null;
+const direSombre = (sombre) => { if (sombre !== sombreAvant) { sombreAvant = sombre; parent.postMessage({ scx_sombre: sombre }, '*'); } };
+function mesurerSombre(source, l, h) {
+  // Une mesure toutes les 0,7 s, sauf pendant un doute (noir en attente, ou déjà dit noir) : là, chaque image
+  // compte. Sinon, au déverrouillage, la dernière image mesurée était noire, les claires qui suivaient étaient
+  // sautées, l'écran d'accueil figé n'envoyait plus rien et la vignette disait « éteint ».
+  if (!INTEGRE || (!minuteNoir && sombreAvant !== true && performance.now() - mesureT < 700)) return;
+  mesureT = performance.now();
+  try {
+    echCtx.fillStyle = '#000'; echCtx.fillRect(0, 0, 8, 16);
+    echCtx.drawImage(source, 0, 0, l, h);
+    const d = echCtx.getImageData(0, 0, 8, 16).data; let max = 0;
+    for (let k = 0; k < d.length; k += 4) max = Math.max(max, d[k], d[k + 1], d[k + 2]);
+    // noir : dit seulement si aucune image claire n'arrive dans les 1,5 s (WDA n'envoie rien quand l'écran est figé)
+    if (max >= 14) { clearTimeout(minuteNoir); minuteNoir = null; direSombre(false); }
+    else if (!minuteNoir && sombreAvant !== true) minuteNoir = setTimeout(() => { minuteNoir = null; direSombre(true); }, 1500);
+  } catch (e) {}
+}
+function dessiner(source, l, h) {
+  compte.dessinees++;
+  if (ecran.width !== l || ecran.height !== h) { ecran.width = l; ecran.height = h; }
+  ctx.drawImage(source, 0, 0, l, h);
+  mesurerSombre(source, 8, 16);
+  images += 1; premiereImage(); taille = l + '×' + h; dire('');
+  annoncerTaille(l, h);
+}
+
+// La fenêtre n'a pas forcément la proportion de l'écran de l'iPhone : on la redit au script, qui ajuste,
+// et on recommence après chaque redimensionnement (deux ou trois passes suffisent, au pixel près).
+let derniereAnnonce = '';
+function annoncerTaille(l, h) {
+  const cle = `${l}x${h}x${innerWidth}x${innerHeight}`;
+  if (cle === derniereAnnonce) return;
+  derniereAnnonce = cle;
+  post('/taille', { l, h, iw: innerWidth, ih: innerHeight });
+}
+let minuteurTaille = null;
+addEventListener('resize', () => {
+  clearTimeout(minuteurTaille);
+  minuteurTaille = setTimeout(() => annoncerTaille(ecran.width, ecran.height), 150);
+});
+
+// HEVC de CoreDevice : sous un mouvement rapide, l'iPhone réduit parfois l'image dans le coin haut-gauche
+// (le reste en gris 128) : on repère le rectangle utile et on l'étire.
+const sonde = document.createElement('canvas'), sondeCtx = sonde.getContext('2d', { willReadFrequently: true });
+
+// Le rectangle utile d'une image : la vidéo de l'iPhone arrive complétée de noir à droite et en bas, et sa
+// taille change selon la session (l'iPhone envoie tantôt l'image qu'il dessine, tantôt celle de sa dalle).
+// On la MESURE donc sur l'image, en gardant le plus grand rectangle vu depuis 10 s : un écran momentanément
+// noir en bas (une vidéo, par exemple) ne rétrécit alors pas l'affichage.
+let utileCache = null, utileMesureA = 0, utileVus = [];
+function contenu(frame) {
+  const L = frame.displayWidth, H = frame.displayHeight;
+  if (CONFIG.rogner === 'non') return [L, H, L, H];
+  if (Array.isArray(CONFIG.rogner)) return [Math.min(L, CONFIG.rogner[0]), Math.min(H, CONFIG.rogner[1]), L, H];
+  if (utileCache && utileCache[2] === L && utileCache[3] === H && performance.now() - utileMesureA < 1500)
+    return utileCache;
+  let l = L, h = H;
+  try {
+    // Une petite copie suffit : on cherche depuis le bord la première colonne (puis ligne) qui n'est pas noire.
+    const W = 200, Hs = Math.max(8, Math.round(W * H / L));
+    sonde.width = W; sonde.height = Hs;
+    sondeCtx.drawImage(frame, 0, 0, W, Hs);
+    const d = sondeCtx.getImageData(0, 0, W, Hs).data;
+    const noir = (x, y) => { const i = (y * W + x) * 4; return d[i] < 18 && d[i + 1] < 18 && d[i + 2] < 18; };
+    let x = W - 1;
+    while (x > W * 0.5) { let clair = 0; for (let y = 0; y < Hs; y++) if (!noir(x, y)) clair++; if (clair > Hs * 0.06) break; x--; }
+    let y = Hs - 1;
+    while (y > Hs * 0.5) { let clair = 0; for (let i = 0; i < W; i++) if (!noir(i, y)) clair++; if (clair > W * 0.06) break; y--; }
+    l = Math.min(L, Math.ceil((x + 1) / W * L));
+    h = Math.min(H, Math.ceil((y + 1) / Hs * H));
+  } catch (e) { l = L; h = H; signaler('mesure impossible : ' + e); }
+  // Un écran d'iPhone a toujours la même forme (≈ 9/19,5, ou 9/16 pour les modèles à bouton) : une mesure qui
+  // ne l'a pas vient d'un contenu sombre à droite ou en bas (écran de démarrage d'une app, vidéo) pris pour la
+  // bande noire, et zoomait l'écran. Elle est ignorée ; sans mesure valable, l'image entière.
+  const formeEcran = (a, b) => [0.4615, 0.5625].some((r) => Math.abs(a / b / r - 1) < 0.015);
+  if (!formeEcran(l, h)) {
+    const t0 = performance.now();
+    if (utileCache && utileCache[2] === L && utileCache[3] === H) {
+      utileMesureA = t0;
+      signaler(`image ${L}×${H}, mesure ${l}×${h} ignorée (pas la forme d'un écran), retenu ${utileCache[0]}×${utileCache[1]}`);
+      return utileCache;
+    }
+    l = L; h = H;
+  }
+  // La médiane des dernières mesures : ni le bruit de l'encodeur dans le noir (qui agrandit), ni un écran
+  // momentanément sombre en bas (qui rétrécit) ne font bouger l'affichage.
+  const t = performance.now();
+  utileVus = utileVus.filter(v => t - v[2] < 12000 && v[3] === L && v[4] === H);
+  utileVus.push([l, h, t, L, H]);
+  const mediane = (i) => {
+    const v = utileVus.map(x => x[i]).sort((a, b) => a - b);
+    return v[Math.floor(v.length / 2)];
+  };
+  utileCache = [mediane(0), mediane(1), L, H];
+  utileMesureA = t;
+  signaler(`image ${L}×${H}, mesure ${l}×${h}, retenu ${utileCache[0]}×${utileCache[1]}`);
+  return utileCache;
+}
+
+let rognageCache = null, rognageA = 0, rognageVu = undefined;
+function rognage(frame, utileL, utileH) {
+  // Mesuré sur chaque image (petite copie de 80 px) : quand l'écran se fige, CoreDevice n'envoie plus qu'une
+  // image pleine ; sautée, le recadrage du mouvement restait collé (écran zoomé).
+  const m = rognageMesure(frame, utileL, utileH);
+  // Plein écran : tout de suite. Un recadrage différent : seulement vu deux fois de suite (une image isolée ne
+  // fait pas sauter l'écran), sauf le tout premier.
+  if (m === null || rognageVu === undefined || JSON.stringify(m) === JSON.stringify(rognageVu)) rognageCache = m;
+  rognageVu = m;
+  return rognageCache;
+}
+function rognageMesure(frame, utileL, utileH) {
+  // Pendant un mouvement, l'iPhone envoie l'écran réduit dans le coin haut-gauche, le reste en gris (128).
+  // L'image réduite garde la proportion de l'écran : on cherche la plus petite échelle dont TOUT l'extérieur
+  // est gris. (L'ancienne mesure, bord par bord, prenait un fond d'écran grisâtre pour du remplissage.)
+  const fw = frame.displayWidth, fh = frame.displayHeight, H = 80, W = Math.max(8, Math.round(H * fw / fh));
+  sonde.width = W; sonde.height = H;
+  try {
+    sondeCtx.drawImage(frame, 0, 0, W, H);
+    const d = sondeCtx.getImageData(0, 0, W, H).data;
+    const gris = (x, y) => { const i = (y * W + x) * 4; return Math.abs(d[i] - 128) < 7 && Math.abs(d[i + 1] - 128) < 7 && Math.abs(d[i + 2] - 128) < 7; };
+    const uW = W * utileL / fw, uH = H * utileH / fh;
+    // Le coin bas-droit de l'image utile doit être gris, sinon l'écran est entier.
+    if (!gris(Math.floor(uW) - 2, Math.floor(uH) - 2)) return null;
+    for (let e = 0.2; e <= 0.95; e += 0.01) {
+      const cw = Math.ceil(uW * e) + 1, ch = Math.ceil(uH * e) + 1;
+      let n = 0, g = 0;
+      for (let y = 0; y < uH; y += 1) for (let x = (y < ch ? cw : 0); x < uW; x += 1) { n++; if (gris(x, y)) g++; }
+      if (n > 20 && g / n > 0.97) return [Math.round(utileL * e), Math.round(utileH * e)];
+    }
+    return null;
+  } catch (e) { return null; }
+}
+
+// Dans l'app : la première image dite à la fiche (elle retire le cliché de la carte), et un cliché de
+// l'écran à la demande (la fiche s'ouvre sur l'image de la carte au lieu d'un écran noir).
+let imageDite = false;
+function premiereImage() {
+  if (imageDite || !INTEGRE) return;
+  imageDite = true;
+  try { parent.postMessage({ scx_image: true }, '*'); } catch (e) {}
+}
+// L'app demande où en est l'écran (elle a pu afficher « Connexion… » après notre dernier message) :
+// on répète l'état, et « image » si une image est déjà là
+addEventListener('message', (e) => {
+  if (!e.data || !e.data.scx_demande || !INTEGRE) return;
+  try {
+    if (imageDite) parent.postMessage({ scx_image: true }, '*');
+    parent.postMessage({ scx_etat: ditAvant || '' }, '*');
+  } catch (_) {}
+});
+addEventListener('message', (e) => {
+  if (!e.data || !e.data.scx_cliche || !imageDite) return;
+  try {
+    const c = document.createElement('canvas'), l = Math.min(540, ecran.width);
+    c.width = l; c.height = Math.round(ecran.height * l / ecran.width);
+    c.getContext('2d').drawImage(ecran, 0, 0, c.width, c.height);
+    e.source.postMessage({ scx_cliche: c.toDataURL('image/jpeg', 0.75) }, '*');
+  } catch (err) {}
+});
+let decodeur = null, reglage = null, attenteClef = true, horloge = 0, imageEnCours = false, imageSuivante = null;
+let largeurMax = 0, hauteurMax = 0;
+function afficherFrame(frame) {
+  // La vidéo CoreDevice arrive complétée de bandes noires à droite et en bas : on ne garde que l'écran.
+  const [utileL, utileH] = contenu(frame);
+  const r = codec.startsWith('h') ? rognage(frame, utileL, utileH) : null;
+  if (r || utileL < frame.displayWidth || utileH < frame.displayHeight) {
+    if (ecran.width !== utileL || ecran.height !== utileH) { ecran.width = utileL; ecran.height = utileH; }
+    // Dessiné agrandi puis coupé par le bord du canevas : la fenêtre native ignore le rectangle source
+    // du dessin (l'image entière arrivait, bandes noires comprises), cette forme-là marche partout.
+    const sl = r ? r[0] : utileL, sh = r ? r[1] : utileH;
+    ctx.drawImage(frame, 0, 0, frame.displayWidth * ecran.width / sl, frame.displayHeight * ecran.height / sh);
+    mesurerSombre(frame, frame.displayWidth * 8 / sl, frame.displayHeight * 16 / sh);
+    compte.dessinees++; images += 1; premiereImage(); taille = ecran.width + '×' + ecran.height; dire('');
+    annoncerTaille(ecran.width, ecran.height);
+  } else dessiner(frame, frame.displayWidth, frame.displayHeight);
+}
+
+function nouveauDecodeur() {
+  try { decodeur && decodeur.close(); } catch (e) {}
+  decodeur = new VideoDecoder({
+    output: frame => {
+      compte.sorties++; sortiesTotal++;
+      const envoi = envoiDecodeur.get(frame.timestamp);
+      if (envoi !== undefined) {
+        envoiDecodeur.delete(frame.timestamp);
+        const d = performance.now() - envoi;
+        retardDec.total += d; retardDec.n++; retardDec.max = Math.max(retardDec.max, d);
+      }
+      // Jamais de dessin sauté : ne rien dessiner fige l'écran, puis tout est rejoué d'un coup.
+      afficherFrame(frame);
+      frame.close();
+    },
+    error: e => { dire('Décodage : ' + e.message); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
+  });
+  decodeur.configure(reglage);
+  attenteClef = true;
+}
+function afficherImage(donnees) {
+  // Une image à la fois : si la précédente n'est pas encore affichée, on garde seulement la plus récente.
+  if (imageEnCours) { imageSuivante = donnees; return; }
+  imageEnCours = true;
+  createImageBitmap(new Blob([donnees], { type: 'image/' + codec })).then(b => { dessiner(b, b.width, b.height); b.close(); })
+    .catch(() => {}).finally(() => { imageEnCours = false; if (imageSuivante) { const d = imageSuivante; imageSuivante = null; afficherImage(d); } });
+}
+// ---- son : trames AAC décodées (WebCodecs) et jouées à la suite (WebAudio)
+let sonContexte = null, sonDecodeur = null, sonProchain = 0;
+function traiterSon(type, corps) {
+  if (type === 17) {
+    const c = JSON.parse(new TextDecoder().decode(corps));
+    if (typeof AudioDecoder !== 'function') { dire('Son non pris en charge par cette fenêtre'); return; }
+    sonContexte = new AudioContext({ sampleRate: c.frequence });
+    sonDecodeur = new AudioDecoder({
+      output: (donnees) => {
+        const tampon = sonContexte.createBuffer(donnees.numberOfChannels, donnees.numberOfFrames, donnees.sampleRate);
+        for (let i = 0; i < donnees.numberOfChannels; i++) {
+          const canal = new Float32Array(donnees.numberOfFrames);
+          donnees.copyTo(canal, { planeIndex: i, format: 'f32-planar' });
+          tampon.copyToChannel(canal, i);
+        }
+        donnees.close();
+        const source = sonContexte.createBufferSource();
+        source.buffer = tampon; source.connect(sonContexte.destination);
+        // Un petit coussin de 80 ms pour absorber les à-coups du réseau local.
+        // Sans ce recalage, le décalage s'accumule sur une longue session.
+        if (sonProchain > sonContexte.currentTime + 0.3 || sonProchain < sonContexte.currentTime)
+          sonProchain = sonContexte.currentTime + 0.08;
+        source.start(sonProchain); sonProchain += tampon.duration;
+      },
+      error: () => { sonDecodeur = null; },
+    });
+    sonDecodeur.configure({ codec: c.codec, sampleRate: c.frequence, numberOfChannels: c.canaux });
+    return;
+  }
+  if (!sonDecodeur || sonDecodeur.state !== 'configured') return;
+  try { sonDecodeur.decode(new EncodedAudioChunk({ type: 'key', timestamp: performance.now() * 1000, data: corps })); }
+  catch (e) { /* une trame de trop, tant pis */ }
+}
+
+function traiter(type, corps) {
+  if (type === 20) {  // un message du script (WDA arrêté, relancé…)
+    const m = JSON.parse(new TextDecoder().decode(corps));
+    dire(m.texte);
+    if (m.duree) setTimeout(() => { if (etat.textContent === m.texte) dire(''); }, m.duree * 1000);
+    return;
+  }
+  if (type === 0 || type === 1 || type === 2) compte.recues++;
+  if (type === 17 || type === 3) { traiterSon(type, corps); return; }
+  if (type === 16) {
+    const c = JSON.parse(new TextDecoder().decode(corps));
+    codec = c.codec;
+    if (codec === 'jpeg' || codec === 'png') return;
+    if (typeof VideoDecoder !== 'function') { dire(isSecureContext ? 'Ce navigateur ne sait pas décoder la vidéo (WebCodecs absent)'
+      : 'Page non sécurisée : le navigateur réserve le décodage vidéo au https. Ouvre l’adresse https, ou lance avec --video wda');
+      return; }
+    reglage = { codec, optimizeForLatency: true };
+    if (c.description) reglage.description = Uint8Array.from(atob(c.description), x => x.charCodeAt(0));
+    // Les paramètres du flux sont donnés à part (hvcC/avcC) : c'est la forme « hvc1 », la seule que
+    // Chrome accepte. L'iPhone annonce « hev1 », que Chrome refuse sans même regarder.
+    const horsFlux = !!c.description;
+    const formes = horsFlux ? [codec.replace(/^hev1/, 'hvc1'), codec] : [codec];
+    (async () => {
+      for (const forme of formes) {
+        try {
+          const essai = { ...reglage, codec: forme };
+          const r = await VideoDecoder.isConfigSupported(essai);
+          if (r.supported) { reglage = essai; codec = forme; nouveauDecodeur(); return; }
+        } catch (e) { /* forme refusée : on essaie la suivante */ }
+      }
+      dire('Codec ' + codec + ' non pris en charge par cette fenêtre');
+      nouveauDecodeur();
+    })();
+    return;
+  }
+  if (codec === 'jpeg' || codec === 'png') { afficherImage(corps); return; }
+  if (!decodeur) return;
+  if (type === 2 || decodeur.state !== 'configured') { nouveauDecodeur(); sortiesTotal = entreesTotal; }
+  const clef = type === 0 || type === 2;
+  if (clef) attenteClef = false;
+  // En attente d'une image clef (décodeur recréé, erreur…) : WDA n'en envoie que sur demande, on la réclame
+  // (sinon la carte restait noire jusqu'à ce qu'un autre spectateur en demande une)
+  if (attenteClef) { if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); } return; }
+  // Le décodeur n'arrive plus à suivre : tout ce qui est en attente est du passé, qu'il rejouerait
+  // en accéléré. On le jette et on redémarre à la prochaine image clef, réclamée à l'iPhone.
+  if (!clef && decodeur.decodeQueueSize > 6) {
+    compte.sautees++;
+    attenteClef = true;
+    if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); }
+    return;
+  }
+  if (clef) compte.clefs++;
+  compte.decodees++;
+  try {
+    envoiDecodeur.set(horloge, performance.now());
+    if (envoiDecodeur.size > 200) envoiDecodeur.delete(envoiDecodeur.keys().next().value);
+    decodeur.decode(new EncodedVideoChunk({ type: clef ? 'key' : 'delta', timestamp: horloge, data: corps })); horloge += 16666;
+    vider();
+  }
+  catch (e) { attenteClef = true; nouveauDecodeur(); }
+}
+// Écran immobile : l'iPhone n'envoie qu'une image clef, et le décodeur de WebKit la garde sans la sortir tant
+// qu'une deuxième n'arrive pas (carte noire jusqu'au premier mouvement). Rien de sorti 250 ms après : on vide le
+// décodeur (l'image sort), puis on repart sur la prochaine image clef, réclamée à l'iPhone.
+let sortiesTotal = 0, entreesTotal = 0, minuteVidage = null;
+function vider() {
+  clearTimeout(minuteVidage);
+  entreesTotal++;
+  const d = decodeur;
+  minuteVidage = setTimeout(() => {
+    if (d !== decodeur || sortiesTotal >= entreesTotal || !d || d.state !== 'configured' || d.decodeQueueSize > 0) return;
+    sortiesTotal = entreesTotal;
+    d.flush().then(() => {
+      attenteClef = true;
+      if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); }
+    }).catch(() => {});
+  }, 250);
+}
+let echecsFlux = 0, lecteurFlux = null;
+// Page quittée (carte recréée, fiche refermée) : décodeur et flux libérés tout de suite. Sans ça, WebKit garde le
+// décodeur matériel un moment et la carte suivante ouvrait son flux sans jamais rien décoder.
+addEventListener('pagehide', () => {
+  try { lecteurFlux && lecteurFlux.cancel(); } catch (e) {}
+  try { decodeur && decodeur.state !== 'closed' && decodeur.close(); } catch (e) {}
+});
+async function brancher() {
+  let probleme = null;
+  try {
+    const r = await fetch(new URLSearchParams(location.search).has('apercu') ? '/flux?apercu=1' : '/flux');
+    if (!r.ok) {
+      let m = ''; try { m = (await r.json()).erreur || ''; } catch (e) {}
+      probleme = r.status === 403 ? ['Accès refusé par la session', m === 'jeton requis' ? "La page n'a pas transmis son jeton." : m || 'Code 403.']
+        : r.status === 503 ? ["L'iPhone n'envoie pas d'image", m || 'WDA ne répond pas pour le moment.']
+        : ['Erreur de la session', (m || 'Code ' + r.status) + '.'];
+      throw new Error(r.status);
+    }
+    echecsFlux = 0;
+    // Flux ouvert : s'il n'en sort aucune image, c'est l'écran de l'iPhone qui est éteint (CoreDevice, QuickTime)
+    if (INTEGRE) {
+      ditAvant = null; try { parent.postMessage({ scx_flux: 'ouvert' }, '*'); } catch (e) {}
+      // Aucune image 3 s après l'ouverture : écran éteint (CoreDevice et QuickTime se taisent iPhone verrouillé ;
+      // WDA envoie toujours une première image)
+      const vues = compte.dessinees;
+      clearTimeout(minuteNoir); minuteNoir = setTimeout(() => { minuteNoir = null; if (compte.dessinees === vues) direSombre(true); }, 3000);
+    }
+    const lecteur = r.body.getReader(); lecteurFlux = lecteur;
+    // Les morceaux reçus sont gardés tels quels et seulement assemblés quand un message est complet :
+    // recopier tout le tampon à chaque morceau coûtait des centaines de Mo par image en PNG.
+    let morceaux = [], dedans = 0;
+    const prendre = (n) => {
+      if (morceaux.length > 1) { const t = new Uint8Array(dedans); let o = 0; for (const m of morceaux) { t.set(m, o); o += m.length; } morceaux = [t]; }
+      const t = morceaux[0], bloc = t.subarray(0, n);
+      morceaux = [t.subarray(n)]; dedans -= n;
+      return bloc;
+    };
+    const lire4 = () => { const t = morceaux[0]; return ((t[0] << 24) >>> 0) + (t[1] << 16) + (t[2] << 8) + t[3]; };
+    for (;;) {
+      const { value, done } = await lecteur.read();
+      if (done) break;
+      morceaux.push(value); dedans += value.length;
+      for (;;) {
+        if (dedans < 5) break;
+        if (morceaux[0].length < 5) prendre(0);  // regroupe pour pouvoir lire l'en-tête
+        const n = lire4();
+        if (dedans < 4 + n) break;
+        const message = prendre(4 + n);
+        traiter(message[4], message.subarray(5));
+      }
+    }
+  } catch (e) {
+    if (!probleme) probleme = ['Session injoignable', 'La machine ne répond pas (réseau, ou session arrêtée).'];
+  }
+  echecsFlux += 1;
+  // Une coupure isolée : on se reconnecte sans rien dire de plus. À la 3e d'affilée, c'est une vraie erreur.
+  if (probleme && echecsFlux >= 3) erreurVue(probleme[0], probleme[1]);
+  else dire(echecsFlux > 1 ? 'Reconnexion…' : 'Flux vidéo coupé, reconnexion…');
+  setTimeout(brancher, Math.min(1000 * echecsFlux, 5000));
+}
+brancher();
+
+// Un mot au script (visible avec -v) : la fenêtre native ne donne pas de console, et c'est là que les
+// soucis d'affichage se voient.
+let dernierSignal = '';
+// Contrôle de l'affichage dans la fenêtre native : où s'arrête vraiment l'image dessinée, et quelle place
+// le canevas occupe. Visible dans le journal avec -v.
+setInterval(() => {
+  if (!CONFIG.stats) return;  // contrôle d'affichage : seulement quand on regarde les chiffres
+  try {
+    const c = ecran, x = c.getContext('2d'), r = c.getBoundingClientRect();
+    if (!c.width || !c.height) return;
+    const clair = (p) => { let m = 0; for (let i = 0; i < p.length; i += 4) m = Math.max(m, p[i], p[i + 1], p[i + 2]); return m; };
+    let y = c.height - 1;
+    while (y > c.height * 0.9 && clair(x.getImageData(0, y, c.width, 1).data) < 16) y--;
+    let cx = c.width - 1;
+    while (cx > c.width * 0.9 && clair(x.getImageData(cx, 0, 1, c.height).data) < 16) cx--;
+    signaler(`canevas ${c.width}×${c.height} affiché ${Math.round(r.width)}×${Math.round(r.height)} à `
+      + `${Math.round(r.left)},${Math.round(r.top)} dans ${innerWidth}×${innerHeight} ; noir en bas `
+      + `${c.height - 1 - y}, à droite ${c.width - 1 - cx}`);
+  } catch (e) { signaler('contrôle impossible : ' + e); }
+}, 5000);
+function signaler(texte) {
+  if (texte === dernierSignal) return;
+  dernierSignal = texte;
+  fetch('/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                   body: JSON.stringify({ texte }) }).catch(() => {});
+}
+
+// ---- fichiers déposés sur la fenêtre : envoyés à l'iPhone (le navigateur ne donne pas le chemin, la
+// fenêtre native oui — d'où le repli sur un message quand le chemin manque).
+const depot = document.getElementById('depot');
+document.addEventListener('dragover', e => { e.preventDefault(); if (!CONFIG.lectureSeule) depot.hidden = false; });
+document.addEventListener('dragleave', e => { if (e.relatedTarget === null) depot.hidden = true; });
+document.addEventListener('drop', e => {
+  e.preventDefault(); depot.hidden = true;
+  if (CONFIG.lectureSeule) return dire('Lecture seule : rien envoyé');
+  const chemins = [...e.dataTransfer.files].map(f => f.path || '').filter(Boolean);
+  if (!chemins.length) return dire("Glissé-déposé indisponible ici : utilise --envoyer FICHIER");
+  dire('Envoi en cours…'); post('/depot', { fichiers: chemins });
+});
+
+// ---- ordres : un par un, dans l'ordre
+let file = Promise.resolve();
+function post(url, corps) {
+  file = file.then(() => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify(corps) })
+    .then(r => r.ok ? r.json().then(j => { if (j.message) dire(j.message); }).catch(() => {}) : r.text().then(t => dire(t.slice(0, 200))))
+    .catch(() => dire('Script injoignable')));
+  return file;
+}
+// Chaque page dit si elle est vue, sous son propre nom : la cadence ne baisse que si AUCUNE page
+// n'est vue (une page cachée dans un autre onglet faisait tomber tout le monde à 2 images/s).
+const pageVue = Math.random().toString(36).slice(2);
+const direVue = () => post('/visible', { visible: !document.hidden, page: pageVue });
+document.addEventListener('visibilitychange', direVue);
+addEventListener('pageshow', e => { if (e.persisted) direVue(); });
+direVue();
+addEventListener('pagehide', () => fetch('/visible', { method: 'POST', keepalive: true,
+  headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: pageVue, partie: true }) }));
+
+function frac(e) {
+  const r = ecran.getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+          Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+}
+function montrer(e, visible) {
+  if (!CONFIG.montrerTouches) return;
+  touche.style.display = visible ? 'block' : 'none';
+  touche.style.left = e.clientX + 'px'; touche.style.top = e.clientY + 'px';
+}
+// Ctrl+I : cadence et fiche de l'iPhone (batterie, stockage, Wi-Fi…), relue toutes les 10 s tant qu'elle est ouverte.
+const panneau = document.getElementById('infos');
+let modePanneau = 'infos';  // ce que montre le panneau : la fiche ou l'arbre des éléments
+async function lireInfos() {
+  if (panneau.hidden || modePanneau !== 'infos') return;
+  try {
+    const r = await fetch('/infos'); const j = await r.json();
+    if (panneau.hidden || modePanneau !== 'infos') return;  // l'arbre a pris la place entre-temps
+    if (j.erreur) { panneau.textContent = j.erreur; return; }
+    panneau.textContent = j.etiquettes.filter(([c]) => j.infos[c] !== null && j.infos[c] !== undefined)
+      .map(([c, t]) => t.padEnd(26) + ' ' + (j.infos[c] === true ? 'oui' : j.infos[c] === false ? 'non' : j.infos[c])).join('\n');
+  } catch (e) { panneau.textContent = 'Infos indisponibles'; }
+}
+function basculerInfos() {
+  const ouvrir = panneau.hidden || modePanneau !== 'infos';
+  modePanneau = 'infos';
+  panneau.hidden = !ouvrir; stats.hidden = !ouvrir;
+  if (ouvrir) { panneau.textContent = 'Lecture de la fiche…'; lireInfos(); }
+}
+setInterval(lireInfos, 10000);
+document.getElementById('voir-infos').addEventListener('click', basculerInfos);
+
+// Ctrl+E : l'arbre des éléments affichés, lu par WDA (modes wda et --avec-wda).
+async function voirArbre() {
+  const ouvrir = panneau.hidden || modePanneau !== 'arbre';
+  modePanneau = 'arbre';
+  panneau.hidden = !ouvrir;
+  if (!ouvrir) return;
+  panneau.textContent = 'Lecture des éléments…';
+  try {
+    const j = await (await fetch('/arbre', { signal: AbortSignal.timeout(45000) })).json();
+    if (panneau.hidden || modePanneau !== 'arbre') return;
+    panneau.textContent = j.erreur ? j.erreur : j.lignes.join('\n');
+  } catch (e) { panneau.textContent = 'Éléments indisponibles : ' + e; }
+}
+document.getElementById('voir-arbre').addEventListener('click', voirArbre);
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.key.toLowerCase() === 'e') { e.preventDefault(); voirArbre(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.key.toLowerCase() === 'i') { e.preventDefault(); basculerInfos(); }
+});
+
+if (CONFIG.lectureSeule) {
+  document.querySelector('.haut').style.display = 'none';
+} else {
+  // Doigt HID en direct : chaque mouvement part aussitôt par WebSocket.
+  let ws = null, pose = false;
+  function ouvrirWs() {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    ws.onclose = () => { ws = null; setTimeout(ouvrirWs, 1000); };
+  }
+  const direct = op => (e) => {
+    if (ws && ws.readyState === 1) {
+      const [x, y] = frac(e);
+      ws.send(JSON.stringify({ op, x, y }));
+    }
+  };
+  const poser = direct('d'), bouger = direct('m'), lever = direct('u');
+  if (CONFIG.controle === 'hid') ouvrirWs();
+
+  // Contrôle WDA : le geste est rejoué en entier une fois le doigt levé.
+  let chemin = [], t0 = 0, dernier = 0;
+  function reduire(p, n) {
+    if (p.length <= n) return p;
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(p[Math.round(i * (p.length - 1) / (n - 1))]);
+    return out;
+  }
+  ecran.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    // preventDefault empêche WebKit de donner le clavier à la page (intégrée dans l'app) : on le prend
+    e.preventDefault(); window.focus(); ecran.setPointerCapture(e.pointerId); pose = true; montrer(e, true);
+    if (CONFIG.controle === 'hid') return poser(e);
+    chemin = [frac(e)]; t0 = dernier = performance.now();
+  });
+  ecran.addEventListener('pointermove', e => {
+    if (!pose) return;
+    montrer(e, true);
+    if (CONFIG.controle === 'hid') return bouger(e);
+    const t = performance.now();
+    if (t - dernier < 30) return;
+    dernier = t; chemin.push(frac(e));
+  });
+  const fin = e => {
+    if (!pose) return;
+    pose = false; montrer(e, false);
+    if (CONFIG.controle === 'hid') return lever(e);
+    chemin.push(frac(e));
+    const duree = Math.round(performance.now() - t0), r = ecran.getBoundingClientRect();
+    const a = chemin[0], b = chemin[chemin.length - 1];
+    if (Math.hypot((b[0] - a[0]) * r.width, (b[1] - a[1]) * r.height) < 8)
+      post('/geste', { points: [a], duree: duree > 500 ? 800 : 60 });
+    else post('/geste', { points: reduire(chemin, 15), duree: Math.max(120, Math.min(duree, 3000)) });
+    chemin = [];
+  };
+  ecran.addEventListener('pointerup', fin);
+  ecran.addEventListener('pointercancel', fin);
+  ecran.addEventListener('contextmenu', e => { e.preventDefault(); post('/bouton', { nom: 'accueil' }); });
+
+  // Molette : un balayage vertical depuis le centre.
+  let cumul = 0, minuteur = null;
+  ecran.addEventListener('wheel', e => {
+    e.preventDefault(); cumul += e.deltaY; clearTimeout(minuteur);
+    minuteur = setTimeout(() => {
+      const d = Math.max(-0.4, Math.min(0.4, cumul / 1500)); cumul = 0;
+      if (Math.abs(d) < 0.02) return;
+      post('/geste', { points: [[0.5, 0.5 + d / 2], [0.5, 0.5 - d / 2]], duree: 250 });
+    }, 120);
+  }, { passive: false });
+
+  // Clavier : les touches s'accumulent pendant qu'un envoi est en cours.
+  let tampon = '', enCours = false;
+  function taper(t) { tampon += t; if (!enCours) vider(); }
+  function vider() {
+    if (!tampon) { enCours = false; return; }
+    enCours = true; const t = tampon; tampon = '';
+    post('/texte', { texte: t }).then(vider);
+  }
+  function demanderTexte() {
+    const t = prompt('Texte à taper dans le champ actif de l\'iPhone :');
+    if (t) taper(t);
+  }
+  // Échap, Suppr et flèches : codées en caractères de contrôle, traduites en touches par le clavier HID.
+  const SPECIALES = { Escape: '\x1b', Delete: '\x7f', ArrowLeft: '\x1c', ArrowRight: '\x1d', ArrowUp: '\x1e', ArrowDown: '\x1f' };
+  const RACCOURCIS = { h: 'accueil', a: 'apps', l: 'verrouiller', u: 'deverrouiller', ArrowUp: 'volumeUp', ArrowDown: 'volumeDown' };
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey && e.shiftKey && (e.key === 'C' || e.key === 'c')) { e.preventDefault(); post('/presse', { sens: 'vers_ordinateur' }); return; }
+    if (e.ctrlKey && e.shiftKey && (e.key === 'V' || e.key === 'v')) { e.preventDefault(); post('/presse', { sens: 'vers_iphone' }); return; }
+    if (e.ctrlKey && !e.getModifierState('AltGraph')) {
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      if (RACCOURCIS[k]) { e.preventDefault(); post('/bouton', { nom: RACCOURCIS[k] }); }
+      else if (k === 't') { e.preventDefault(); demanderTexte(); }
+      else if (k === 's') { e.preventDefault(); capturer(); }
+      return;
+    }
+    if (e.metaKey) return;
+    let c = null;
+    if (e.key.length === 1) c = e.key;
+    else if (e.key === 'Enter') c = '\n';
+    else if (e.key === 'Backspace') c = '\b';
+    else if (e.key === 'Tab') c = '\t';
+    else if (SPECIALES[e.key]) c = SPECIALES[e.key];
+    if (c === null) return;
+    e.preventDefault(); taper(c);
+  });
+  document.addEventListener('paste', e => {
+    const t = e.clipboardData.getData('text');
+    if (t) { e.preventDefault(); taper(t); }
+  });
+  document.querySelectorAll('[data-b]').forEach(b =>
+    b.addEventListener('click', () => post('/bouton', { nom: b.dataset.b })));
+  document.getElementById('texte').addEventListener('click', demanderTexte);
+  document.getElementById('copier').addEventListener('click', () => post('/presse', { sens: 'vers_ordinateur' }));
+  document.getElementById('envoyer').addEventListener('click', () => post('/presse', { sens: 'vers_iphone' }));
+  document.getElementById('capture').addEventListener('click', capturer);
+  const BALAYAGES = { haut: [[.5, .7], [.5, .3]], bas: [[.5, .3], [.5, .7]], gauche: [[.8, .5], [.2, .5]], droite: [[.2, .5], [.8, .5]] };
+  document.querySelectorAll('[data-f]').forEach(b =>
+    b.addEventListener('click', () => post('/geste', { points: BALAYAGES[b.dataset.f], duree: 250 })));
+  const relancer = () => { dire('Relance du flux…'); post('/relancer', {}); };
+  document.getElementById('relancer').addEventListener('click', relancer);
+  document.getElementById('bandeau-relancer').addEventListener('click', relancer);
+  document.getElementById('redemarrer').addEventListener('click', () => {
+    if (confirm('Redémarrer cet iPhone ?')) post('/redemarrer', {});
+  });
+  document.getElementById('preparer').addEventListener('click', () => { dire('Réglages de ferme en cours…'); post('/preparer', {}); });
+}
+
+if (!CONFIG.proprietaire) document.body.classList.add('equipe');
+// Capture : dans un navigateur, elle arrive dans les téléchargements de la personne qui regarde (elle peut être à
+// l'autre bout du monde) ; dans la fenêtre native, elle s'enregistre à côté du programme.
+function capturer() {
+  if (!document.body.classList.contains('navigateur')) { post('/capture', {}).then(() => dire('Capture enregistrée')); return; }
+  const lien = document.createElement('a');
+  lien.href = '/capture.png'; lien.download = ''; lien.click();
+}
+
+// ---- son de l'iPhone à la demande : messages [longueur][PCM s16 48 kHz stéréo], joués à la suite
+let ecoute = null;
+const boutonSon = document.getElementById('son');
+function jouerPcm(e, pcm) {
+  const n = pcm.length / 4, tampon = e.ctx.createBuffer(2, n, 48000);
+  const g = tampon.getChannelData(0), d = tampon.getChannelData(1);
+  const v = new DataView(pcm.buffer, pcm.byteOffset, pcm.length);
+  for (let i = 0; i < n; i++) { g[i] = v.getInt16(i * 4, true) / 32768; d[i] = v.getInt16(i * 4 + 2, true) / 32768; }
+  const s = e.ctx.createBufferSource(); s.buffer = tampon; s.connect(e.ctx.destination);
+  const t = e.ctx.currentTime;
+  if (e.prochain < t || e.prochain > t + 0.6) e.prochain = t + 0.15;  // parti en retard ou trop d'avance : on recale
+  s.start(e.prochain); e.prochain += n / 48000;
+}
+async function ecouter() {
+  const e = { ctx: new AudioContext({ sampleRate: 48000 }), arret: new AbortController(), prochain: 0 };
+  ecoute = e; boutonSon.classList.add('actif');
+  try {
+    const r = await fetch('/son', { signal: e.arret.signal });
+    if (!r.ok) throw new Error((await r.json()).erreur);
+    const lecteur = r.body.getReader();
+    let reste = new Uint8Array(0), lot = [], taille = 0;
+    for (;;) {
+      const { value, done } = await lecteur.read();
+      if (done) break;
+      const tout = new Uint8Array(reste.length + value.length);
+      tout.set(reste); tout.set(value, reste.length);
+      let i = 0;
+      while (tout.length - i >= 4) {
+        const n = new DataView(tout.buffer, i, 4).getUint32(0);
+        if (tout.length - i - 4 < n) break;
+        lot.push(tout.subarray(i + 4, i + 4 + n)); taille += n; i += 4 + n;
+      }
+      reste = tout.slice(i);
+      if (taille >= 7680) {  // 40 ms par morceau : 10 ms feraient craquer le son
+        const pcm = new Uint8Array(taille); let o = 0;
+        for (const p of lot) { pcm.set(p, o); o += p.length; }
+        jouerPcm(e, pcm); lot = []; taille = 0;
+      }
+    }
+  } catch (err) { if (err.name !== 'AbortError') dire('Son : ' + err.message); }
+  arreterEcoute(e);
+}
+function arreterEcoute(e) {
+  if (ecoute !== e) return;
+  ecoute = null; boutonSon.classList.remove('actif');
+  e.arret.abort(); e.ctx.close();
+}
+boutonSon.addEventListener('click', () => { ecoute ? arreterEcoute(ecoute) : ecouter(); });
+
+// ---- notes et santé de cet iPhone
+const panneauNotes = document.getElementById('panneau-notes'), champNote = document.getElementById('note');
+document.getElementById('notes').addEventListener('click', async () => {
+  panneauNotes.hidden = !panneauNotes.hidden;
+  if (!panneauNotes.hidden) champNote.value = (await (await fetch('/note')).json()).note;
+});
+champNote.addEventListener('keydown', e => e.stopPropagation());  // le texte ne part pas sur l'iPhone
+champNote.addEventListener('paste', e => e.stopPropagation());
+document.getElementById('note-ok').addEventListener('click', () => {
+  post('/note', { note: champNote.value }); panneauNotes.hidden = true;
+});
+const bandeau = document.getElementById('bandeau');
+setInterval(async () => {
+  try {
+    const s = await (await fetch('/sante')).json();
+    bandeau.hidden = s.etat === 'ok';
+    document.getElementById('bandeau-texte').textContent = s.raisons.join(' · ');
+  } catch (e) { /* session en train de repartir : la page le dit déjà */ }
+}, 5000);
+</script></body></html>

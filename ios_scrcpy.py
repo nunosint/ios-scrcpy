@@ -523,6 +523,7 @@ class Services:
     une action de la fenêtre répond alors tout de suite au lieu d'attendre un nouveau tunnel."""
     def __init__(s, rsd):
         s.rsd, s.boutons, s.ecran, s.apps, s.presse, s.rotation = rsd, None, None, None, None, None
+        s.lieu = None  # (fournisseur DVT, simulation) : gardés ouverts, sinon iOS 17+ oublie la position
 
     async def bouton(s, nom):
         if s.boutons is None:
@@ -564,6 +565,29 @@ class Services:
             from pymobiledevice3.remote.core_device.app_service import AppServiceService
             s.apps = AppServiceService(s.rsd); await s.apps.connect()
         await s.apps.launch_application(bundle, kill_existing=False)
+
+    async def position(s, lat=None, lon=None):
+        """Position GPS simulée (image développeur) ; sans coordonnées : retour à la vraie position."""
+        if lat is None:
+            if s.lieu:
+                dvt, sim = s.lieu
+                s.lieu = None
+                try:
+                    await sim.clear()
+                finally:
+                    for x in (sim, dvt):
+                        try:
+                            await x.__aexit__(None, None, None)
+                        except Exception:
+                            pass
+            return
+        if s.lieu is None:
+            from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+            from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
+            dvt = DvtProvider(s.rsd); await dvt.__aenter__()
+            sim = LocationSimulation(dvt); await sim.__aenter__()
+            s.lieu = (dvt, sim)
+        await s.lieu[1].set(float(lat), float(lon))
 
 async def main():
     try:
@@ -636,6 +660,8 @@ async def main():
                     continue
                 elif op == "code":
                     code = os.environ.get("IPHONE_CODE", "")
+                    if not code and os.path.isfile(os.environ.get("IPHONE_CODE_FICHIER", "")):
+                        code = open(os.environ["IPHONE_CODE_FICHIER"]).read().strip()
                     if code.isdigit():
                         # Pavé numérique : des chiffres quelle que soit la disposition réglée sur l'iPhone (la
                         # rangée du haut en AZERTY donne « &é"' » sur un iPhone en QWERTY : rien n'était tapé).
@@ -660,6 +686,8 @@ async def main():
                     await services.presse_papiers(o["texte"])
                 elif op == "tourner":
                     dire(id=ident, orientation=await services.tourner(o["sens"]))
+                elif op == "position":
+                    await services.position(o.get("lat"), o.get("lon"))
                 if ident is not None and op not in ("shot", "k", "presse_lire", "tourner"):
                     dire(id=ident, ok=True)
                 # Un toucher en retard : combien il a attendu son tour, combien d'ordres restaient derrière lui, et
@@ -1299,6 +1327,17 @@ def relancer_usb(udid):
                         continue
             except OSError:
                 continue
+            # Couper puis rétablir le port : vrai débranchement, l'iPhone revient en ~2 s (usbmuxd le revoit).
+            # « authorized » seul le laisse sur place : usbmuxd ne le reprend qu'après ~60 s.
+            port = os.path.realpath(os.path.join(chemin, "port", "disable"))  # le lien disparaît avec l'appareil
+            if os.path.exists(port):
+                ok = True
+                for valeur in ("1", "0"):
+                    r = subprocess.run([*sudo(), "tee", port], input=valeur, capture_output=True, text=True)
+                    ok = ok and r.returncode == 0
+                    time.sleep(1)
+                if ok:
+                    return f"relancé : {appareil} (port coupé puis rétabli)"
             fichier = os.path.join(chemin, "authorized")
             for valeur in ("0", "1"):
                 r = subprocess.run([*sudo(), "tee", fichier], input=valeur, capture_output=True, text=True)
@@ -1674,10 +1713,23 @@ def relancer_wda(args, wda, procs):
             time.sleep(2)
 
 
+def code_iphone():
+    """Le code de l'iPhone : IPHONE_CODE, sinon le fichier IPHONE_CODE_FICHIER relu à chaque fois (un code
+    enregistré depuis l'app après le démarrage de la session sert tout de suite)."""
+    code = os.environ.get("IPHONE_CODE", "")
+    f = os.environ.get("IPHONE_CODE_FICHIER", "")
+    if not code and f and os.path.isfile(f):
+        try:
+            code = open(f).read().strip()
+        except OSError:
+            pass
+    return code
+
+
 def surveiller_code(args, wda, hid_pret):
     """WDA autorisé mais encore muet 2,5 s plus tard : l'iPhone attend son code ; tapé au clavier HID.
     Un 2e essai 12 s après le 1er si WDA ne répond toujours pas (code mal saisi, écran pas encore là)."""
-    if not os.environ.get("IPHONE_CODE"):
+    if not code_iphone():
         return
     delais = (2.5, 14.5)  # secondes après « authorized »
 
@@ -1779,6 +1831,9 @@ class Diffuseur:
         self.sur_clef = None
         self.images = 0
         self.derniere = None  # la dernière image JPEG : servie tout de suite au nouvel arrivant
+        # H.264/HEVC : la dernière image clef et les deltas qui suivent, redonnés au nouvel arrivant. Écran figé,
+        # CoreDevice n'envoie plus rien et ignore la demande d'image clef : sans ça, la page restait noire.
+        self.gop = []
         self.premiere = threading.Event()
         self.echec = None
         self.sur_reveil = None
@@ -1802,6 +1857,8 @@ class Diffuseur:
         if type_ == 16:
             self.config = json.loads(corps)
             self.config_msg = msg
+            with self.verrou:
+                self.gop = []
         elif type_ == 17:
             self.config_son = msg
         elif type_ not in (3, 20):
@@ -1811,6 +1868,14 @@ class Diffuseur:
                 self.derniere = msg
             self.premiere.set()
         with self.verrou:
+            if type_ not in (3, 20, 17) and not self.images_seules():
+                if type_ in (0, 2):
+                    self.gop = [msg]
+                elif self.gop:
+                    self.gop.append(msg)
+                    if len(self.gop) > 250:  # trop long à rejouer : une nouvelle image clef est demandée
+                        self.gop = []
+                        threading.Thread(target=self.demander_clef, daemon=True).start()
             abonnes = list(self.abonnes)
         for a in abonnes:
             a.pousser(msg, type_)
@@ -1831,6 +1896,9 @@ class Diffuseur:
             if self.derniere:
                 a.pousser(self.derniere, 0)
         with self.verrou:
+            if self.gop and not self.images_seules():
+                for i, m in enumerate(self.gop):
+                    a.pousser(m, 0 if i == 0 else 1)
             self.abonnes.add(a)
         self.demander_clef()
         return a
@@ -2063,7 +2131,7 @@ def annexb_sans_reordre(image, cache):
     return b"\x00\x00\x00\x01".join(morceaux)
 
 
-def source_wda_h264(args, diffuseur, echelle):
+def source_wda_h264(args, diffuseur, echelle, si_mort=None):
     """Le H.264 du WDA du fork (GET /h264 sur le port vidéo) : les captures de WDA passent par l'encodeur
     matériel de l'iPhone, comme scrcpy sur Android. Un écran qui bouge coûte quelques Mbit/s au lieu de 40 à 76
     en MJPEG, un écran immobile presque rien. WDA envoie déjà des messages [taille][type][données] au format
@@ -2082,10 +2150,12 @@ def source_wda_h264(args, diffuseur, echelle):
     vignette_debit = int((args.debit_cache or args.debit or 6) * 1_000_000)
 
     def clef():
+        # « K » seul attend la prochaine capture, qui ne vient pas sur un écran immobile (30 s de noir vues le
+        # 10/12/2026) : « R » fait capturer tout de suite.
         s = prise["s"]
         if s:
             try:
-                s.sendall(b"K")
+                s.sendall(b"KR")
             except OSError:
                 pass
     diffuseur.sur_clef = clef
@@ -2121,7 +2191,12 @@ def source_wda_h264(args, diffuseur, echelle):
                     elif seul_depuis is None:
                         seul_depuis = time.time()
                     elif time.time() - seul_depuis > grace:
-                        break  # plus personne : WDA rend son encodeur et cesse de capturer
+                        # plus personne : WDA rend son encodeur et cesse de capturer. Les images gardées deviennent
+                        # périmées (l'iPhone a pu être déverrouillé entre-temps) : le prochain arrivant attendra
+                        # l'image-clé de la nouvelle connexion au lieu de revoir un vieil écran noir.
+                        with diffuseur.verrou:
+                            diffuseur.gop = []
+                        break
                     try:
                         bloc = s.recv(262144)
                     except socket.timeout:
@@ -2159,6 +2234,10 @@ def source_wda_h264(args, diffuseur, echelle):
             except OSError as e:
                 if attente["s"] == 0.2:  # le premier échec seulement : la suite irait inonder le journal
                     signaler(f"flux H.264 de WDA : {e}")
+                # Connexion coupée par l'iPhone : WDA est mort (vu après une relance de la prise USB, 10/12/2026),
+                # pas seulement occupé. La surveillance le relance tout de suite au lieu d'attendre ~35 s d'écran noir.
+                if isinstance(e, (ConnectionResetError, BrokenPipeError)) and si_mort:
+                    si_mort()
             finally:
                 prise["s"] = None
                 if s:
@@ -2862,718 +2941,11 @@ def poster_gardien(procs, pids, hid, enregistreur, garder_wda=False):
 
 # --------------------------------------------------------------------------- page
 
-PAGE = r"""<!doctype html>
-<html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Écran iPhone</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232F6BFF' stroke-width='2' stroke-linecap='round'%3E%3Crect x='6' y='2' width='12' height='20' rx='3'/%3E%3Cpath d='M11 18h2'/%3E%3C/svg%3E">
-<style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #ddd;
-               font: 12px -apple-system, system-ui, sans-serif; }
-  .zone { height: 100%; display: flex; align-items: center; justify-content: center; }
-  /* Page ouverte dans un navigateur (pas la fenêtre native) : l'écran tient dans la page, à sa proportion. */
-  body.navigateur #ecran { width: auto; height: auto; max-width: 100%; max-height: 100%; margin: auto; }
-  /* Dans la fenêtre native, elle est déjà à la proportion de l'iPhone : l'image la remplit. Dans un
-     navigateur, la page a la forme qu'elle veut : l'écran s'y inscrit sans être étiré (le canvas garde
-     sa proportion propre, comme une image). */
-  #ecran { width: 100%; height: 100%; display: block; background: #000;
-           object-fit: contain;
-           touch-action: none; user-select: none; -webkit-user-select: none;
-           -webkit-tap-highlight-color: transparent; outline: none; }
-  .haut { position: fixed; top: 0; left: 0; right: 0; height: 14px; z-index: 2; }
-  .barre { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; align-items: center; padding: 6px;
-           background: rgba(20,20,22,.9); opacity: 0; transform: translateY(-100%); transition: .15s; }
-  .haut:hover { height: auto; }
-  .haut:hover .barre { opacity: 1; transform: none; }
-  button { background: #2c2c2e; color: #eee; border: 0; border-radius: 6px; padding: 5px 8px;
-           font: inherit; cursor: pointer; }
-  button:hover { background: #3a3a3c; }
-  .poignee { padding: 5px 8px; color: #888; cursor: move; }
-  #etat { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 90%; z-index: 3;
-          background: rgba(20,20,22,.9); padding: 6px 10px; border-radius: 8px; pointer-events: none; }
-  #etat:empty { display: none; }
-  #stats { position: fixed; top: 6px; left: 6px; z-index: 3; background: rgba(0,0,0,.6); color: #9f9;
-           font: 11px ui-monospace, monospace; padding: 3px 6px; border-radius: 5px; pointer-events: none; }
-  #stats[hidden], #infos[hidden], #depot[hidden], #bandeau[hidden], #panneau-notes[hidden] { display: none; }
-  button.actif { background: #2F6BFF; color: #fff; }
-  body.equipe .proprio { display: none; }
-  #bandeau { position: fixed; left: 8px; right: 8px; bottom: 44px; z-index: 3; display: flex; gap: 8px;
-             align-items: center; justify-content: space-between; padding: 6px 8px; border-radius: 8px;
-             background: #5a3a12; color: #ffe2b8; }
-  #panneau-notes { position: fixed; top: 44px; left: 8px; right: 8px; z-index: 4; display: flex; flex-direction: column;
-                   gap: 6px; padding: 8px; border-radius: 8px; background: rgba(20,20,22,.96); }
-  #note { height: 140px; resize: vertical; background: #1c1c1e; color: #eee; border: 1px solid #3a3a3c;
-          border-radius: 6px; padding: 6px; font: inherit; }
-  #depot { position: fixed; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center;
-           background: rgba(47,107,255,.25); border: 3px dashed #2F6BFF; color: #fff; font-size: 15px; }
-  #infos { position: fixed; top: 28px; left: 6px; right: 6px; max-height: 70%; overflow: auto; z-index: 3;
-           background: rgba(20,20,22,.92); color: #ddd; font: 11px ui-monospace, monospace; padding: 6px 8px;
-           border-radius: 6px; pointer-events: none; white-space: pre; }
-  .touche { position: fixed; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%;
-            background: rgba(255,255,255,.35); border: 2px solid rgba(255,255,255,.8);
-            pointer-events: none; z-index: 1; display: none; }
-</style></head><body>
-<div class="zone" id="zone"><canvas id="ecran" width="390" height="844"></canvas></div>
-<div id="depot" hidden>Déposer pour envoyer à l'iPhone</div>
-<div class="touche" id="touche"></div>
-<div id="stats" hidden></div>
-<div id="infos" hidden></div>
-<div class="haut"><div class="barre">
-  <span class="poignee pywebview-drag-region" title="Déplacer la fenêtre">Déplacer</span>
-  <button data-b="accueil" title="Ctrl+H ou clic droit">Accueil</button>
-  <button data-b="apps" title="Ctrl+A">Apps</button>
-  <button data-b="verrouiller" title="Ctrl+L">Verrouiller</button>
-  <button data-b="deverrouiller" title="Ctrl+U">Déverrouiller</button>
-  <button data-b="volumeDown" class="proprio" title="Ctrl+↓ : le vrai volume de l'iPhone">Vol −</button>
-  <button data-b="volumeUp" class="proprio" title="Ctrl+↑ : le vrai volume de l'iPhone">Vol +</button>
-  <button id="son" title="Écouter l'iPhone ici, même volume à zéro">Son</button>
-  <button data-f="haut" title="Balayer vers le haut">↑</button>
-  <button data-f="bas" title="Balayer vers le bas">↓</button>
-  <button data-f="gauche" title="Balayer vers la gauche">←</button>
-  <button data-f="droite" title="Balayer vers la droite">→</button>
-  <button id="texte" title="Ctrl+T">Texte</button>
-  <button id="capture" title="Ctrl+S">Capture</button>
-  <button id="copier" title="Ctrl+Maj+C">Copier de l'iPhone</button>
-  <button id="envoyer" title="Ctrl+Maj+V">Envoyer à l'iPhone</button>
-  <button id="voir-infos" title="Ctrl+I">Infos</button>
-  <button id="voir-arbre" title="Ctrl+E">Éléments</button>
-  <button id="notes" title="Notes de cet iPhone">Notes</button>
-  <button id="relancer" title="Refaire le flux et le doigt">Relancer</button>
-  <button id="redemarrer" class="proprio" title="Éteindre et rallumer l'iPhone">Redémarrer</button>
-  <button id="preparer" class="proprio" title="AirDrop coupé, verrouillage auto sur jamais">Réglages ferme</button>
-</div></div>
-<div id="bandeau" hidden><span id="bandeau-texte"></span><button id="bandeau-relancer">Relancer</button></div>
-<div id="panneau-notes" hidden><textarea id="note" placeholder="Notes sur cet iPhone"></textarea>
-  <button id="note-ok">Enregistrer</button></div>
-<div id="etat">Connexion à l'iPhone…</div>
-<script>
-const ecran = document.getElementById('ecran'), etat = document.getElementById('etat');
-const ctx = ecran.getContext('2d', { alpha: false });
-const touche = document.getElementById('touche'), stats = document.getElementById('stats');
-const dire = t => { etat.textContent = t; };
-const CONFIG = __CONFIG__;
-if (CONFIG.titre) document.title = CONFIG.titre;
-// La fenêtre native est déjà à la proportion de l'iPhone ; une page ouverte dans un navigateur ne l'est
-// pas, l'écran s'y inscrit au lieu d'être étiré.
-if (!new URLSearchParams(location.search).has('fenetre')) document.body.classList.add('navigateur');
-stats.hidden = !CONFIG.stats;
-
-// ---- vidéo : messages [longueur][type][données] sur /flux ; JPEG/PNG dessinés, H.264/HEVC décodés (WebCodecs)
-let images = 0, codec = '', taille = '', derniereClef = 0;
-// Suivi (page ouverte avec ?diag=1) : une ligne par seconde envoyée au journal de la session,
-// pour voir d'où vient un figement sans avoir à ouvrir la console du navigateur.
-const diag = new URLSearchParams(location.search).has('diag');
-const compte = { recues: 0, decodees: 0, sorties: 0, dessinees: 0, sautees: 0, clefs: 0 };
-// Temps passé dans le décodeur, image par image (instant d'envoi au décodeur, par horodatage).
-const envoiDecodeur = new Map();
-let retardDec = { total: 0, n: 0, max: 0 };
-let diagT = performance.now();
-// Luminosité moyenne de ce qui est réellement peint dans le canevas (0 = noir).
-function lumiere() {
-  try {
-    const d = ctx.getImageData(0, 0, ecran.width, ecran.height).data;
-    let t = 0, n = 0;
-    for (let i = 0; i < d.length; i += 4 * 997) { t += d[i] + d[i + 1] + d[i + 2]; n += 3; }
-    return n ? Math.round(t / n) : -1;
-  } catch (e) { return 'illisible'; }
-}
-if (diag) setInterval(() => {
-  const f = decodeur ? decodeur.decodeQueueSize : -1;
-  // L'écart réel entre deux rapports : s'il vaut 1000 ms alors que le serveur les reçoit en rafale,
-  // c'est le réseau ; s'il vaut plusieurs secondes, c'est la page elle-même qui s'est arrêtée.
-  const ecart = Math.round(performance.now() - diagT); diagT = performance.now();
-  post('/diag', { texte: `ecart=${ecart}ms recues=${compte.recues} decodees=${compte.decodees} sorties=${compte.sorties} `
-    + `dessinees=${compte.dessinees} sautees=${compte.sautees} clefs=${compte.clefs} file=${f} `
-    + `etat=${decodeur ? decodeur.state : 'aucun'} canevas=${ecran.width}x${ecran.height} `
-    + `affiche=${ecran.clientWidth}x${ecran.clientHeight} lumiere=${lumiere()} `
-    + `decodeur_ms=${retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-'}/${Math.round(retardDec.max)} `
-    + `retenues=${compte.decodees - compte.sorties}` });
-  retardDec = { total: 0, n: 0, max: 0 };
-  for (const k in compte) compte[k] = 0;
-}, 1000);
-setInterval(() => {
-  const r = ecran.getBoundingClientRect();
-  const brut = utileCache ? ` (brut ${utileCache[2]}×${utileCache[3]})` : '';
-  stats.textContent = `${CONFIG.video} · ${images} i/s · ${taille}${brut} · fenêtre ${Math.round(r.width)}×${Math.round(r.height)}`
-    + ` sur ${innerWidth}×${innerHeight}${codec ? ' · ' + codec : ''}`;
-  images = 0;
-}, 1000);
-
-function dessiner(source, l, h) {
-  compte.dessinees++;
-  if (ecran.width !== l || ecran.height !== h) { ecran.width = l; ecran.height = h; }
-  ctx.drawImage(source, 0, 0, l, h);
-  images += 1; taille = l + '×' + h; dire('');
-  annoncerTaille(l, h);
-}
-
-// La fenêtre n'a pas forcément la proportion de l'écran de l'iPhone : on la redit au script, qui ajuste,
-// et on recommence après chaque redimensionnement (deux ou trois passes suffisent, au pixel près).
-let derniereAnnonce = '';
-function annoncerTaille(l, h) {
-  const cle = `${l}x${h}x${innerWidth}x${innerHeight}`;
-  if (cle === derniereAnnonce) return;
-  derniereAnnonce = cle;
-  post('/taille', { l, h, iw: innerWidth, ih: innerHeight });
-}
-let minuteurTaille = null;
-addEventListener('resize', () => {
-  clearTimeout(minuteurTaille);
-  minuteurTaille = setTimeout(() => annoncerTaille(ecran.width, ecran.height), 150);
-});
-
-// HEVC de CoreDevice : sous un mouvement rapide, l'iPhone réduit parfois l'image dans le coin haut-gauche
-// (le reste en gris 128) : on repère le rectangle utile et on l'étire.
-const sonde = document.createElement('canvas'), sondeCtx = sonde.getContext('2d', { willReadFrequently: true });
-
-// Le rectangle utile d'une image : la vidéo de l'iPhone arrive complétée de noir à droite et en bas, et sa
-// taille change selon la session (l'iPhone envoie tantôt l'image qu'il dessine, tantôt celle de sa dalle).
-// On la MESURE donc sur l'image, en gardant le plus grand rectangle vu depuis 10 s : un écran momentanément
-// noir en bas (une vidéo, par exemple) ne rétrécit alors pas l'affichage.
-let utileCache = null, utileMesureA = 0, utileVus = [];
-function contenu(frame) {
-  const L = frame.displayWidth, H = frame.displayHeight;
-  if (CONFIG.rogner === 'non') return [L, H, L, H];
-  if (Array.isArray(CONFIG.rogner)) return [Math.min(L, CONFIG.rogner[0]), Math.min(H, CONFIG.rogner[1]), L, H];
-  if (utileCache && utileCache[2] === L && utileCache[3] === H && performance.now() - utileMesureA < 1500)
-    return utileCache;
-  let l = L, h = H;
-  try {
-    // Une petite copie suffit : on cherche depuis le bord la première colonne (puis ligne) qui n'est pas noire.
-    const W = 200, Hs = Math.max(8, Math.round(W * H / L));
-    sonde.width = W; sonde.height = Hs;
-    sondeCtx.drawImage(frame, 0, 0, W, Hs);
-    const d = sondeCtx.getImageData(0, 0, W, Hs).data;
-    const noir = (x, y) => { const i = (y * W + x) * 4; return d[i] < 18 && d[i + 1] < 18 && d[i + 2] < 18; };
-    let x = W - 1;
-    while (x > W * 0.5) { let clair = 0; for (let y = 0; y < Hs; y++) if (!noir(x, y)) clair++; if (clair > Hs * 0.06) break; x--; }
-    let y = Hs - 1;
-    while (y > Hs * 0.5) { let clair = 0; for (let i = 0; i < W; i++) if (!noir(i, y)) clair++; if (clair > W * 0.06) break; y--; }
-    l = Math.min(L, Math.ceil((x + 1) / W * L));
-    h = Math.min(H, Math.ceil((y + 1) / Hs * H));
-  } catch (e) { l = L; h = H; signaler('mesure impossible : ' + e); }
-  // La médiane des dernières mesures : ni le bruit de l'encodeur dans le noir (qui agrandit), ni un écran
-  // momentanément sombre en bas (qui rétrécit) ne font bouger l'affichage.
-  const t = performance.now();
-  utileVus = utileVus.filter(v => t - v[2] < 12000 && v[3] === L && v[4] === H);
-  utileVus.push([l, h, t, L, H]);
-  const mediane = (i) => {
-    const v = utileVus.map(x => x[i]).sort((a, b) => a - b);
-    return v[Math.floor(v.length / 2)];
-  };
-  utileCache = [mediane(0), mediane(1), L, H];
-  utileMesureA = t;
-  signaler(`image ${L}×${H}, mesure ${l}×${h}, retenu ${utileCache[0]}×${utileCache[1]}`);
-  return utileCache;
-}
-
-let rognageCache = null, rognageA = 0;
-function rognage(frame) {
-  // Mesure coûteuse (copie + lecture de pixels) : 4 fois par seconde suffit, l'image ne change pas si vite.
-  if (performance.now() - rognageA < 250) return rognageCache;
-  rognageA = performance.now();
-  rognageCache = rognageMesure(frame);
-  return rognageCache;
-}
-function rognageMesure(frame) {
-  const fw = frame.displayWidth, fh = frame.displayHeight, H = 120, W = Math.max(8, Math.round(H * fw / fh));
-  sonde.width = W; sonde.height = H;
-  try {
-    sondeCtx.drawImage(frame, 0, 0, W, H);
-    const d = sondeCtx.getImageData(0, 0, W, H).data;
-    const gris = (x, y) => { const i = (y * W + x) * 4; return Math.abs(d[i] - 128) < 6 && Math.abs(d[i + 1] - 128) < 6 && Math.abs(d[i + 2] - 128) < 6; };
-    let droite = 0, bas = 0;
-    for (let x = 0; x < W; x++) { let g = 0, n = 0; for (let y = 0; y < H; y += 4) { n++; if (gris(x, y)) g++; } if (g / n < 0.6) droite = x; }
-    for (let y = 0; y < H; y++) { let g = 0, n = 0; for (let x = 0; x < W; x += 4) { n++; if (gris(x, y)) g++; } if (g / n < 0.6) bas = y; }
-    const cw = Math.round(droite / W * fw), ch = Math.round(bas / H * fh);
-    return cw > fw * 0.2 && cw < fw * 0.92 && ch > fh * 0.2 && ch < fh * 0.92 ? [cw, ch] : null;
-  } catch (e) { return null; }
-}
-
-let decodeur = null, reglage = null, attenteClef = true, horloge = 0, imageEnCours = false, imageSuivante = null;
-let largeurMax = 0, hauteurMax = 0;
-function afficherFrame(frame) {
-  // La vidéo CoreDevice arrive complétée de bandes noires à droite et en bas : on ne garde que l'écran.
-  const [utileL, utileH] = contenu(frame);
-  const r = codec.startsWith('h') ? rognage(frame) : null;
-  if (r || utileL < frame.displayWidth || utileH < frame.displayHeight) {
-    if (ecran.width !== utileL || ecran.height !== utileH) { ecran.width = utileL; ecran.height = utileH; }
-    // Dessiné agrandi puis coupé par le bord du canevas : la fenêtre native ignore le rectangle source
-    // du dessin (l'image entière arrivait, bandes noires comprises), cette forme-là marche partout.
-    const sl = r ? r[0] : utileL, sh = r ? r[1] : utileH;
-    ctx.drawImage(frame, 0, 0, frame.displayWidth * ecran.width / sl, frame.displayHeight * ecran.height / sh);
-    compte.dessinees++; images += 1; taille = ecran.width + '×' + ecran.height; dire('');
-    annoncerTaille(ecran.width, ecran.height);
-  } else dessiner(frame, frame.displayWidth, frame.displayHeight);
-}
-
-function nouveauDecodeur() {
-  try { decodeur && decodeur.close(); } catch (e) {}
-  decodeur = new VideoDecoder({
-    output: frame => {
-      compte.sorties++;
-      const envoi = envoiDecodeur.get(frame.timestamp);
-      if (envoi !== undefined) {
-        envoiDecodeur.delete(frame.timestamp);
-        const d = performance.now() - envoi;
-        retardDec.total += d; retardDec.n++; retardDec.max = Math.max(retardDec.max, d);
-      }
-      // Jamais de dessin sauté : ne rien dessiner fige l'écran, puis tout est rejoué d'un coup.
-      afficherFrame(frame);
-      frame.close();
-    },
-    error: e => { dire('Décodage : ' + e.message); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
-  });
-  decodeur.configure(reglage);
-  attenteClef = true;
-}
-function afficherImage(donnees) {
-  // Une image à la fois : si la précédente n'est pas encore affichée, on garde seulement la plus récente.
-  if (imageEnCours) { imageSuivante = donnees; return; }
-  imageEnCours = true;
-  createImageBitmap(new Blob([donnees], { type: 'image/' + codec })).then(b => { dessiner(b, b.width, b.height); b.close(); })
-    .catch(() => {}).finally(() => { imageEnCours = false; if (imageSuivante) { const d = imageSuivante; imageSuivante = null; afficherImage(d); } });
-}
-// ---- son : trames AAC décodées (WebCodecs) et jouées à la suite (WebAudio)
-let sonContexte = null, sonDecodeur = null, sonProchain = 0;
-function traiterSon(type, corps) {
-  if (type === 17) {
-    const c = JSON.parse(new TextDecoder().decode(corps));
-    if (typeof AudioDecoder !== 'function') { dire('Son non pris en charge par cette fenêtre'); return; }
-    sonContexte = new AudioContext({ sampleRate: c.frequence });
-    sonDecodeur = new AudioDecoder({
-      output: (donnees) => {
-        const tampon = sonContexte.createBuffer(donnees.numberOfChannels, donnees.numberOfFrames, donnees.sampleRate);
-        for (let i = 0; i < donnees.numberOfChannels; i++) {
-          const canal = new Float32Array(donnees.numberOfFrames);
-          donnees.copyTo(canal, { planeIndex: i, format: 'f32-planar' });
-          tampon.copyToChannel(canal, i);
-        }
-        donnees.close();
-        const source = sonContexte.createBufferSource();
-        source.buffer = tampon; source.connect(sonContexte.destination);
-        // Un petit coussin de 80 ms pour absorber les à-coups du réseau local.
-        // Sans ce recalage, le décalage s'accumule sur une longue session.
-        if (sonProchain > sonContexte.currentTime + 0.3 || sonProchain < sonContexte.currentTime)
-          sonProchain = sonContexte.currentTime + 0.08;
-        source.start(sonProchain); sonProchain += tampon.duration;
-      },
-      error: () => { sonDecodeur = null; },
-    });
-    sonDecodeur.configure({ codec: c.codec, sampleRate: c.frequence, numberOfChannels: c.canaux });
-    return;
-  }
-  if (!sonDecodeur || sonDecodeur.state !== 'configured') return;
-  try { sonDecodeur.decode(new EncodedAudioChunk({ type: 'key', timestamp: performance.now() * 1000, data: corps })); }
-  catch (e) { /* une trame de trop, tant pis */ }
-}
-
-function traiter(type, corps) {
-  if (type === 20) {  // un message du script (WDA arrêté, relancé…)
-    const m = JSON.parse(new TextDecoder().decode(corps));
-    dire(m.texte);
-    if (m.duree) setTimeout(() => { if (etat.textContent === m.texte) dire(''); }, m.duree * 1000);
-    return;
-  }
-  if (type === 0 || type === 1 || type === 2) compte.recues++;
-  if (type === 17 || type === 3) { traiterSon(type, corps); return; }
-  if (type === 16) {
-    const c = JSON.parse(new TextDecoder().decode(corps));
-    codec = c.codec;
-    if (codec === 'jpeg' || codec === 'png') return;
-    if (typeof VideoDecoder !== 'function') { dire(isSecureContext ? 'Ce navigateur ne sait pas décoder la vidéo (WebCodecs absent)'
-      : 'Page non sécurisée : le navigateur réserve le décodage vidéo au https. Ouvre l’adresse https, ou lance avec --video wda');
-      return; }
-    reglage = { codec, optimizeForLatency: true };
-    if (c.description) reglage.description = Uint8Array.from(atob(c.description), x => x.charCodeAt(0));
-    // Les paramètres du flux sont donnés à part (hvcC/avcC) : c'est la forme « hvc1 », la seule que
-    // Chrome accepte. L'iPhone annonce « hev1 », que Chrome refuse sans même regarder.
-    const horsFlux = !!c.description;
-    const formes = horsFlux ? [codec.replace(/^hev1/, 'hvc1'), codec] : [codec];
-    (async () => {
-      for (const forme of formes) {
-        try {
-          const essai = { ...reglage, codec: forme };
-          const r = await VideoDecoder.isConfigSupported(essai);
-          if (r.supported) { reglage = essai; codec = forme; nouveauDecodeur(); return; }
-        } catch (e) { /* forme refusée : on essaie la suivante */ }
-      }
-      dire('Codec ' + codec + ' non pris en charge par cette fenêtre');
-      nouveauDecodeur();
-    })();
-    return;
-  }
-  if (codec === 'jpeg' || codec === 'png') { afficherImage(corps); return; }
-  if (!decodeur) return;
-  if (type === 2 || decodeur.state !== 'configured') nouveauDecodeur();
-  const clef = type === 0 || type === 2;
-  if (clef) attenteClef = false;
-  if (attenteClef) return;
-  // Le décodeur n'arrive plus à suivre : tout ce qui est en attente est du passé, qu'il rejouerait
-  // en accéléré. On le jette et on redémarre à la prochaine image clef, réclamée à l'iPhone.
-  if (!clef && decodeur.decodeQueueSize > 6) {
-    compte.sautees++;
-    attenteClef = true;
-    if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); }
-    return;
-  }
-  if (clef) compte.clefs++;
-  compte.decodees++;
-  try {
-    envoiDecodeur.set(horloge, performance.now());
-    if (envoiDecodeur.size > 200) envoiDecodeur.delete(envoiDecodeur.keys().next().value);
-    decodeur.decode(new EncodedVideoChunk({ type: clef ? 'key' : 'delta', timestamp: horloge, data: corps })); horloge += 16666;
-  }
-  catch (e) { attenteClef = true; nouveauDecodeur(); }
-}
-async function brancher() {
-  try {
-    const r = await fetch('/flux');
-    if (!r.ok) throw new Error(r.status);
-    const lecteur = r.body.getReader();
-    // Les morceaux reçus sont gardés tels quels et seulement assemblés quand un message est complet :
-    // recopier tout le tampon à chaque morceau coûtait des centaines de Mo par image en PNG.
-    let morceaux = [], dedans = 0;
-    const prendre = (n) => {
-      if (morceaux.length > 1) { const t = new Uint8Array(dedans); let o = 0; for (const m of morceaux) { t.set(m, o); o += m.length; } morceaux = [t]; }
-      const t = morceaux[0], bloc = t.subarray(0, n);
-      morceaux = [t.subarray(n)]; dedans -= n;
-      return bloc;
-    };
-    const lire4 = () => { const t = morceaux[0]; return ((t[0] << 24) >>> 0) + (t[1] << 16) + (t[2] << 8) + t[3]; };
-    for (;;) {
-      const { value, done } = await lecteur.read();
-      if (done) break;
-      morceaux.push(value); dedans += value.length;
-      for (;;) {
-        if (dedans < 5) break;
-        if (morceaux[0].length < 5) prendre(0);  // regroupe pour pouvoir lire l'en-tête
-        const n = lire4();
-        if (dedans < 4 + n) break;
-        const message = prendre(4 + n);
-        traiter(message[4], message.subarray(5));
-      }
-    }
-  } catch (e) {}
-  dire('Flux vidéo coupé, reconnexion…');
-  setTimeout(brancher, 1000);
-}
-brancher();
-
-// Un mot au script (visible avec -v) : la fenêtre native ne donne pas de console, et c'est là que les
-// soucis d'affichage se voient.
-let dernierSignal = '';
-// Contrôle de l'affichage dans la fenêtre native : où s'arrête vraiment l'image dessinée, et quelle place
-// le canevas occupe. Visible dans le journal avec -v.
-setInterval(() => {
-  if (!CONFIG.stats) return;  // contrôle d'affichage : seulement quand on regarde les chiffres
-  try {
-    const c = ecran, x = c.getContext('2d'), r = c.getBoundingClientRect();
-    if (!c.width || !c.height) return;
-    const clair = (p) => { let m = 0; for (let i = 0; i < p.length; i += 4) m = Math.max(m, p[i], p[i + 1], p[i + 2]); return m; };
-    let y = c.height - 1;
-    while (y > c.height * 0.9 && clair(x.getImageData(0, y, c.width, 1).data) < 16) y--;
-    let cx = c.width - 1;
-    while (cx > c.width * 0.9 && clair(x.getImageData(cx, 0, 1, c.height).data) < 16) cx--;
-    signaler(`canevas ${c.width}×${c.height} affiché ${Math.round(r.width)}×${Math.round(r.height)} à `
-      + `${Math.round(r.left)},${Math.round(r.top)} dans ${innerWidth}×${innerHeight} ; noir en bas `
-      + `${c.height - 1 - y}, à droite ${c.width - 1 - cx}`);
-  } catch (e) { signaler('contrôle impossible : ' + e); }
-}, 5000);
-function signaler(texte) {
-  if (texte === dernierSignal) return;
-  dernierSignal = texte;
-  fetch('/diag', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                   body: JSON.stringify({ texte }) }).catch(() => {});
-}
-
-// ---- fichiers déposés sur la fenêtre : envoyés à l'iPhone (le navigateur ne donne pas le chemin, la
-// fenêtre native oui — d'où le repli sur un message quand le chemin manque).
-const depot = document.getElementById('depot');
-document.addEventListener('dragover', e => { e.preventDefault(); if (!CONFIG.lectureSeule) depot.hidden = false; });
-document.addEventListener('dragleave', e => { if (e.relatedTarget === null) depot.hidden = true; });
-document.addEventListener('drop', e => {
-  e.preventDefault(); depot.hidden = true;
-  if (CONFIG.lectureSeule) return dire('Lecture seule : rien envoyé');
-  const chemins = [...e.dataTransfer.files].map(f => f.path || '').filter(Boolean);
-  if (!chemins.length) return dire("Glissé-déposé indisponible ici : utilise --envoyer FICHIER");
-  dire('Envoi en cours…'); post('/depot', { fichiers: chemins });
-});
-
-// ---- ordres : un par un, dans l'ordre
-let file = Promise.resolve();
-function post(url, corps) {
-  file = file.then(() => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify(corps) })
-    .then(r => r.ok ? r.json().then(j => { if (j.message) dire(j.message); }).catch(() => {}) : r.text().then(t => dire(t.slice(0, 200))))
-    .catch(() => dire('Script injoignable')));
-  return file;
-}
-// Chaque page dit si elle est vue, sous son propre nom : la cadence ne baisse que si AUCUNE page
-// n'est vue (une page cachée dans un autre onglet faisait tomber tout le monde à 2 images/s).
-const pageVue = Math.random().toString(36).slice(2);
-const direVue = () => post('/visible', { visible: !document.hidden, page: pageVue });
-document.addEventListener('visibilitychange', direVue);
-addEventListener('pageshow', e => { if (e.persisted) direVue(); });
-direVue();
-addEventListener('pagehide', () => fetch('/visible', { method: 'POST', keepalive: true,
-  headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: pageVue, partie: true }) }));
-
-function frac(e) {
-  const r = ecran.getBoundingClientRect();
-  return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
-          Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
-}
-function montrer(e, visible) {
-  if (!CONFIG.montrerTouches) return;
-  touche.style.display = visible ? 'block' : 'none';
-  touche.style.left = e.clientX + 'px'; touche.style.top = e.clientY + 'px';
-}
-// Ctrl+I : cadence et fiche de l'iPhone (batterie, stockage, Wi-Fi…), relue toutes les 10 s tant qu'elle est ouverte.
-const panneau = document.getElementById('infos');
-let modePanneau = 'infos';  // ce que montre le panneau : la fiche ou l'arbre des éléments
-async function lireInfos() {
-  if (panneau.hidden || modePanneau !== 'infos') return;
-  try {
-    const r = await fetch('/infos'); const j = await r.json();
-    if (panneau.hidden || modePanneau !== 'infos') return;  // l'arbre a pris la place entre-temps
-    if (j.erreur) { panneau.textContent = j.erreur; return; }
-    panneau.textContent = j.etiquettes.filter(([c]) => j.infos[c] !== null && j.infos[c] !== undefined)
-      .map(([c, t]) => t.padEnd(26) + ' ' + (j.infos[c] === true ? 'oui' : j.infos[c] === false ? 'non' : j.infos[c])).join('\n');
-  } catch (e) { panneau.textContent = 'Infos indisponibles'; }
-}
-function basculerInfos() {
-  const ouvrir = panneau.hidden || modePanneau !== 'infos';
-  modePanneau = 'infos';
-  panneau.hidden = !ouvrir; stats.hidden = !ouvrir;
-  if (ouvrir) { panneau.textContent = 'Lecture de la fiche…'; lireInfos(); }
-}
-setInterval(lireInfos, 10000);
-document.getElementById('voir-infos').addEventListener('click', basculerInfos);
-
-// Ctrl+E : l'arbre des éléments affichés, lu par WDA (modes wda et --avec-wda).
-async function voirArbre() {
-  const ouvrir = panneau.hidden || modePanneau !== 'arbre';
-  modePanneau = 'arbre';
-  panneau.hidden = !ouvrir;
-  if (!ouvrir) return;
-  panneau.textContent = 'Lecture des éléments…';
-  try {
-    const j = await (await fetch('/arbre', { signal: AbortSignal.timeout(45000) })).json();
-    if (panneau.hidden || modePanneau !== 'arbre') return;
-    panneau.textContent = j.erreur ? j.erreur : j.lignes.join('\n');
-  } catch (e) { panneau.textContent = 'Éléments indisponibles : ' + e; }
-}
-document.getElementById('voir-arbre').addEventListener('click', voirArbre);
-document.addEventListener('keydown', e => {
-  if (e.ctrlKey && e.key.toLowerCase() === 'e') { e.preventDefault(); voirArbre(); }
-});
-document.addEventListener('keydown', e => {
-  if (e.ctrlKey && e.key.toLowerCase() === 'i') { e.preventDefault(); basculerInfos(); }
-});
-
-if (CONFIG.lectureSeule) {
-  document.querySelector('.haut').style.display = 'none';
-} else {
-  // Doigt HID en direct : chaque mouvement part aussitôt par WebSocket.
-  let ws = null, pose = false;
-  function ouvrirWs() {
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-    ws.onclose = () => { ws = null; setTimeout(ouvrirWs, 1000); };
-  }
-  const direct = op => (e) => {
-    if (ws && ws.readyState === 1) {
-      const [x, y] = frac(e);
-      ws.send(JSON.stringify({ op, x, y }));
-    }
-  };
-  const poser = direct('d'), bouger = direct('m'), lever = direct('u');
-  if (CONFIG.controle === 'hid') ouvrirWs();
-
-  // Contrôle WDA : le geste est rejoué en entier une fois le doigt levé.
-  let chemin = [], t0 = 0, dernier = 0;
-  function reduire(p, n) {
-    if (p.length <= n) return p;
-    const out = [];
-    for (let i = 0; i < n; i++) out.push(p[Math.round(i * (p.length - 1) / (n - 1))]);
-    return out;
-  }
-  ecran.addEventListener('pointerdown', e => {
-    if (e.button !== 0) return;
-    e.preventDefault(); ecran.setPointerCapture(e.pointerId); pose = true; montrer(e, true);
-    if (CONFIG.controle === 'hid') return poser(e);
-    chemin = [frac(e)]; t0 = dernier = performance.now();
-  });
-  ecran.addEventListener('pointermove', e => {
-    if (!pose) return;
-    montrer(e, true);
-    if (CONFIG.controle === 'hid') return bouger(e);
-    const t = performance.now();
-    if (t - dernier < 30) return;
-    dernier = t; chemin.push(frac(e));
-  });
-  const fin = e => {
-    if (!pose) return;
-    pose = false; montrer(e, false);
-    if (CONFIG.controle === 'hid') return lever(e);
-    chemin.push(frac(e));
-    const duree = Math.round(performance.now() - t0), r = ecran.getBoundingClientRect();
-    const a = chemin[0], b = chemin[chemin.length - 1];
-    if (Math.hypot((b[0] - a[0]) * r.width, (b[1] - a[1]) * r.height) < 8)
-      post('/geste', { points: [a], duree: duree > 500 ? 800 : 60 });
-    else post('/geste', { points: reduire(chemin, 15), duree: Math.max(120, Math.min(duree, 3000)) });
-    chemin = [];
-  };
-  ecran.addEventListener('pointerup', fin);
-  ecran.addEventListener('pointercancel', fin);
-  ecran.addEventListener('contextmenu', e => { e.preventDefault(); post('/bouton', { nom: 'accueil' }); });
-
-  // Molette : un balayage vertical depuis le centre.
-  let cumul = 0, minuteur = null;
-  ecran.addEventListener('wheel', e => {
-    e.preventDefault(); cumul += e.deltaY; clearTimeout(minuteur);
-    minuteur = setTimeout(() => {
-      const d = Math.max(-0.4, Math.min(0.4, cumul / 1500)); cumul = 0;
-      if (Math.abs(d) < 0.02) return;
-      post('/geste', { points: [[0.5, 0.5 + d / 2], [0.5, 0.5 - d / 2]], duree: 250 });
-    }, 120);
-  }, { passive: false });
-
-  // Clavier : les touches s'accumulent pendant qu'un envoi est en cours.
-  let tampon = '', enCours = false;
-  function taper(t) { tampon += t; if (!enCours) vider(); }
-  function vider() {
-    if (!tampon) { enCours = false; return; }
-    enCours = true; const t = tampon; tampon = '';
-    post('/texte', { texte: t }).then(vider);
-  }
-  function demanderTexte() {
-    const t = prompt('Texte à taper dans le champ actif de l\'iPhone :');
-    if (t) taper(t);
-  }
-  // Échap, Suppr et flèches : codées en caractères de contrôle, traduites en touches par le clavier HID.
-  const SPECIALES = { Escape: '\x1b', Delete: '\x7f', ArrowLeft: '\x1c', ArrowRight: '\x1d', ArrowUp: '\x1e', ArrowDown: '\x1f' };
-  const RACCOURCIS = { h: 'accueil', a: 'apps', l: 'verrouiller', u: 'deverrouiller', ArrowUp: 'volumeUp', ArrowDown: 'volumeDown' };
-  document.addEventListener('keydown', e => {
-    if (e.ctrlKey && e.shiftKey && (e.key === 'C' || e.key === 'c')) { e.preventDefault(); post('/presse', { sens: 'vers_ordinateur' }); return; }
-    if (e.ctrlKey && e.shiftKey && (e.key === 'V' || e.key === 'v')) { e.preventDefault(); post('/presse', { sens: 'vers_iphone' }); return; }
-    if (e.ctrlKey && !e.getModifierState('AltGraph')) {
-      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if (RACCOURCIS[k]) { e.preventDefault(); post('/bouton', { nom: RACCOURCIS[k] }); }
-      else if (k === 't') { e.preventDefault(); demanderTexte(); }
-      else if (k === 's') { e.preventDefault(); capturer(); }
-      return;
-    }
-    if (e.metaKey) return;
-    let c = null;
-    if (e.key.length === 1) c = e.key;
-    else if (e.key === 'Enter') c = '\n';
-    else if (e.key === 'Backspace') c = '\b';
-    else if (e.key === 'Tab') c = '\t';
-    else if (SPECIALES[e.key]) c = SPECIALES[e.key];
-    if (c === null) return;
-    e.preventDefault(); taper(c);
-  });
-  document.addEventListener('paste', e => {
-    const t = e.clipboardData.getData('text');
-    if (t) { e.preventDefault(); taper(t); }
-  });
-  document.querySelectorAll('[data-b]').forEach(b =>
-    b.addEventListener('click', () => post('/bouton', { nom: b.dataset.b })));
-  document.getElementById('texte').addEventListener('click', demanderTexte);
-  document.getElementById('copier').addEventListener('click', () => post('/presse', { sens: 'vers_ordinateur' }));
-  document.getElementById('envoyer').addEventListener('click', () => post('/presse', { sens: 'vers_iphone' }));
-  document.getElementById('capture').addEventListener('click', capturer);
-  const BALAYAGES = { haut: [[.5, .7], [.5, .3]], bas: [[.5, .3], [.5, .7]], gauche: [[.8, .5], [.2, .5]], droite: [[.2, .5], [.8, .5]] };
-  document.querySelectorAll('[data-f]').forEach(b =>
-    b.addEventListener('click', () => post('/geste', { points: BALAYAGES[b.dataset.f], duree: 250 })));
-  const relancer = () => { dire('Relance du flux…'); post('/relancer', {}); };
-  document.getElementById('relancer').addEventListener('click', relancer);
-  document.getElementById('bandeau-relancer').addEventListener('click', relancer);
-  document.getElementById('redemarrer').addEventListener('click', () => {
-    if (confirm('Redémarrer cet iPhone ?')) post('/redemarrer', {});
-  });
-  document.getElementById('preparer').addEventListener('click', () => { dire('Réglages de ferme en cours…'); post('/preparer', {}); });
-}
-
-if (!CONFIG.proprietaire) document.body.classList.add('equipe');
-// Capture : dans un navigateur, elle arrive dans les téléchargements de la personne qui regarde (elle peut être à
-// l'autre bout du monde) ; dans la fenêtre native, elle s'enregistre à côté du programme.
-function capturer() {
-  if (!document.body.classList.contains('navigateur')) { post('/capture', {}).then(() => dire('Capture enregistrée')); return; }
-  const lien = document.createElement('a');
-  lien.href = '/capture.png'; lien.download = ''; lien.click();
-}
-
-// ---- son de l'iPhone à la demande : messages [longueur][PCM s16 48 kHz stéréo], joués à la suite
-let ecoute = null;
-const boutonSon = document.getElementById('son');
-function jouerPcm(e, pcm) {
-  const n = pcm.length / 4, tampon = e.ctx.createBuffer(2, n, 48000);
-  const g = tampon.getChannelData(0), d = tampon.getChannelData(1);
-  const v = new DataView(pcm.buffer, pcm.byteOffset, pcm.length);
-  for (let i = 0; i < n; i++) { g[i] = v.getInt16(i * 4, true) / 32768; d[i] = v.getInt16(i * 4 + 2, true) / 32768; }
-  const s = e.ctx.createBufferSource(); s.buffer = tampon; s.connect(e.ctx.destination);
-  const t = e.ctx.currentTime;
-  if (e.prochain < t || e.prochain > t + 0.6) e.prochain = t + 0.15;  // parti en retard ou trop d'avance : on recale
-  s.start(e.prochain); e.prochain += n / 48000;
-}
-async function ecouter() {
-  const e = { ctx: new AudioContext({ sampleRate: 48000 }), arret: new AbortController(), prochain: 0 };
-  ecoute = e; boutonSon.classList.add('actif');
-  try {
-    const r = await fetch('/son', { signal: e.arret.signal });
-    if (!r.ok) throw new Error((await r.json()).erreur);
-    const lecteur = r.body.getReader();
-    let reste = new Uint8Array(0), lot = [], taille = 0;
-    for (;;) {
-      const { value, done } = await lecteur.read();
-      if (done) break;
-      const tout = new Uint8Array(reste.length + value.length);
-      tout.set(reste); tout.set(value, reste.length);
-      let i = 0;
-      while (tout.length - i >= 4) {
-        const n = new DataView(tout.buffer, i, 4).getUint32(0);
-        if (tout.length - i - 4 < n) break;
-        lot.push(tout.subarray(i + 4, i + 4 + n)); taille += n; i += 4 + n;
-      }
-      reste = tout.slice(i);
-      if (taille >= 7680) {  // 40 ms par morceau : 10 ms feraient craquer le son
-        const pcm = new Uint8Array(taille); let o = 0;
-        for (const p of lot) { pcm.set(p, o); o += p.length; }
-        jouerPcm(e, pcm); lot = []; taille = 0;
-      }
-    }
-  } catch (err) { if (err.name !== 'AbortError') dire('Son : ' + err.message); }
-  arreterEcoute(e);
-}
-function arreterEcoute(e) {
-  if (ecoute !== e) return;
-  ecoute = null; boutonSon.classList.remove('actif');
-  e.arret.abort(); e.ctx.close();
-}
-boutonSon.addEventListener('click', () => { ecoute ? arreterEcoute(ecoute) : ecouter(); });
-
-// ---- notes et santé de cet iPhone
-const panneauNotes = document.getElementById('panneau-notes'), champNote = document.getElementById('note');
-document.getElementById('notes').addEventListener('click', async () => {
-  panneauNotes.hidden = !panneauNotes.hidden;
-  if (!panneauNotes.hidden) champNote.value = (await (await fetch('/note')).json()).note;
-});
-champNote.addEventListener('keydown', e => e.stopPropagation());  // le texte ne part pas sur l'iPhone
-champNote.addEventListener('paste', e => e.stopPropagation());
-document.getElementById('note-ok').addEventListener('click', () => {
-  post('/note', { note: champNote.value }); panneauNotes.hidden = true;
-});
-const bandeau = document.getElementById('bandeau');
-setInterval(async () => {
-  try {
-    const s = await (await fetch('/sante')).json();
-    bandeau.hidden = s.etat === 'ok';
-    document.getElementById('bandeau-texte').textContent = s.raisons.join(' · ');
-  } catch (e) { /* session en train de repartir : la page le dit déjà */ }
-}, 5000);
-</script></body></html>"""
+# La page de la session : dans session.html, à côté du script (servie telle quelle par la session Rust aussi).
+# La page de la session, partagée avec la session Rust : à côté du script (déploiement), sinon dans le dépôt.
+_ICI = os.path.dirname(os.path.abspath(__file__))
+PAGE = open(next((c for c in (os.path.join(_ICI, "session.html"), os.path.join(_ICI, "rust", "crates", "scx-session", "session.html"))
+                  if os.path.exists(c)), os.path.join(_ICI, "session.html")), encoding="utf-8").read()
 
 
 # --------------------------------------------------------------------------- serveur local
@@ -3699,7 +3071,7 @@ def creer_gestionnaire(etat):
             if chemin == "/":
                 config = {"controle": etat["controle"], "lectureSeule": a.lecture_seule, "video": a.video,
                           "montrerTouches": a.montrer_touches, "titre": etat["titre"], "stats": a.stats,
-                          "rogner": a.rogner, "proprietaire": self._role() == "proprietaire"}
+                          "rogner": "non" if a.rogner == "auto" and a.video in ("wda", "captures") else a.rogner, "proprietaire": self._role() == "proprietaire"}
                 page = PAGE.replace("__CONFIG__", json.dumps(config, ensure_ascii=False)).encode()
                 cookie = [("Set-Cookie", f"jeton={self._jeton_recu()}; HttpOnly; SameSite=Strict; Path=/")] if a.jeton else []
                 self._envoyer(200, page, "text/html; charset=utf-8", cookie)
@@ -3731,6 +3103,19 @@ def creer_gestionnaire(etat):
                 self._envoyer(200, {"note": memoire(f"note:{a.udid}") or ""})
             elif chemin == "/activite":
                 self._envoyer(200, etat["activite"].resume())
+            elif chemin == "/vignette.jpg":
+                # Vignette pour la flotte : 360 px de large en JPEG (une capture PNG pleine taille pèse 3 à 9 Mo)
+                try:
+                    import io
+                    from PIL import Image
+                    image = Image.open(io.BytesIO(etat["capturer"]())).convert("RGB")
+                    image.thumbnail((360, 360 * 3))
+                    sortie = io.BytesIO()
+                    image.save(sortie, "JPEG", quality=72)
+                    self._envoyer(200, sortie.getvalue(), "image/jpeg")
+                except Exception as e:
+                    signaler(f"/vignette.jpg : {type(e).__name__} {e}")
+                    self._envoyer(500, {"erreur": str(e)})
             elif chemin == "/capture.png":
                 nom = time.strftime("capture-%Y%m%d-%H%M%S.png")
                 try:
@@ -3746,6 +3131,9 @@ def creer_gestionnaire(etat):
             """La vidéo, en messages [longueur][type][données], tant que la page la lit."""
             self.close_connection = True
             abonne = etat["diffuseur"].abonner()
+            # Aperçu (cartes de la flotte dans l'app) : l'image, sans compter comme « quelqu'un regarde »
+            # (regarder déverrouille l'iPhone et le garde déverrouillé).
+            abonne.apercu = "apercu" in parse_qs(urlparse(self.path).query)
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
@@ -3890,6 +3278,57 @@ def creer_gestionnaire(etat):
                     r = (hid_ou.demander({"op": "tourner", "sens": sens}) if hid_ou
                          else outil(a, etat["tunnel"], "tourner", sens))
                     return self._envoyer(200, {"ok": True, "message": f"Orientation : {r['orientation']}"})
+                if chemin == "/outil":
+                    # La boîte à outils de l'app : ce qui se pilote sans toucher l'écran
+                    op, hid_ou = corps.get("op"), etat["hid"]
+                    if op == "apps":
+                        return self._envoyer(200, {"ok": True, "apps": outil(a, etat["tunnel"], "apps", delai=30)["apps"]})
+                    if a.lecture_seule:
+                        return self._envoyer(403, {"erreur": "lecture seule"})
+                    if op == "presse_lire":
+                        texte = (hid_ou.demander({"op": "presse_lire"}) if hid_ou else outil(a, etat["tunnel"], "presse_lire")).get("texte", "")
+                        return self._envoyer(200, {"ok": True, "texte": texte})
+                    if op == "presse_ecrire":
+                        texte = str(corps.get("texte", ""))[:100000]
+                        if hid_ou:
+                            hid_ou.demander({"op": "presse_ecrire", "texte": texte})
+                        else:
+                            outil(a, etat["tunnel"], "presse_ecrire", entree=texte)
+                        return self._envoyer(200, {"ok": True, "message": f"Envoyé à l'iPhone ({len(texte)} caractères)"})
+                    if op == "fermer_app":
+                        n = outil(a, etat["tunnel"], "fermer", str(corps.get("bundle", "")), delai=30)["fermes"]
+                        return self._envoyer(200, {"ok": True, "message": "App fermée" if n else "L'app n'était pas ouverte"})
+                    if not hid_ou:
+                        return self._envoyer(503, {"erreur": "il faut le doigt HID de la session"})
+                    etat["diffuseur"].reveiller()
+                    if op == "lancer":
+                        hid_ou.demander({"op": "app", "bundle": str(corps.get("bundle", ""))}, 30)
+                        return self._envoyer(200, {"ok": True, "message": "App ouverte"})
+                    if op == "glisser":
+                        # Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
+                        g = {"notifications": (0.2, 0.004, 0.2, 0.65), "controle": (0.88, 0.004, 0.88, 0.6),
+                             "recherche": (0.5, 0.35, 0.5, 0.75)}.get(corps.get("nom"))
+                        if not g:
+                            return self._envoyer(400, {"erreur": "geste inconnu"})
+                        hid_ou.envoyer({"op": "s", "x1": g[0], "y1": g[1], "x2": g[2], "y2": g[3], "ms": 260})
+                        return self._envoyer(200, {"ok": True})
+                    if op == "texte":
+                        texte = str(corps.get("texte", ""))[:5000]
+                        ignores = hid_ou.demander({"op": "k", "texte": texte}, 120).get("ignores", "")
+                        return self._envoyer(200, {"ok": True, "message": "Texte tapé" + (f" ({len(ignores)} caractère(s) ignoré(s))" if ignores else "")})
+                    if op == "tourner":
+                        r = hid_ou.demander({"op": "tourner", "sens": corps.get("sens", "gauche")})
+                        return self._envoyer(200, {"ok": True, "message": f"Orientation : {r.get('orientation')}"})
+                    if op == "position":
+                        if corps.get("effacer"):
+                            hid_ou.demander({"op": "position"}, 30)
+                            return self._envoyer(200, {"ok": True, "message": "Vraie position rétablie"})
+                        lat, lon = float(corps["lat"]), float(corps["lon"])
+                        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                            return self._envoyer(400, {"erreur": "coordonnées hors limites"})
+                        hid_ou.demander({"op": "position", "lat": lat, "lon": lon}, 30)
+                        return self._envoyer(200, {"ok": True, "message": f"Position simulée : {lat:.5f}, {lon:.5f}"})
+                    return self._envoyer(400, {"erreur": "outil inconnu"})
                 if chemin == "/depot":
                     # Lit des fichiers de l'ordinateur : jamais depuis le réseau, même avec le jeton.
                     if not args_local(a.ecoute):
@@ -5316,7 +4755,7 @@ def superviser(args, procs_supervision, hid_pret):
     if args.importer:
         chemins = medias_a_importer(args.importer)
         wda = WDA(args.hote, args.port_wda)
-        if os.environ.get("IPHONE_CODE") and tunnel:  # le doigt tape le code si XCTest le demande
+        if code_iphone() and tunnel:  # le doigt tape le code si XCTest le demande
             def demarrer_hid():
                 try:
                     hid_pret["hid"] = Hid(args.python_pmd3, tunnel, args.clavier)
@@ -5549,7 +4988,7 @@ def demarrer(args, local, procs, pids, hid_pret, sur_arret):
             elif not utilise_wda or args.controle == "hid":
                 raise Echec("Aucun tunnel go-ios : lance d'abord « sudo ios tunnel start » (iOS 17+), "
                             "ou --tunnel natif sur macOS.")
-    besoin_hid = local and tunnel and (not utilise_wda or args.controle == "hid" or os.environ.get("IPHONE_CODE"))
+    besoin_hid = local and tunnel and (not utilise_wda or args.controle == "hid" or code_iphone())
     fil_hid = None
     if besoin_hid:
         def demarrer_hid():  # en parallèle de WDA : quelques secondes de gagnées
@@ -5589,6 +5028,15 @@ def demarrer(args, local, procs, pids, hid_pret, sur_arret):
     controle = "hid" if hid and args.controle == "hid" else "wda"
 
     dernier_code = {"t": 0.0}
+    # iOS 27 ne montre pas les touches du code à WDA : après un premier essai vide, on ne les cherche plus
+    # (5 s perdues à chaque déverrouillage, 2026-12-09) et le code part directement par le pavé numérique HID.
+    touches_invisibles = {"vu": False}
+    if utilise_wda:  # iOS 27 et plus : on le sait dès le départ, sans perdre 5 s au premier déverrouillage
+        def _lire_version():
+            v = version_ios(args)
+            if v and v[0] >= 27:
+                touches_invisibles["vu"] = True
+        threading.Thread(target=_lire_version, daemon=True).start()
 
     def bouton(nom):
         # Les boutons passent par le doigt HID dès qu'il est là, même quand WDA filme : un appui y prend
@@ -5600,22 +5048,24 @@ def demarrer(args, local, procs, pids, hid_pret, sur_arret):
             nom = "deverrouiller"
         if nom == "deverrouiller":  # réveil, glissé vers le haut (iPhone sans bouton), puis le code s'il est connu
             hid.demander({"op": "b", "nom": "accueil"})
-            time.sleep(0.6)
-            hid.envoyer({"op": "s", "x1": 0.5, "y1": 0.96, "x2": 0.5, "y2": 0.45, "ms": 300})
-            # Pas plus d'un code par 30 s : des clics répétés sur un mauvais code finiraient par bloquer l'iPhone.
-            code = os.environ.get("IPHONE_CODE", "")
-            if code and time.time() - dernier_code["t"] > 30:
+            time.sleep(0.3)
+            hid.envoyer({"op": "s", "x1": 0.5, "y1": 0.96, "x2": 0.5, "y2": 0.45, "ms": 200})
+            # Pas deux codes en 10 s : des clics répétés sur un mauvais code finiraient par bloquer l'iPhone. Un
+            # verrouillage remet ce délai à zéro (verrouiller puis déverrouiller tout de suite sautait le code).
+            code = code_iphone()
+            if code and time.time() - dernier_code["t"] > 10:
                 dernier_code["t"] = time.time()
                 # On attend que le clavier du code soit là : iOS 18 essaie d'abord Face ID 1 à 2 s, et des chiffres
                 # tapés avant tombent dans le vide. Puis on touche les touches de l'écran, comme un doigt : le
                 # clavier HID n'est pas pris partout sur cet écran.
                 touches = None
-                if utilise_wda and code.isdigit():
+                if utilise_wda and code.isdigit() and not touches_invisibles["vu"]:
                     fin = time.time() + 5
                     while not touches and time.time() < fin:
                         touches = wda.touches_code()
                         if not touches:
                             time.sleep(0.3)
+                    touches_invisibles["vu"] = not touches
                 if touches:
                     for c in code:
                         x, y = touches[c]
@@ -5624,9 +5074,15 @@ def demarrer(args, local, procs, pids, hid_pret, sur_arret):
                         hid.envoyer({"op": "u", "x": x, "y": y})
                         time.sleep(0.15)
                 else:
-                    time.sleep(0.8)
+                    time.sleep(0.45)
                     hid.envoyer({"op": "code"})
+                    # Si l'iPhone était en fait déjà déverrouillé (on ne peut pas le savoir sur iOS 27), les chiffres
+                    # ont pu ouvrir la recherche : un appui sur Accueil la referme et ne gêne pas sinon. En fond :
+                    # la réponse n'attend pas cet appui.
+                    threading.Timer(0.6, lambda: hid.envoyer({"op": "b", "nom": "accueil"})).start()
             return None
+        if nom == "verrouiller":
+            dernier_code["t"] = 0
         if nom == "verrouiller" and utilise_wda:
             # Vérifié sur la capture à chaque étape (écran noir) : un appui sur le bouton latéral d'un iPhone déjà
             # éteint le rallumerait. L'appui HID verrouille iOS 27 (où /wda/lock expire), /wda/lock verrouille
@@ -5723,7 +5179,7 @@ def demarrer(args, local, procs, pids, hid_pret, sur_arret):
             wda_douteux["v"] = True  # WDA retrouvé mort : la surveillance le relance tout de suite, sans attendre ~35 s
             signaler(f"réglages vidéo de WDA refusés ({e}) : la surveillance de WDA prend le relais")
         if args.h264:
-            bascule_h264["f"] = source_wda_h264(args, diffuseur, echelle)
+            bascule_h264["f"] = source_wda_h264(args, diffuseur, echelle, si_mort=lambda: wda_douteux.__setitem__("v", True))
         else:
             source_wda(args, diffuseur)
     elif args.video == "coredevice":
@@ -5896,7 +5352,8 @@ def demarrer(args, local, procs, pids, hid_pret, sur_arret):
             if age is None or age > 30:
                 raisons.append("pas d'image" + (f" depuis {round(age)} s" if age else ""))
         return {"titre": titre, "etat": "attention" if raisons else "ok", "raisons": raisons, "age_image": age,
-                "doigt": doigt, "wda": wda_vu["ok"], "regardee": bool(diffuseur.abonnes),
+                "doigt": doigt, "wda": wda_vu["ok"], "regardee": any(not getattr(x, "apercu", False) for x in list(diffuseur.abonnes)),
+                "apercus": sum(1 for x in list(diffuseur.abonnes) if getattr(x, "apercu", False)),
                 "suiveurs": len(etat["maitre"].suiveurs()),
                 "inactif": round(time.time() - etat["activite"].derniere) if etat["activite"].derniere else None}
     etat["sante"] = sante

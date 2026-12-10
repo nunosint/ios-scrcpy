@@ -1,0 +1,14 @@
+{
+  "data": [
+    {"type": "devices", "id": "FAUX0001",
+     "attributes": {"name": "iphone-01", "udid": "00008101-000A1B2C3D4E5F60", "status": "ENABLED", "deviceClass": "IPHONE",
+                    "platform": "IOS", "model": "iPhone 12 mini", "addedDate": "2026-10-01T10:00:00.000+0000"},
+     "links": {"self": "https://api.appstoreconnect.apple.com/v1/devices/FAUX0001"}},
+    {"type": "devices", "id": "FAUX0002",
+     "attributes": {"name": "iphone-02", "udid": "00008101-000B1B2C3D4E5F61", "status": "PROCESSING", "deviceClass": "IPHONE",
+                    "platform": "IOS", "addedDate": "2026-12-09T22:40:00.000+0000"}}
+  ],
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/devices?limit=2",
+            "next": "https://api.appstoreconnect.apple.com/v1/devices?cursor=Mg.AAAA&limit=2"},
+  "meta": {"paging": {"total": 3, "limit": 2}}
+}

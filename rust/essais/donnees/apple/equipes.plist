@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+  <dict>
+    <key>teamId</key><string>FAUXTEAM01</string>
+    <key>name</key><string>Équipe payante (fausse)</string>
+    <key>type</key><string>Company/Organization</string>
+    <key>status</key><string>active</string>
+    <key>memberships</key>
+    <array>
+      <dict>
+        <key>name</key><string>Apple Developer Program</string>
+        <key>status</key><string>Active</string>
+        <key>dateExpire</key><date>2027-06-01T00:00:00Z</date>
+      </dict>
+    </array>
+  </dict>
+  <dict>
+    <key>teamId</key><string>FAUXTEAM02</string>
+    <key>name</key><string>Équipe personnelle (fausse)</string>
+    <key>type</key><string>Individual</string>
+    <key>status</key><string>active</string>
+    <key>memberships</key>
+    <array>
+      <dict>
+        <key>name</key><string>Xcode Free Provisioning Program</string>
+        <key>status</key><string>expired</string>
+      </dict>
+    </array>
+  </dict>
+  <dict>
+    <key>teamId</key><string>FAUXTEAM03</string>
+    <key>name</key><string>Sans adhésion</string>
+  </dict>
+</array>
+</plist>

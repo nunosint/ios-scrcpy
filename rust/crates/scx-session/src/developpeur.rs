@@ -1,0 +1,129 @@
+//! Le mode développeur au lancement (`assurer_mode_developpeur` / `activer_a_la_main` de la V1) et l'iPhone avant
+//! son premier déverrouillage (BFU : après un redémarrage, un iPhone à code refuse tout sur USB — image, tunnel,
+//! doigt — tant qu'une personne ne l'a pas déverrouillé une fois).
+
+use crate::session::journal;
+use anyhow::{Result, bail};
+use idevice::IdeviceService;
+use idevice::lockdown::LockdownClient;
+use idevice::services::amfi::AmfiClient;
+use std::io::IsTerminal;
+use std::time::{Duration, Instant};
+
+pub const MESSAGE_A_LA_MAIN: &str = "Mode développeur coupé sur un iPhone à code : l'activer à la main dans Réglages › \
+     Confidentialité et sécurité › Mode développeur (l'option y est maintenant visible).";
+
+pub const MESSAGE_BFU: &str = "iPhone revenu : déverrouille-le une fois à la main pour que la session reparte";
+
+/// La raison affichée par /sante pendant cette attente (la même que la V1).
+pub const RAISON_BFU: &str = "à déverrouiller à la main (premier déverrouillage après un redémarrage)";
+
+/// L'erreur ressemble-t-elle au refus d'un iPhone avant son premier déverrouillage ?
+pub fn signe_bfu(erreur: &str) -> bool {
+    let e = erreur.to_lowercase();
+    ["passwordprotected", "devicelocked", "device is locked", "passcode"].iter().any(|m| e.contains(m))
+}
+
+/// L'iPhone du même UDID tel qu'usbmuxd le voit maintenant (son numéro change à chaque branchement).
+pub async fn retrouver(udid: &str) -> Option<scx_device::Iphone> {
+    scx_device::lister().await.ok()?.into_iter().find(|i| i.udid == udid)
+}
+
+async fn statut(iphone: &scx_device::Iphone) -> Result<bool> {
+    let provider = iphone.provider();
+    Ok(tokio::time::timeout(Duration::from_secs(20), async { AmfiClient::connect(&*provider).await?.get_developer_mode_status().await })
+        .await??)
+}
+
+async fn a_un_code(iphone: &scx_device::Iphone) -> bool {
+    let provider = iphone.provider();
+    let r = async {
+        let mut ld = LockdownClient::connect(&*provider).await?;
+        ld.start_session(&provider.get_pairing_file().await?).await?;
+        ld.get_value(Some("PasswordProtected"), None).await
+    }
+    .await;
+    r.ok().and_then(|v| v.as_boolean()).unwrap_or(true)
+}
+
+/// Un iPhone branché sans mode développeur : on l'active, comme s'il l'avait toujours eu (il redémarre tout seul).
+/// Sur un iPhone à code, iOS refuse : on montre l'option dans Réglages et on attend qu'elle soit activée (seulement
+/// devant un terminal : lancée par la ferme, la session s'arrête avec le message). Rend l'iPhone tel qu'il est
+/// branché ensuite (il a pu redémarrer).
+pub async fn assurer_mode_developpeur(iphone: scx_device::Iphone) -> Result<scx_device::Iphone> {
+    match statut(&iphone).await {
+        Ok(false) => {}
+        _ => return Ok(iphone), // actif, ou statut illisible (iPhone ancien) : on n'y touche pas
+    }
+    println!("Mode développeur coupé : essai d'activation par USB…");
+    let provider = iphone.provider();
+    let r = async { AmfiClient::connect(&*provider).await?.enable_developer_mode().await }.await;
+    if let Err(e) = r {
+        if signe_bfu(&format!("{e:?}")) || a_un_code(&iphone).await {
+            return activer_a_la_main(iphone, 600).await;
+        }
+        bail!("Mode développeur non activé : {e}");
+    }
+    println!("Mode développeur en cours d'activation : l'iPhone redémarre…");
+    // il redémarre : on attend qu'il parte puis revienne, puis on accepte (iPhone sans code)
+    let udid = iphone.udid.clone();
+    let fin = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < fin && retrouver(&udid).await.is_some_and(|i| i.id_usb == iphone.id_usb) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let fin = Instant::now() + Duration::from_secs(300);
+    loop {
+        if let Some(i) = retrouver(&udid).await {
+            let p = i.provider();
+            let accepte = async { AmfiClient::connect(&*p).await?.accept_developer_mode().await }.await;
+            if accepte.is_ok() || statut(&i).await.unwrap_or(false) {
+                println!("Mode développeur activé.");
+                return Ok(i);
+            }
+        }
+        if Instant::now() > fin {
+            bail!("Mode développeur toujours coupé : active-le dans Réglages › Confidentialité et sécurité, puis relance.");
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+/// iOS refuse d'activer le mode développeur par USB sur un iPhone à code : on fait apparaître l'option dans
+/// Réglages, puis on attend que la personne l'active (l'iPhone redémarre, on le perd un moment).
+async fn activer_a_la_main(iphone: scx_device::Iphone, limite: u64) -> Result<scx_device::Iphone> {
+    if let Err(e) = iphone.reveler_mode_developpeur().await {
+        journal(&format!("option du mode développeur pas montrée : {e:#}"));
+    }
+    if !std::io::stdin().is_terminal() {
+        // lancée par un superviseur (ferme) : personne pour toucher l'iPhone, on n'attend pas
+        bail!(MESSAGE_A_LA_MAIN);
+    }
+    println!(
+        "Mode développeur : l'iPhone a un code, iOS ne le laisse pas activer par USB.\n  Sur l'iPhone : Réglages › Confidentialité et \
+         sécurité › Mode développeur (tout en bas), active-le.\n  Il redémarre : déverrouille-le, touche « Activer » et tape le code.\n  \
+         J'attends ({} min au plus, Ctrl+C pour arrêter)…",
+        limite / 60
+    );
+    let fin = Instant::now() + Duration::from_secs(limite);
+    while Instant::now() < fin {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if let Some(i) = retrouver(&iphone.udid).await
+            && statut(&i).await.unwrap_or(false)
+        {
+            println!("Mode développeur activé.");
+            return Ok(i);
+        }
+    }
+    bail!("Mode développeur toujours coupé : active-le dans Réglages › Confidentialité et sécurité, puis relance.")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn refus_avant_le_premier_deverrouillage() {
+        assert!(super::signe_bfu("tunnel CoreDevice: PasswordProtected"));
+        assert!(super::signe_bfu("DeviceLocked"));
+        assert!(!super::signe_bfu("connexion refusée"));
+        assert!(super::MESSAGE_BFU.contains("déverrouille-le une fois à la main"));
+    }
+}

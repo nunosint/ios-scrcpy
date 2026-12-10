@@ -1,0 +1,231 @@
+//! Les iPhones branchés qui ne sont pas encore dans la ferme y entrent seuls :
+//! « Se fier », mode développeur, image développeur, ports libres, puis une ligne dans ferme.json.
+//! S'il n'est pas dans le profil de WDA, signature.rs l'inscrit chez Apple et re-signe WDA ; la session installe
+//! ensuite WDA elle-même à son premier démarrage.
+
+use crate::{Chef, cle_de};
+use anyhow::{Result, anyhow};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const RECHERCHE: Duration = Duration::from_secs(5);
+const SE_FIER_MAX: Duration = Duration::from_secs(1800);
+const MODE_DEV_MAX: Duration = Duration::from_secs(1800);
+
+pub async fn boucle(chef: Arc<Chef>) {
+    while !chef.arrete() {
+        tokio::time::sleep(RECHERCHE).await;
+        let Ok(Ok(branches)) = tokio::time::timeout(Duration::from_secs(5), scx_device::lister()).await else {
+            continue;
+        };
+        let connus: std::collections::HashSet<String> = chef.telephones.lock().unwrap().iter().map(|t| t.cle.clone()).collect();
+        for iphone in branches {
+            let cle = cle_de(&iphone.udid);
+            if connus.contains(&cle) || chef.ignorer.lock().unwrap().contains(&cle) || chef.adoptions.lock().unwrap().contains_key(&cle) {
+                continue;
+            }
+            // Adoption au clic : rien n'est fait sur l'iPhone (ni « Se fier », ni lecture de ses infos) tant que
+            // la personne n'a pas accepté dans l'app ; il est seulement montré.
+            if chef.demander_accord && !chef.acceptes.lock().unwrap().contains(&cle) {
+                chef.adoptions.lock().unwrap().insert(
+                    cle.clone(),
+                    json!({"texte": "attend ton accord", "accord": false, "nom": format!("iPhone {}", &cle[cle.len().saturating_sub(6)..]),
+                           "udid": iphone.udid, "etapes": [{"titre": "détecté", "heure": crate::maintenant_texte()}]}),
+                );
+                continue;
+            }
+            chef.adoptions.lock().unwrap().insert(
+                cle.clone(),
+                json!({"texte": "détecté", "nom": format!("iPhone {}", &cle[cle.len().saturating_sub(6)..]), "udid": iphone.udid,
+                       "etapes": [{"titre": "détecté", "heure": crate::maintenant_texte()}]}),
+            );
+            {
+                // Une nouvelle arrivée repart de zéro (iPhone effacé puis rebranché, par exemple).
+                chef.historique_oublier(&cle);
+                chef.histoire(&cle, &iphone.udid, "", "détecté");
+            }
+            let chef = chef.clone();
+            tokio::spawn(async move {
+                let udid = iphone.udid.clone();
+                match adopter(&chef, iphone).await {
+                    Ok(()) => {
+                        chef.adoptions.lock().unwrap().remove(&cle);
+                    }
+                    Err(e) => {
+                        chef.noter(&udid, &format!("adoption impossible : {e:#}"), "nouvel essai dans 2 min");
+                        // On réessaie au prochain branchement, ou dans 2 min s'il reste branché.
+                        tokio::time::sleep(Duration::from_secs(120)).await;
+                        chef.adoptions.lock().unwrap().remove(&cle);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Nouvelle étape de l'adoption, horodatée (affichée par l'app).
+fn etape(chef: &Chef, cle: &str, texte: &str) {
+    let (udid, nom) = {
+        let mut a = chef.adoptions.lock().unwrap();
+        let suivi = a.entry(cle.to_owned()).or_insert_with(|| json!({"etapes": []}));
+        suivi["texte"] = json!(texte);
+        if let Some(e) = suivi["etapes"].as_array_mut() {
+            e.push(json!({"titre": texte, "heure": crate::maintenant_texte()}));
+        }
+        (suivi["udid"].as_str().unwrap_or_default().to_owned(), suivi["nom"].as_str().unwrap_or_default().to_owned())
+    };
+    // Gardé sur le disque : les heures restent affichées après un redémarrage de la ferme.
+    chef.histoire(cle, &udid, &nom, texte);
+}
+
+fn decrire(chef: &Chef, cle: &str, nom: &str, infos: &scx_device::Infos) {
+    if let Some(s) = chef.adoptions.lock().unwrap().get_mut(cle) {
+        s["nom"] = json!(nom);
+        s["modele"] = json!(infos.modele);
+        s["ios"] = json!(infos.ios);
+    }
+}
+
+async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
+    let udid = iphone.udid.clone();
+    let cle = cle_de(&udid);
+    chef.noter(&udid, "nouvel iPhone branché", "");
+
+    // 1. « Se fier »
+    if !(iphone.dossier_jumelage().await && iphone.infos().await.is_ok()) {
+        etape(chef, &cle, "attend « Se fier »");
+        chef.noter(&udid, "touche « Se fier » sur l'iPhone (déverrouille-le d'abord), puis tape le code", "");
+        let annoncer = |m: &str| chef.noter(&udid, m, "");
+        tokio::time::timeout(SE_FIER_MAX, iphone.jumeler(annoncer))
+            .await
+            .map_err(|_| anyhow!("« Se fier » pas touché en 30 min : débranche et rebranche-le"))??;
+        chef.noter(&udid, "fié", "");
+        etape(chef, &cle, "« Se fier » touché");
+    }
+    let infos = iphone.infos().await?;
+    let nom = nom_libre(chef, &infos.nom, &cle);
+    decrire(chef, &cle, &nom, &infos);
+    etape(chef, &cle, "préparation");
+    chef.noter(&nom, &format!("{} · iOS {}", infos.modele, infos.ios), "préparation : mode développeur, image");
+
+    // 2. Mode développeur : la personne l'active dans Réglages (il faut le code de l'iPhone et un redémarrage).
+    if !iphone.mode_developpeur().await? {
+        let _ = iphone.reveler_mode_developpeur().await;
+        etape(chef, &cle, "attend le mode développeur");
+        chef.noter(
+            &nom,
+            "active le mode développeur : Réglages › Confidentialité et sécurité › Mode développeur",
+            "l'iPhone redémarre, puis confirme « Activer »",
+        );
+        let debut = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            // Après le redémarrage, il réapparaît sous un autre objet : on le recherche.
+            let present = scx_device::lister().await.ok().and_then(|l| l.into_iter().find(|i| i.udid == udid));
+            if let Some(i) = present
+                && i.mode_developpeur().await.unwrap_or(false)
+            {
+                break;
+            }
+            if debut.elapsed() > MODE_DEV_MAX {
+                return Err(anyhow!("mode développeur pas activé en 30 min"));
+            }
+        }
+        chef.noter(&nom, "mode développeur activé", "");
+        etape(chef, &cle, "mode développeur activé");
+    }
+    let iphone = scx_device::lister()
+        .await?
+        .into_iter()
+        .find(|i| i.udid == udid)
+        .ok_or_else(|| anyhow!("débranché pendant la préparation"))?;
+
+    // 3. Image développeur (iOS 17+ : signée par Apple pour cet iPhone).
+    match iphone.monter_image(&chef.reglages.images).await {
+        Ok(true) => {
+            chef.noter(&nom, "image développeur montée", "");
+            etape(chef, &cle, "image développeur montée");
+        }
+        Ok(false) => {}
+        Err(e) => chef.noter(&nom, &format!("image développeur pas montée : {e:#}"), "la session réessaiera"),
+    }
+
+    // 4. Ports et ligne dans ferme.json (écrit d'un coup, relu juste avant).
+    let _verrou = chef.verrou_config.lock().await;
+    let (port, port_wda, port_video) = ports_libres(chef);
+    let ligne = json!({
+        "nom": nom, "udid": udid, "port": port, "ajoute": crate::maintenant_texte(),
+        "options": ["--port-wda", port_wda.to_string(), "--port-video", port_video.to_string()],
+    });
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&chef.reglages.config)?)?;
+    let deja = config
+        .get("telephones")
+        .and_then(|t| t.as_array())
+        .is_some_and(|t| t.iter().any(|l| l.get("udid").and_then(|u| u.as_str()).map(cle_de) == Some(cle.clone())));
+    if deja {
+        return Ok(());
+    }
+    config
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("ferme.json n'est pas un objet"))?
+        .entry("telephones")
+        .or_insert(json!([]))
+        .as_array_mut()
+        .ok_or_else(|| anyhow!("« telephones » n'est pas une liste"))?
+        .push(ligne.clone());
+    let provisoire = chef.reglages.config.with_extension("json.nouveau");
+    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+    std::fs::rename(&provisoire, &chef.reglages.config)?;
+    let index = chef.telephones.lock().unwrap().len();
+    let tel = chef.creer_telephone(&ligne, index);
+    chef.telephones.lock().unwrap().push(tel.clone());
+    chef.enregistrer_jetons();
+    chef.noter(&nom, "ajouté à la ferme", &format!("port {port}, WDA {port_wda}"));
+    crate::signature::examiner(chef).await;
+    tokio::spawn(tel.clone().boucle(chef.clone()));
+    tel.ouvrir();
+    Ok(())
+}
+
+pub(crate) fn nom_libre(chef: &Chef, nom: &str, cle: &str) -> String {
+    let base = if nom.is_empty() || nom == "iPhone" { format!("iPhone {}", &cle[cle.len().saturating_sub(6)..]) } else { nom.to_owned() };
+    let pris: std::collections::HashSet<String> = chef.telephones.lock().unwrap().iter().map(|t| t.nom()).collect();
+    let (mut nom, mut n) = (base.clone(), 2);
+    while pris.contains(&nom) {
+        nom = format!("{base} {n}");
+        n += 1;
+    }
+    nom
+}
+
+/// Ports du nouvel iPhone : à la suite de ceux de la ferme (même écart), libres sur cette machine.
+pub(crate) fn ports_libres(chef: &Chef) -> (u16, u16, u16) {
+    let tels = chef.telephones.lock().unwrap().clone();
+    let option = |t: &crate::Telephone, nom: &str, defaut: u16| -> u16 {
+        t.options.iter().position(|o| o == nom).and_then(|i| t.options.get(i + 1)).and_then(|p| p.parse().ok()).unwrap_or(defaut)
+    };
+    let mut ports: Vec<u16> = tels.iter().map(|t| t.port_voulu).collect();
+    ports.sort();
+    let pas = ports.windows(2).filter(|w| w[1] > w[0]).map(|w| w[1] - w[0]).min().unwrap_or(1);
+    let mut pris: std::collections::HashSet<u16> = ports.iter().copied().collect();
+    // ports réellement pris par les sessions (un autre que le voulu s'il était occupé), et celui de la ferme
+    pris.extend(tels.iter().map(|t| t.port()));
+    pris.insert(chef.reglages.port_api);
+    pris.extend(tels.iter().map(|t| option(t, "--port-wda", 8100)));
+    pris.extend(tels.iter().map(|t| option(t, "--port-video", 9100)));
+    let libre = |p: u16| !pris.contains(&p) && std::net::TcpListener::bind(("0.0.0.0", p)).is_ok();
+    let mut port = ports.last().copied().unwrap_or(8700) + pas;
+    while !libre(port) {
+        port += pas;
+    }
+    let mut wda = tels.iter().map(|t| option(t, "--port-wda", 8100)).max().unwrap_or(8100) + 1;
+    while !libre(wda) {
+        wda += 1;
+    }
+    let mut video = tels.iter().map(|t| option(t, "--port-video", 9100)).max().unwrap_or(9100) + 1;
+    while !libre(video) {
+        video += 1;
+    }
+    (port, wda, video)
+}

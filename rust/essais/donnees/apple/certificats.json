@@ -1,0 +1,12 @@
+{
+  "data": [
+    {"type": "certificates", "id": "CERTFAUX01",
+     "attributes": {"name": "Apple Development: scx", "certificateType": "DEVELOPMENT", "displayName": "scx",
+                    "serialNumber": "1A2B3C4D5E6F", "platform": "IOS", "expirationDate": "2027-12-09T22:40:00.000+0000",
+                    "certificateContent": "TUlJRmFrZQ=="}},
+    {"type": "certificates", "id": "CERTFAUX02",
+     "attributes": {"name": "iOS Development: ancien", "certificateType": "IOS_DEVELOPMENT",
+                    "serialNumber": "0F0E0D", "expirationDate": "2026-06-01T00:00:00.000+0000"}}
+  ],
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/certificates"}
+}

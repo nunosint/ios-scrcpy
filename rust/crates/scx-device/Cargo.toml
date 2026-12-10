@@ -1,0 +1,13 @@
+[package]
+name = "scx-device"
+description = "Parler aux iPhones par USB : jumelage, mode développeur, image, apps, tunnel, WDA"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+idevice.workspace = true
+plist.workspace = true
+serde.workspace = true
+tokio.workspace = true

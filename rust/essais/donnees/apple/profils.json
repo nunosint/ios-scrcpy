@@ -1,0 +1,14 @@
+{
+  "data": [
+    {"type": "profiles", "id": "PROFFAUX01",
+     "attributes": {"name": "scx WDA 20261209-2240", "profileState": "ACTIVE", "profileType": "IOS_APP_DEVELOPMENT",
+                    "uuid": "11111111-2222-3333-4444-555555555555", "expirationDate": "2027-12-09T22:40:00.000+0000",
+                    "profileContent": "RkFVWA=="}},
+    {"type": "profiles", "id": "PROFFAUX02",
+     "attributes": {"name": "scx WDA 20260101-0900", "profileState": "INVALID", "profileType": "IOS_APP_DEVELOPMENT",
+                    "uuid": "66666666-7777-8888-9999-000000000000", "expirationDate": "2027-01-01T09:00:00.000+0000"}},
+    {"type": "profiles", "id": "PROFFAUX03",
+     "attributes": {"name": "vieux profil", "profileState": "ACTIVE", "profileType": "IOS_APP_DEVELOPMENT",
+                    "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "expirationDate": "2026-11-30T00:00:00.000+0000"}}
+  ]
+}

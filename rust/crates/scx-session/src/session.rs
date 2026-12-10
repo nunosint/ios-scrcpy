@@ -1,0 +1,938 @@
+//! La session d'un iPhone : vidéo (H.264 de WDA, HEVC du DisplayService de CoreDevice, ou captures CoreDevice),
+//! doigt HID, déverrouillage par le code, son à la demande, surveillance (WDA quitté ou mort → relancé, doigt
+//! perdu → refait) et page web. Mêmes options et même API HTTP que `ios_scrcpy.py` (modes wda --h264,
+//! coredevice et captures) : la ferme et l'app ne voient pas la différence.
+//!
+//! Comme la session Python, WDA n'est lancé hors du mode wda qu'avec --avec-wda, APRÈS la première image.
+
+use crate::captures::{self, Ecran};
+use crate::coredevice;
+use crate::diffusion::{Demande, Diffuseur};
+use crate::doigt::{self, Doigt, Ordre};
+use crate::son::Son;
+use crate::video;
+use crate::wda::Wda;
+use anyhow::{Context, Result, anyhow, bail};
+use idevice::provider::IdeviceProvider;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Comme argparse dans la session Python : une option répétée prend sa dernière valeur (la ferme ajoute toujours
+/// un --video après les options de la ferme et du téléphone).
+#[derive(clap::Args, Debug, Clone)]
+#[command(args_override_self = true)]
+pub struct Options {
+    /// UDID de l'iPhone
+    #[arg(short = 'u', long)]
+    pub udid: String,
+    /// aucune fenêtre (toujours le cas ici : la session sert sa page)
+    #[arg(long)]
+    pub sans_fenetre: bool,
+    /// 0.0.0.0 pour ouvrir l'écran au réseau (jeton exigé)
+    #[arg(long, default_value = "127.0.0.1")]
+    pub ecoute: String,
+    /// port de la page (0 = libre au hasard)
+    #[arg(long, default_value_t = 0)]
+    pub port: u16,
+    #[arg(long)]
+    pub jeton: Option<String>,
+    /// page ouverte sans jeton (réseau de confiance)
+    #[arg(long)]
+    pub sans_jeton: bool,
+    /// second jeton, pour l'équipe : ni volume de l'iPhone, ni redémarrage, ni mode maître, ni réglages de ferme
+    #[arg(long, value_name = "JETON")]
+    pub jeton_equipe: Option<String>,
+    /// mode maître : rejouer ce qui est fait ici sur ces sessions (hote:port,hote:port)
+    #[arg(long, value_name = "ADRESSES")]
+    pub suiveurs: Option<String>,
+    /// WDA signé, installé tout seul s'il manque sur l'iPhone (sinon $IOS_SCRCPY_WDA_IPA,
+    /// ~/.config/ios-scrcpy/wda.ipa ou ~/.local/share/scx/wda.ipa)
+    #[arg(long, value_name = "FICHIER.ipa")]
+    pub ipa_wda: Option<String>,
+    /// mettre ces photos et vidéos (ou le contenu de ces dossiers) dans la pellicule par WDA, puis quitter
+    #[arg(long, value_name = "FICHIER_OU_DOSSIER", num_args = 1..)]
+    pub importer: Vec<String>,
+    /// app dont on ouvre le dossier pour les fichiers déposés sur la page (sinon l'espace média partagé)
+    #[arg(long, value_name = "BUNDLE")]
+    pub vers: Option<String>,
+    /// wda (H.264 de WDA), coredevice (HEVC du service d'affichage, iOS 26+) ou captures (PNG, ~1 i/s) ;
+    /// quicktime reste dans ios_scrcpy.py
+    #[arg(long, default_value = "wda")]
+    pub video: String,
+    /// lancer WDA en plus de la vidéo coredevice ou captures (arbre des éléments)
+    #[arg(long)]
+    pub avec_wda: bool,
+    /// vidéo H.264 encodée par l'iPhone (WDA du fork) au lieu du MJPEG de WDA
+    #[arg(long)]
+    pub h264: bool,
+    /// app WDA à lancer (sinon la première installée)
+    #[arg(long)]
+    pub bundle: Option<String>,
+    #[arg(long, default_value_t = 60)]
+    pub ips: u32,
+    #[arg(long, default_value_t = 2)]
+    pub ips_cache: u32,
+    #[arg(short = 'q', long, default_value_t = 60)]
+    pub qualite: u32,
+    #[arg(long)]
+    pub echelle: Option<u32>,
+    #[arg(long)]
+    pub echelle_cache: Option<u32>,
+    #[arg(long)]
+    pub debit: Option<f64>,
+    #[arg(long)]
+    pub debit_cache: Option<f64>,
+    #[arg(long, default_value = "azerty")]
+    pub clavier: String,
+    #[arg(long)]
+    pub titre: Option<String>,
+    #[arg(short = 'n', long)]
+    pub lecture_seule: bool,
+    /// garder WDA en vie à la fin (relance d'instance rapide)
+    #[arg(long)]
+    pub garder_wda: bool,
+    #[arg(long)]
+    pub verrouiller_a_la_fin: bool,
+    /// image développeur à monter si aucune ne l'est
+    #[arg(long, default_value = "~/.local/share/scx/ddi")]
+    pub images: String,
+    // Options de la session Python sans objet ici (redirections de ports, tunnel go-ios) : acceptées, ignorées.
+    #[arg(long, hide = true)]
+    pub port_wda: Option<u16>,
+    #[arg(long, hide = true)]
+    pub port_video: Option<u16>,
+    #[arg(long, hide = true)]
+    pub tunnel_port: Option<u16>,
+    #[arg(long, hide = true)]
+    pub tunnel: Option<String>,
+    /// coredevice : une image clef forcée par seconde pendant les mouvements dans la session Python ; ici,
+    /// l'image clef n'est redemandée que sur perte (ça bloquait l'encodeur)
+    #[arg(long, hide = true)]
+    pub motion_idr: bool,
+}
+
+pub fn journal(texte: &str) {
+    println!("[{}] {texte}", chrono_heure());
+}
+
+fn chrono_heure() -> String {
+    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    // heure locale approximative suffit pour un journal : on laisse le fuseau au système via `date` si besoin
+    let (h, m, sec) = ((s / 3600) % 24, (s / 60) % 60, s % 60);
+    format!("{h:02}:{m:02}:{sec:02}Z")
+}
+
+pub fn dossier_config() -> PathBuf {
+    let maison = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+    PathBuf::from(maison).join(".config").join("ios-scrcpy")
+}
+
+pub(crate) fn chemin_maison(c: &str) -> PathBuf {
+    match c.strip_prefix("~/") {
+        Some(r) => PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()).join(r),
+        None => PathBuf::from(c),
+    }
+}
+
+/// Le code de l'iPhone : IPHONE_CODE, sinon le fichier IPHONE_CODE_FICHIER relu à chaque fois (un code enregistré
+/// depuis l'app après le démarrage sert tout de suite). Jamais écrit dans un journal.
+pub fn code_iphone() -> String {
+    let code = std::env::var("IPHONE_CODE").unwrap_or_default();
+    if !code.is_empty() {
+        return code;
+    }
+    std::env::var("IPHONE_CODE_FICHIER").ok().and_then(|f| std::fs::read_to_string(f).ok()).map(|c| c.trim().to_owned()).unwrap_or_default()
+}
+
+pub struct Session {
+    pub o: Options,
+    pub iphone: scx_device::Iphone,
+    pub provider: Arc<dyn IdeviceProvider>,
+    pub wda: Wda,
+    pub diffuseur: Arc<Diffuseur>,
+    doigt: Mutex<Option<Doigt>>,
+    pub titre: String,
+    pub echelle: u32,
+    dernier_code: Mutex<Option<Instant>>,
+    /// iOS 27 et plus : les touches du code sont invisibles pour WDA (5 s perdues à les chercher)
+    touches_invisibles: AtomicBool,
+    wda_vu: Mutex<(Option<Instant>, bool)>,
+    pub derniere_activite: Mutex<Option<Instant>>,
+    pages_vues: Mutex<HashMap<String, bool>>,
+    pleine: AtomicBool,
+    runner: tokio::sync::Mutex<Option<idevice::services::dvt::xctest::WdaBridgedRunHandle>>,
+    /// l'iPhone a coupé la connexion vidéo : WDA mort, la surveillance relance sans attendre
+    pub wda_douteux: Arc<AtomicBool>,
+    /// travaux longs en cours dans WDA (import dans Photos, réglages de ferme) : WDA peut se taire longtemps
+    /// (invite d'accès à Photos), la surveillance ne doit pas le relancer en plein travail
+    occupe: std::sync::atomic::AtomicU32,
+    relance: tokio::sync::Mutex<()>,
+    pub jeton: Option<String>,
+    pub jeton_equipe: Option<String>,
+    activite: Mutex<Value>,
+    pub maitre: crate::maitre::Maitre,
+    /// l'iPhone redémarre : la raison affichée par /sante (None hors redémarrage)
+    pub redemarrage: Mutex<Option<String>>,
+    /// port de la page, repris tel quel quand la session repart après un redémarrage de l'iPhone
+    pub port: std::sync::atomic::AtomicU16,
+    /// cadences réglées en direct (/cadence)
+    pub ips: std::sync::atomic::AtomicU32,
+    pub ips_cache: std::sync::atomic::AtomicU32,
+    /// WDA lancé (mode wda, ou --avec-wda une fois la première image arrivée)
+    wda_actif: AtomicBool,
+    /// captures CoreDevice (mode captures, et captures de la page quand WDA ne filme pas)
+    pub ecran: Arc<Ecran>,
+    pub son: Arc<Son>,
+    /// une session média CoreDevice a été ouverte (vidéo ou son) : à arrêter en partant
+    pub media_ouvert: AtomicBool,
+}
+
+impl Session {
+    /// WDA filme (mode wda)
+    pub fn video_wda(&self) -> bool {
+        self.o.video == "wda"
+    }
+
+    /// WDA tourne (mode wda, ou --avec-wda)
+    pub fn wda_actif(&self) -> bool {
+        self.wda_actif.load(Ordering::Relaxed)
+    }
+
+    /// --avec-wda hors mode wda : comme la session Python, WDA part après la première image (au plus 10 s
+    /// d'attente) pour ne pas gêner le démarrage de la vidéo, puis le doigt est refait (XCTest reprend le
+    /// digitizer en démarrant).
+    async fn wda_apres_premiere_image(self: Arc<Self>) {
+        let debut = Instant::now();
+        while self.diffuseur.age_image().is_none() && debut.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        match self.demarrer_wda().await {
+            Ok(()) => {
+                self.wda_actif.store(true, Ordering::Relaxed);
+                if let Err(e) = self.refaire_doigt().await {
+                    journal(&format!("doigt HID après WDA : {e:#}"));
+                }
+                journal("WDA prêt (arbre des éléments)");
+            }
+            Err(e) => journal(&format!("WDA (--avec-wda) : {e:#}")),
+        }
+    }
+
+    pub fn doigt(&self) -> Option<Doigt> {
+        self.doigt.lock().unwrap().clone().filter(|d| d.vivant())
+    }
+
+    pub fn noter(&self, quoi: &str, role: &str, n: u64) {
+        let jour = jour_local();
+        let mut a = self.activite.lock().unwrap();
+        let c = &mut a[jour.as_str()][role][quoi];
+        *c = json!(c.as_u64().unwrap_or(0) + n);
+        if quoi != "secondes" {
+            *self.derniere_activite.lock().unwrap() = Some(Instant::now());
+        }
+    }
+
+    pub fn activite(&self) -> Value {
+        self.activite.lock().unwrap().clone()
+    }
+
+    fn ecrire_activite(&self) {
+        let a = self.activite.lock().unwrap().clone();
+        let _ = std::fs::create_dir_all(dossier_config());
+        let _ = std::fs::write(dossier_config().join(format!("activite-{}.json", self.o.udid)), serde_json::to_string_pretty(&a).unwrap_or_default());
+    }
+
+    /// Le doigt après un lancement de WDA : XCTest reprend l'écran tactile à chaque démarrage, un doigt posé avant
+    /// répond « ok » sans rien faire. On le refait.
+    pub async fn refaire_doigt(&self) -> Result<()> {
+        if self.o.lecture_seule {
+            return Ok(());
+        }
+        *self.doigt.lock().unwrap() = None;
+        let d = doigt::demarrer(self.provider.clone(), self.o.clavier == "azerty").await?;
+        *self.doigt.lock().unwrap() = Some(d);
+        Ok(())
+    }
+
+    pub async fn bouton(&self, nom: &str) -> Result<()> {
+        let Some(hid) = self.doigt() else { return self.wda.bouton(nom).await };
+        let mut nom = nom;
+        if nom == "accueil" && self.video_wda() && self.verrouille().await {
+            nom = "deverrouiller"; // Accueil déverrouille aussi
+        }
+        match nom {
+            "deverrouiller" => {
+                // réveil, glissé vers le haut (iPhone sans bouton), puis le code s'il est connu
+                hid.bouton("accueil").await?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                hid.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.96, x2: 0.5, y2: 0.45, ms: 200 })?;
+                let code = code_iphone();
+                // pas deux codes en 10 s : des clics répétés sur un mauvais code finiraient par bloquer l'iPhone
+                let recent = self.dernier_code.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+                if code.is_empty() || recent {
+                    return Ok(());
+                }
+                *self.dernier_code.lock().unwrap() = Some(Instant::now());
+                let mut touches = None;
+                if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
+                    let fin = Instant::now() + Duration::from_secs(5);
+                    while touches.is_none() && Instant::now() < fin {
+                        touches = self.wda.touches_code().await;
+                        if touches.is_none() {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                        }
+                    }
+                    self.touches_invisibles.store(touches.is_none(), Ordering::Relaxed);
+                }
+                if let Some(t) = touches {
+                    for c in code.chars() {
+                        let (x, y) = t[&c];
+                        hid.envoyer(Ordre::Poser(x, y))?;
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        hid.envoyer(Ordre::Lever(Some((x, y))))?;
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
+                } else {
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    hid.envoyer(Ordre::Code(code))?;
+                    // Si l'iPhone était déjà déverrouillé (invisible sur iOS 27), les chiffres ont pu ouvrir la
+                    // recherche : un appui sur Accueil la referme et ne gêne pas sinon. En fond.
+                    let h = hid.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        let _ = h.bouton("accueil").await;
+                    });
+                }
+                Ok(())
+            }
+            "verrouiller" => {
+                *self.dernier_code.lock().unwrap() = None;
+                if !self.wda_actif() {
+                    // sans WDA, on ne sait pas si l'écran est déjà éteint : un seul appui
+                    return hid.bouton("verrouiller").await;
+                }
+                // un appui sur le bouton latéral d'un iPhone déjà éteint le rallumerait
+                if self.wda.ecran_eteint().await {
+                    return Ok(());
+                }
+                hid.bouton("verrouiller").await?;
+                for _ in 0..6 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if self.wda.ecran_eteint().await {
+                        return Ok(());
+                    }
+                }
+                if let Err(e) = self.wda.bouton("verrouiller").await {
+                    journal(&format!("verrouillage : ni l'appui HID ni WDA ({})", e.to_string().lines().next().unwrap_or("")));
+                }
+                Ok(())
+            }
+            "apps" => {
+                // le double appui sur Accueil ouvre le sélecteur d'apps
+                hid.bouton("accueil").await?;
+                hid.bouton("accueil").await
+            }
+            _ => hid.bouton(nom).await,
+        }
+    }
+
+    /// Tant que la garde vit, la surveillance laisse WDA travailler (il peut se taire longtemps).
+    pub fn occuper(&self) -> Occupe<'_> {
+        self.occupe.fetch_add(1, Ordering::Relaxed);
+        Occupe(&self.occupe)
+    }
+
+    /// Les images par seconde à demander à WDA maintenant : pleine cadence si une page regarde, sinon vignette.
+    pub fn cadence_du_moment(&self) -> u32 {
+        if self.pleine.load(Ordering::Relaxed) { self.ips.load(Ordering::Relaxed) } else { self.ips_cache.load(Ordering::Relaxed) }
+    }
+
+    pub async fn verrouille(&self) -> bool {
+        match self.wda.appel("GET", "/wda/locked", None, Duration::from_secs(2)).await {
+            Ok(v) => v["value"].as_bool().unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
+    /// Capture PNG : par WDA quand il filme, sinon par CoreDevice (comme la session Python)
+    pub async fn capturer(&self) -> Result<Vec<u8>> {
+        if self.video_wda() { self.wda.capture().await } else { self.ecran.png().await }
+    }
+
+    /// Une page devient visible ou cachée : pleine qualité si au moins une est vue, sinon vignette.
+    pub async fn visible(&self, oui: bool, page: String, partie: bool) {
+        let pleine = {
+            let mut p = self.pages_vues.lock().unwrap();
+            if partie {
+                p.remove(&page);
+            } else {
+                p.insert(page, oui);
+            }
+            p.is_empty() || p.values().any(|v| *v)
+        };
+        if self.pleine.swap(pleine, Ordering::Relaxed) == pleine {
+            return;
+        }
+        journal(&if pleine { format!("page visible : pleine qualité ({} i/s)", self.ips.load(Ordering::Relaxed)) } else { format!("aucune page visible : vignette ({} i/s)", self.ips_cache.load(Ordering::Relaxed)) });
+        if self.video_wda() {
+            let ips = self.cadence_du_moment();
+            let _ = self.wda.reglages_video(ips, self.o.qualite, self.echelle).await;
+        }
+        self.diffuseur.demander(Demande::Vignette(!pleine));
+    }
+
+    pub async fn sante(&self) -> Value {
+        if let Some(r) = self.redemarrage.lock().unwrap().clone() {
+            // l'iPhone est éteint ou attend son premier déverrouillage : rien d'autre n'a de sens
+            return json!({"titre": self.titre, "etat": "attention", "age_image": null, "raisons": [r], "doigt": false, "wda": null,
+                          "regardee": false, "suiveurs": self.maitre.suiveurs().len(), "moteur": "rust"});
+        }
+        let mut raisons = Vec::new();
+        let doigt = self.doigt().is_some();
+        if !self.o.lecture_seule && !doigt {
+            raisons.push("doigt HID perdu".to_owned());
+        }
+        let ok = if !self.wda_actif() {
+            None
+        } else {
+            let vu = *self.wda_vu.lock().unwrap();
+            let ok = if vu.0.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                let ok = self.wda.pret(Duration::from_secs(2)).await;
+                *self.wda_vu.lock().unwrap() = (Some(Instant::now()), ok);
+                ok
+            } else {
+                vu.1
+            };
+            if !ok {
+                raisons.push("WDA ne répond pas".to_owned());
+            }
+            Some(ok)
+        };
+        let (regardee, apercus, total) = self.diffuseur.spectateurs();
+        // CoreDevice : un écran immobile n'envoie rien ; une image clef réclamée avant de conclure au flux mort
+        let age = self.diffuseur.age_image();
+        if !self.video_wda() && total > 0 {
+            if age.is_none_or(|a| a > 15.0) {
+                self.diffuseur.demander(Demande::Clef);
+            }
+            if age.is_none_or(|a| a > 30.0) {
+                raisons.push(match age {
+                    Some(a) => format!("pas d'image depuis {} s", a.round()),
+                    None => "pas d'image".to_owned(),
+                });
+            }
+        }
+        let inactif = self.derniere_activite.lock().unwrap().map(|t| t.elapsed().as_secs());
+        json!({"titre": self.titre, "etat": if raisons.is_empty() { "ok" } else { "attention" }, "raisons": raisons,
+               "age_image": age, "doigt": doigt, "wda": ok, "regardee": regardee, "apercus": apercus,
+               "suiveurs": self.maitre.suiveurs().len(), "inactif": inactif, "moteur": "rust"})
+    }
+
+    /// Lance WDA (ou se rebranche sur celui qui tourne) et ouvre sa session.
+    async fn demarrer_wda(&self) -> Result<()> {
+        if !self.wda.pret(Duration::from_secs(3)).await {
+            // WDA absent : installé depuis le WDA signé, après lecture de son profil (sinon un message clair)
+            crate::installation::verifier_wda_installe(&self.iphone, &*self.provider, self.o.bundle.as_deref(), self.o.ipa_wda.as_deref(), |m| {
+                journal(m);
+                self.diffuseur.annoncer(m, 0);
+            })
+            .await?;
+            let bundle = match &self.o.bundle {
+                Some(b) => b.clone(),
+                None => self.iphone.runners_wda().await?.into_iter().next().ok_or_else(|| anyhow!("aucun WDA installé sur l'iPhone"))?,
+            };
+            journal(&format!("lancement de WDA : {bundle}"));
+            // L'iPhone peut attendre son code pour autoriser XCTest : tapé au clavier HID si WDA reste muet.
+            let code = !code_iphone().is_empty();
+            let doigt = self.doigt();
+            let surveille = tokio::spawn({
+                let doigt = doigt.clone();
+                async move {
+                    if !code {
+                        return;
+                    }
+                    for attente in [4u64, 12] {
+                        tokio::time::sleep(Duration::from_secs(attente)).await;
+                        if let Some(d) = &doigt {
+                            journal("l'iPhone attend peut-être son code pour XCTest : saisie au clavier HID");
+                            let _ = d.envoyer(Ordre::Code(code_iphone()));
+                        }
+                    }
+                }
+            });
+            if self.o.garder_wda {
+                // tenu par un gardien à part : WDA survit à la session (relance de la ferme sans attendre WDA)
+                let r = crate::garde::lancer(&self.o.udid, &bundle, &self.wda, Duration::from_secs(90)).await;
+                surveille.abort();
+                r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?;
+            } else {
+                let r = self.iphone.lancer_wda(&bundle, Duration::from_secs(90)).await;
+                surveille.abort();
+                let r = r.map_err(|e| {
+                    let texte = format!("{e:#}");
+                    anyhow!("{texte}{}", crate::garde::explication_refus(&texte))
+                });
+                *self.runner.lock().await = Some(r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?);
+            }
+        } else {
+            journal("WDA tournait déjà sur l'iPhone : on s'y rebranche");
+        }
+        for essai in 0..6 {
+            self.wda.oublier_session();
+            match self.wda.preparer().await {
+                Ok(()) => return Ok(()),
+                Err(e) if essai == 5 => bail!("WDA répond mais la session a échoué : {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
+            }
+        }
+        Ok(())
+    }
+
+    /// WDA arrêté (app quittée sur l'iPhone, XCTest tué par iOS) : relancé, puis le doigt refait.
+    pub async fn relancer_wda(&self) -> Result<()> {
+        let _r = self.relance.lock().await;
+        if let Some(h) = self.runner.lock().await.take() {
+            h.abort();
+        }
+        crate::garde::arreter(&self.o.udid);
+        // un testeur relancé aussitôt après la mort du précédent était tué à son tour ~6 s plus tard
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        self.demarrer_wda().await?;
+        if self.video_wda() {
+            let ips = self.cadence_du_moment();
+            let _ = self.wda.reglages_video(ips, self.o.qualite, self.echelle).await;
+        }
+        let _ = self.refaire_doigt().await;
+        self.diffuseur.demander(Demande::Clef);
+        Ok(())
+    }
+
+    async fn surveiller(self: Arc<Self>) {
+        let mut muet = 0u32;
+        let mut tour = 0u64;
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tour += 1;
+            if self.redemarrage.lock().unwrap().is_some() {
+                continue; // l'iPhone est éteint : la session repartira toute seule
+            }
+            if !self.o.lecture_seule && self.doigt().is_none() {
+                match self.refaire_doigt().await {
+                    Ok(()) => self.diffuseur.annoncer("doigt HID refait", 3),
+                    Err(e) => journal(&format!("doigt HID pas encore refait : {e:#}")),
+                }
+            }
+            if !self.wda_actif() {
+                continue;
+            }
+            if self.occupe.load(Ordering::Relaxed) > 0 {
+                muet = 0; // WDA travaille pour nous : son silence ne veut rien dire
+                continue;
+            }
+            let douteux = self.wda_douteux.load(Ordering::Relaxed);
+            if muet == 0 && tour % 5 != 0 && !douteux {
+                continue;
+            }
+            if self.wda.pret(Duration::from_secs(5)).await {
+                muet = 0;
+                self.wda_douteux.store(false, Ordering::Relaxed);
+                continue;
+            }
+            muet += 1;
+            // WDA peut être seulement occupé (arbre d'une page lourde pendant une macro) : ~30 s avant de relancer
+            if muet < 5 && !douteux {
+                continue;
+            }
+            self.wda_douteux.store(false, Ordering::Relaxed);
+            journal(&format!("WDA muet depuis ~{} s", muet * 7));
+            self.diffuseur.annoncer("WDA s'est arrêté (app WDA quittée sur l'iPhone ?) : relance…", 0);
+            match self.relancer_wda().await {
+                Ok(()) => {
+                    self.diffuseur.annoncer("WDA relancé", 3);
+                    muet = 0;
+                }
+                Err(e) => {
+                    self.diffuseur.annoncer(&format!("WDA ne repart pas ({e:#}) : nouvel essai dans 5 s"), 0);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        }
+    }
+
+    /// Redémarre l'iPhone ; la session attend son retour et repart sur le même port, avec la même adresse (V1).
+    pub async fn redemarrer(self: &Arc<Self>) -> Result<String> {
+        *self.redemarrage.lock().unwrap() = Some("redémarrage en cours".into());
+        if let Err(e) = crate::outils::redemarrer(&*self.provider).await {
+            *self.redemarrage.lock().unwrap() = None;
+            return Err(e);
+        }
+        self.diffuseur.annoncer("L'iPhone redémarre, retour dans une à deux minutes…", 0);
+        tokio::spawn(self.clone().revenir_apres_redemarrage());
+        Ok("L'iPhone redémarre".into())
+    }
+
+    async fn revenir_apres_redemarrage(self: Arc<Self>) {
+        let udid = self.o.udid.clone();
+        let id = self.iphone.id_usb;
+        // il s'éteint (60 s au plus), puis revient (5 min au plus)
+        let fin = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < fin && crate::developpeur::retrouver(&udid).await.is_some_and(|i| i.id_usb == id) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let fin = Instant::now() + Duration::from_secs(300);
+        let mut iphone = None;
+        while Instant::now() < fin {
+            if let Some(i) = crate::developpeur::retrouver(&udid).await.filter(|i| i.id_usb != id) {
+                iphone = Some(i);
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await; // lockdown répond avant que l'iPhone accepte l'image
+        // iOS refuse l'image tant que l'iPhone n'a pas été déverrouillé une fois, et sans image pas de doigt pour
+        // taper le code : un iPhone qui a un code demande une personne à ce moment-là.
+        let fin = Instant::now() + Duration::from_secs(1800);
+        let images = chemin_maison(&self.o.images);
+        while Instant::now() < fin {
+            // relu par usbmuxd à chaque tour : il a pu être rebranché
+            let i = match iphone.take() {
+                Some(i) => Some(i),
+                None => crate::developpeur::retrouver(&udid).await,
+            };
+            if let Some(i) = i
+                && i.monter_image(&images).await.is_ok()
+            {
+                break;
+            }
+            *self.redemarrage.lock().unwrap() = Some(crate::developpeur::RAISON_BFU.into());
+            journal(crate::developpeur::MESSAGE_BFU);
+            self.diffuseur.annoncer(crate::developpeur::MESSAGE_BFU, 0);
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+        self.fermer().await;
+        // la même commande, sur le même port et avec le même jeton (la dernière valeur l'emporte)
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        args.extend(["--port".into(), self.port.load(Ordering::Relaxed).to_string()]);
+        if let Some(j) = &self.jeton {
+            args.extend(["--jeton".into(), j.clone()]);
+        }
+        journal("iPhone revenu : la session repart");
+        reexecuter(args);
+    }
+
+    pub async fn infos(&self) -> Result<Value> {
+        crate::outils::infos(&*self.provider).await
+    }
+
+    pub async fn fermer(&self) {
+        self.ecrire_activite();
+        if self.o.verrouiller_a_la_fin {
+            let _ = tokio::time::timeout(Duration::from_secs(10), self.bouton("verrouiller")).await;
+        }
+        // la recopie CoreDevice arrêtée : sinon l'iPhone reste « observé », pastille allumée, appareil photo bloqué
+        if self.media_ouvert.load(Ordering::Relaxed) {
+            coredevice::arreter_tout(&*self.provider).await;
+        }
+        if self.video_wda() {
+            let _ = self.wda.reglages_video(10, 25, 100).await; // réglages par défaut de WDA
+        }
+        if !self.wda_actif() {
+            return;
+        }
+        if !self.o.garder_wda {
+            self.wda.fermer_session().await;
+            if let Some(h) = self.runner.lock().await.take() {
+                h.abort();
+            }
+            crate::garde::arreter(&self.o.udid); // un WDA gardé par une session d'avant
+        } else if let Some(h) = self.runner.lock().await.take() {
+            // le testeur doit survivre à la session : sa poignée n'est pas abandonnée
+            std::mem::forget(h);
+        }
+    }
+}
+
+/// Remplace ce processus par la même session (Unix) ; ailleurs, la quitte (la ferme la relance).
+fn reexecuter(args: Vec<String>) -> ! {
+    #[cfg(unix)]
+    if let Ok(exe) = std::env::current_exe() {
+        use std::os::unix::process::CommandExt;
+        let e = std::process::Command::new(exe).args(args).exec();
+        journal(&format!("relance impossible : {e}"));
+    }
+    #[cfg(not(unix))]
+    let _ = args;
+    std::process::exit(0)
+}
+
+pub struct Occupe<'a>(&'a std::sync::atomic::AtomicU32);
+
+impl Drop for Occupe<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn jour_local() -> String {
+    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let jours = s.div_euclid(86400);
+    // date civile depuis le nombre de jours (algorithme de H. Hinnant)
+    let z = jours + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn jeton_hasard() -> String {
+    let mut o = [0u8; 9];
+    let _ = getrandom::fill(&mut o);
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(o)
+}
+
+/// Démarre la session et sert sa page jusqu'à l'arrêt (Ctrl+C, SIGTERM de la ferme).
+pub async fn lancer(mut o: Options) -> Result<()> {
+    match o.video.as_str() {
+        "wda" | "coredevice" => {}
+        "captures" => {
+            if o.ips == 60 {
+                o.ips = 1; // une capture prend ~1 s
+            }
+        }
+        autre => bail!("la session Rust fait --video wda, coredevice ou captures ; « {autre} » reste dans ios_scrcpy.py"),
+    }
+    let video_wda = o.video == "wda";
+    let local = matches!(o.ecoute.as_str(), "127.0.0.1" | "localhost");
+    if !local && o.jeton.is_none() && !o.sans_jeton {
+        o.jeton = Some(jeton_hasard());
+    }
+    if o.jeton_equipe.is_some() && o.jeton.is_none() {
+        o.jeton = Some(jeton_hasard()); // deux rôles : le propriétaire a forcément le sien
+    }
+    // les médias à importer sont vérifiés avant de toucher l'iPhone
+    let importer = if o.importer.is_empty() { None } else { Some(crate::photos::medias_a_importer(&o.importer)?) };
+    if importer.is_some() && !video_wda {
+        bail!("--importer passe par WDA : lance-le avec --video wda");
+    }
+    // l'iPhone (il peut arriver quelques secondes après le lancement : relance USB, branchement)
+    let mut iphone = None;
+    for _ in 0..20 {
+        if let Ok(l) = scx_device::lister().await
+            && let Some(i) = l.into_iter().find(|i| i.udid == o.udid)
+        {
+            iphone = Some(i);
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let iphone = iphone.ok_or_else(|| anyhow!("iPhone {} pas branché", o.udid))?;
+    // sans mode développeur, ni image, ni WDA : activé (iPhone sans code) ou montré dans Réglages
+    let iphone = crate::developpeur::assurer_mode_developpeur(iphone).await?;
+    let provider = iphone.provider();
+    // sans image développeur, ni doigt, ni code tapé sur un iPhone verrouillé
+    match iphone.monter_image(&chemin_maison(&o.images)).await {
+        Ok(true) => journal("image développeur montée"),
+        Ok(false) => {}
+        // avant le premier déverrouillage (redémarré), rien ne marchera par USB : on le dit tout de suite
+        Err(e) if crate::developpeur::signe_bfu(&format!("{e:#} {e:?}")) => bail!(crate::developpeur::MESSAGE_BFU),
+        Err(e) => journal(&format!("image développeur : {e:#}")),
+    }
+    let (diffuseur, demandes) = Diffuseur::nouveau();
+    let wda = Wda::nouveau(provider.clone());
+    let activite: Value = std::fs::read(dossier_config().join(format!("activite-{}.json", o.udid)))
+        .ok()
+        .and_then(|t| serde_json::from_slice(&t).ok())
+        .unwrap_or(json!({}));
+    let echelle = o.echelle.unwrap_or(if o.h264 { 100 } else { 75 });
+    let s = Arc::new(Session {
+        iphone,
+        provider: provider.clone(),
+        wda,
+        diffuseur: diffuseur.clone(),
+        doigt: Mutex::new(None),
+        titre: String::new(),
+        echelle,
+        dernier_code: Mutex::new(None),
+        touches_invisibles: AtomicBool::new(false),
+        wda_vu: Mutex::new((None, false)),
+        derniere_activite: Mutex::new(None),
+        pages_vues: Mutex::new(HashMap::new()),
+        pleine: AtomicBool::new(true),
+        runner: tokio::sync::Mutex::new(None),
+        wda_douteux: Arc::new(AtomicBool::new(false)),
+        occupe: std::sync::atomic::AtomicU32::new(0),
+        relance: tokio::sync::Mutex::new(()),
+        jeton: o.jeton.clone(),
+        jeton_equipe: o.jeton_equipe.clone(),
+        activite: Mutex::new(activite),
+        maitre: crate::maitre::Maitre::default(),
+        redemarrage: Mutex::new(None),
+        port: std::sync::atomic::AtomicU16::new(o.port),
+        ips: std::sync::atomic::AtomicU32::new(o.ips),
+        ips_cache: std::sync::atomic::AtomicU32::new(o.ips_cache),
+        wda_actif: AtomicBool::new(video_wda),
+        ecran: Arc::new(Ecran::nouveau(provider.clone())),
+        // en mode coredevice, le son est ouvert d'abord et gardé (Xcode appaire vidéo et son) ; sinon à la demande
+        son: Son::nouveau(provider.clone(), o.video == "coredevice", |t| journal(&t)),
+        media_ouvert: AtomicBool::new(o.video == "coredevice"),
+        o: o.clone(),
+    });
+    // iOS 27 et plus : les touches du code sont invisibles pour WDA, on le sait dès le départ
+    let fiche = s.iphone.infos().await.ok();
+    if let Some(i) = &fiche
+        && i.ios.split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 27)
+    {
+        s.touches_invisibles.store(true, Ordering::Relaxed);
+    }
+    if o.video == "coredevice" {
+        coredevice::verifier(&*provider).await?;
+    }
+    if video_wda {
+        // 1. le doigt d'abord (le code peut être demandé pour autoriser XCTest), 2. WDA, 3. le doigt refait
+        if !o.lecture_seule
+            && let Err(e) = s.refaire_doigt().await
+        {
+            journal(&format!("doigt HID pas prêt avant WDA : {e:#}"));
+        }
+        s.demarrer_wda().await?;
+    }
+    // hors mode wda, WDA (--avec-wda) ne part qu'après la première image, et le doigt est refait derrière lui
+    s.refaire_doigt().await.context("doigt HID")?;
+    journal("doigt HID prêt");
+    // le nom donné à l'iPhone (Réglages › Général › Informations), comme la session Python
+    let titre = match (o.titre.clone(), fiche.map(|i| i.nom).filter(|n| !n.is_empty())) {
+        (Some(t), _) | (None, Some(t)) => t,
+        (None, None) if video_wda => s.wda.nom().await,
+        (None, None) => format!("iPhone {}", &o.udid[o.udid.len().saturating_sub(6)..]),
+    };
+    // SAFETY de logique : le titre est fixé une fois, avant que le serveur ne le lise
+    let s = {
+        let mut s = Arc::try_unwrap(s).map_err(|_| anyhow!("session partagée trop tôt"))?;
+        s.titre = titre.clone();
+        Arc::new(s)
+    };
+    if let Some(chemins) = importer {
+        // comme la V1 (--importer) : les médias dans la pellicule, puis on quitte
+        let r = {
+            let _occupe = s.occuper();
+            crate::photos::importer_dans_photos(&s.wda, &*provider, &chemins, |_, m| println!("{m}")).await
+        };
+        s.fermer().await;
+        return r.map(|_| ()).context("Import dans Photos");
+    }
+    if let Some(l) = &o.suiveurs {
+        s.maitre.regler(&l.split(',').filter(|a| !a.trim().is_empty()).map(crate::maitre::adresse_session).collect::<Vec<_>>());
+    }
+    match o.video.as_str() {
+        "wda" => {
+            if let Err(e) = s.wda.reglages_video(o.ips, o.qualite, echelle).await {
+                s.wda_douteux.store(true, Ordering::Relaxed);
+                journal(&format!("réglages vidéo de WDA refusés ({e:#}) : la surveillance de WDA prend le relais"));
+            }
+            let reglages = video::Reglages {
+                debit: (o.debit.unwrap_or(6.0) * 1e6) as u64,
+                echelle,
+                debit_vignette: (o.debit_cache.or(o.debit).unwrap_or(6.0) * 1e6) as u64,
+                echelle_vignette: o.echelle_cache.unwrap_or(echelle),
+            };
+            // H.264 du fork, ou MJPEG si demandé ou si le WDA n'est pas le fork
+            tokio::spawn(video::source_wda(provider.clone(), diffuseur.clone(), demandes, reglages, o.h264, s.wda_douteux.clone(), |t| journal(&t)));
+        }
+        "coredevice" => {
+            // le son d'abord, sur le même identifiant : la vidéo seule est servie en client de second rang
+            s.son.demarrer();
+            if !s.son.attendre_ouverture(Duration::from_secs(8)).await {
+                journal("son CoreDevice pas ouvert : la vidéo part seule");
+            }
+            tokio::spawn(coredevice::source(provider.clone(), diffuseur.clone(), demandes, s.son.session, |t| journal(&t)));
+        }
+        _ => {
+            tokio::spawn(captures::source(s.ecran.clone(), diffuseur.clone(), demandes, o.ips as f64, |t| journal(&t)));
+        }
+    }
+    if !video_wda && o.avec_wda {
+        tokio::spawn(s.clone().wda_apres_premiere_image());
+    }
+    tokio::spawn(s.clone().surveiller());
+    {
+        let s = s.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                if s.diffuseur.spectateurs().2 > 0 {
+                    s.noter("secondes", "proprietaire", 30);
+                }
+                s.ecrire_activite();
+            }
+        });
+    }
+    let quoi = match o.video.as_str() {
+        "wda" if o.h264 => "vidéo WDA (H.264 encodé par l'iPhone)",
+        "wda" => "vidéo WDA (MJPEG)",
+        "coredevice" => "vidéo CoreDevice (HEVC du service d'affichage)",
+        _ => "captures CoreDevice (~1 i/s)",
+    };
+    println!("{titre} : {quoi}, contrôle HID. Session Rust.");
+    let (ecouteur, port) = crate::serveur::ecouter(&o.ecoute, o.port).await?;
+    s.port.store(port, Ordering::Relaxed);
+    if !local {
+        println!("Ouvert au réseau sur le port {port}");
+    }
+    println!("http://127.0.0.1:{port}/  (Ctrl+C pour quitter)");
+    let serveur = tokio::spawn(crate::serveur::servir(ecouteur, s.clone()));
+    // arrêt propre : SIGTERM (la ferme) ou Ctrl+C
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+            r = serveur => { if let Ok(Err(e)) = r { journal(&format!("serveur arrêté : {e:#}")); } }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            r = serveur => { if let Ok(Err(e)) = r { journal(&format!("serveur arrêté : {e:#}")); } }
+        }
+    }
+    s.fermer().await;
+    journal("Fermé.");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        o: super::Options,
+    }
+
+    /// La ligne de commande que la ferme passe à une session (options répétées comprises)
+    #[test]
+    fn options_de_la_ferme() {
+        let c = Cli::try_parse_from([
+            "scx", "-u", "UDID", "--sans-fenetre", "--ecoute", "0.0.0.0", "--port", "8703", "--jeton", "j", "--video", "wda",
+            "--bundle", "b", "--tunnel-port", "60105", "--garder-wda", "--verrouiller-a-la-fin", "--h264", "--ips-cache", "1",
+            "--echelle-cache", "10", "--debit-cache", "1.5", "--port-wda", "8103", "--port-video", "9103", "--video", "wda",
+        ])
+        .expect("options acceptées");
+        assert_eq!(c.o.port, 8703);
+        assert_eq!(c.o.echelle_cache, Some(10));
+        assert!(c.o.garder_wda && c.o.h264);
+    }
+}
