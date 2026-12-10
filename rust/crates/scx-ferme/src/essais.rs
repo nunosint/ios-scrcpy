@@ -542,6 +542,11 @@ async fn etats_recherche_debranche_panne_apple_ferme() {
     *chef.branches.lock().unwrap() = Some(HashSet::new());
     t.ouvrir();
     tokio::spawn(t.clone().boucle(chef.clone()));
+    // jamais vu depuis le démarrage de la ferme : débranché tout de suite, pas « recherche »
+    assert!(attendre(Duration::from_secs(3), || etat_de(&t).0 == "débranché").await, "jamais vu : débranché d'emblée");
+    t.vu_usb.store(true, std::sync::atomic::Ordering::Relaxed);
+    t.etat.lock().unwrap().etat = "prêt".into();
+    t.etat.lock().unwrap().absent_depuis = None;
     assert!(attendre(Duration::from_secs(3), || etat_de(&t).0 == "recherche").await, "absent depuis peu : on attend (USB qui clignote)");
 
     t.etat.lock().unwrap().absent_depuis = Some(il_y_a(GRACE_USB.as_secs() + 1));

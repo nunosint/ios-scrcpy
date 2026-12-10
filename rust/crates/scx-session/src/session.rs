@@ -271,7 +271,15 @@ impl Session {
                 // réveil, glissé vers le haut (iPhone sans bouton), puis le code s'il est connu
                 hid.bouton("accueil").await?;
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                hid.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.96, x2: 0.5, y2: 0.45, ms: 200 })?;
+                let home = self.bouton_home.load(Ordering::Relaxed);
+                if home {
+                    // « Appuyez sur le bouton principal pour déverrouiller » : le 1er appui allume, le 2e ouvre
+                    // « Touch ID / Utiliser le code »
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    hid.bouton("accueil").await?;
+                } else {
+                    hid.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.96, x2: 0.5, y2: 0.45, ms: 200 })?;
+                }
                 let code = code_iphone();
                 // pas deux codes en 10 s : des clics répétés sur un mauvais code finiraient par bloquer l'iPhone
                 let recent = self.dernier_code.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
@@ -279,9 +287,9 @@ impl Session {
                     return Ok(());
                 }
                 *self.dernier_code.lock().unwrap() = Some(Instant::now());
-                // Touch ID : le glissé ouvre « Touch ID / Utiliser le code » ; on touche « Utiliser le code »
+                // Touch ID : on touche « Utiliser le code »
                 // pour avoir le pavé (sans effet si le pavé est déjà là ou si l'iPhone était ouvert)
-                if self.bouton_home.load(Ordering::Relaxed) {
+                if home {
                     tokio::time::sleep(Duration::from_millis(700)).await;
                     hid.envoyer(Ordre::Poser(0.5, 0.585))?;
                     tokio::time::sleep(Duration::from_millis(60)).await;

@@ -237,7 +237,12 @@ function contenu(frame) {
   const L = frame.displayWidth, H = frame.displayHeight;
   if (CONFIG.rogner === 'non') return [L, H, L, H];
   if (Array.isArray(CONFIG.rogner)) return [Math.min(L, CONFIG.rogner[0]), Math.min(H, CONFIG.rogner[1]), L, H];
-  if (utileCache && utileCache[2] === L && utileCache[3] === H && performance.now() - utileMesureA < 1500)
+  // Pendant un mouvement, l'iPhone envoie parfois l'écran réduit en haut à gauche, le reste noir (vu sous WebKit,
+  // dans l'app) : cette image-là est mesurée seule, et sa mesure n'entre ni dans le cache ni dans la médiane
+  // (gardée, elle zoomait ×2 les images pleines qui suivent, jusqu'au mouvement suivant).
+  const reduite = imageReduite(frame);
+  if (!reduite && utileCache && utileCache[2] === L && utileCache[3] === H && utileCache[0] >= L * 0.9 && utileCache[1] >= H * 0.9
+      && performance.now() - utileMesureA < 1500)
     return utileCache;
   let l = L, h = H;
   try {
@@ -267,6 +272,7 @@ function contenu(frame) {
     }
     l = L; h = H;
   }
+  if (l < L * 0.9 && h < H * 0.9) return [l, h, L, H];
   // La médiane des dernières mesures : ni le bruit de l'encodeur dans le noir (qui agrandit), ni un écran
   // momentanément sombre en bas (qui rétrécit) ne font bouger l'affichage.
   const t = performance.now();
@@ -282,6 +288,18 @@ function contenu(frame) {
   return utileCache;
 }
 
+// Image réduite : le quart bas-droit (hors des bandes de bord) presque entièrement noir
+const sondeReduite = document.createElement('canvas'); sondeReduite.width = 24; sondeReduite.height = 52;
+const sondeReduiteCtx = sondeReduite.getContext('2d', { willReadFrequently: true });
+function imageReduite(frame) {
+  try {
+    sondeReduiteCtx.drawImage(frame, 0, 0, 24, 52);
+    const d = sondeReduiteCtx.getImageData(14, 30, 8, 18).data;
+    let noirs = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 18 && d[i + 1] < 18 && d[i + 2] < 18) noirs++;
+    return noirs / (d.length / 4) > 0.97;
+  } catch (e) { return false; }
+}
 let rognageCache = null, rognageA = 0, rognageVu = undefined;
 function rognage(frame, utileL, utileH) {
   // Mesuré sur chaque image (petite copie de 80 px) : quand l'écran se fige, CoreDevice n'envoie plus qu'une
