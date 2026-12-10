@@ -1,4 +1,4 @@
-//! La vidéo HEVC de l'iPhone par le DisplayService de CoreDevice (celui de « View Screen » dans Xcode ; iOS 26+,
+//! La vidéo HEVC de l'iPhone par le DisplayService de CoreDevice (celui de « View Screen » dans Xcode ; iOS 27+,
 //! image développeur montée), sans pymobiledevice3 : tunnel CoreDevice en espace utilisateur, offre de
 //! négociation, RTP reçu en UDP dans le tunnel, RTCP renvoyé (rapports chaque seconde, PLI pour une image clef).
 //!
@@ -135,17 +135,17 @@ pub async fn ouvrir(t: &mut Tunnel, genre: Genre, session: uuid::Uuid) -> Result
     Ok(Media { udp, port_iphone, nous, iphone, _service: service })
 }
 
-/// Le service d'affichage peut-il filmer cet iPhone ? (iOS 26+, image développeur de la même version)
+/// Le service d'affichage peut-il filmer cet iPhone ? (iOS 27+, image développeur de la même version)
 pub async fn verifier(provider: &dyn IdeviceProvider) -> Result<()> {
     let mut t = tokio::time::timeout(Duration::from_secs(30), doigt::tunnel(provider)).await.map_err(|_| anyhow!("tunnel : pas de réponse"))??;
     if !t.rsd.services.contains_key(SERVICE) {
-        bail!("service d'affichage de CoreDevice absent : il faut iOS 26+ et l'image développeur de la même version d'iOS");
+        bail!("service d'affichage de CoreDevice absent : il faut iOS 27+ et l'image développeur de la même version d'iOS");
     }
     let mut s = doigt::relier::<DisplayServiceClient<Rw>>(&mut t).await.context("service d'affichage de CoreDevice")?;
     let info = tokio::time::timeout(Duration::from_secs(15), s.get_media_support_info_action()).await.map_err(|_| anyhow!("service d'affichage : pas de réponse"))?;
     let info = info.map_err(erreur_lisible)?;
     if !format!("{info:?}").contains("Primary video display") {
-        bail!("pas de flux vidéo CoreDevice sur cet iPhone (son service d'affichage n'offre aucune fonctionnalité avant iOS 26) : utilise --video wda");
+        bail!("pas de flux vidéo CoreDevice sur cet iPhone (son service d'affichage n'offre pas de vidéo avant iOS 27) : utilise --video wda");
     }
     Ok(())
 }

@@ -153,6 +153,9 @@ pub struct Telephone {
     /// Relevé USB (mesures.rs) : modèle, iOS, batterie, température, santé
     mesures: Mutex<Value>,
     dernier_test: Mutex<Value>,
+    /// Son service d'affichage n'offre pas de flux CoreDevice (vu sur un iPhone 12 mini en iOS 26.6) : comme avant
+    /// iOS 27, WDA s'il est signé, sinon des captures. Remis à zéro au redémarrage de la ferme.
+    sans_flux_coredevice: std::sync::atomic::AtomicBool,
 }
 
 struct Etat {
@@ -551,6 +554,7 @@ impl Chef {
             ecran: tokio::sync::Mutex::new(()),
             mesures: Mutex::new(json!({})),
             dernier_test: Mutex::new(Value::Null),
+            sans_flux_coredevice: std::sync::atomic::AtomicBool::new(false),
             nom: Mutex::new(nom),
             udid,
             port_voulu: port,
@@ -1462,7 +1466,7 @@ impl Telephone {
     }
 
     fn resume(&self, chef: &Chef) -> Value {
-        // celle que la session reçoit vraiment (CoreDevice remplacé sous iOS 26), calculée avant les verrous
+        // celle que la session reçoit vraiment (CoreDevice remplacé sous iOS 27), calculée avant les verrous
         let video = self.video_effective(chef);
         let moteur = self.moteur(chef).nom();
         let e = self.etat.lock().unwrap();
@@ -1484,6 +1488,8 @@ impl Telephone {
             // WDA signé pour cet iPhone (null : inconnu) ; signature en cours chez Apple
             "signe": chef.wda_couvre(&self.cle),
             "signature_en_cours": chef.attente_apple.lock().unwrap().contains_key(&self.cle),
+            // CoreDevice essayé sur cet iPhone, sans flux vidéo (iOS 26) : l'app le grise
+            "sans_flux_coredevice": self.sans_flux_coredevice.load(std::sync::atomic::Ordering::Relaxed),
         })
     }
 
@@ -1611,17 +1617,22 @@ impl Telephone {
     /// Mode vidéo retenu : celui du téléphone, sinon celui de la ferme.
     fn video_effective(&self, chef: &Chef) -> String {
         let video = self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut());
-        // Flux CoreDevice : seulement à partir d'iOS 26 (iPhone XR en 18.7 : « pas de flux vidéo CoreDevice »).
+        // Flux CoreDevice : seulement à partir d'iOS 27 (iPhone XR en 18.7, iPhone 12 mini en 26.6 : « pas de flux vidéo
+        // CoreDevice » ; le même 12 mini en 27.2 filme).
         // Version connue plus ancienne : WDA s'il y a un WDA signé, sinon des captures.
         // WDA seulement pour un iPhone que son profil couvre (signé) : sinon CoreDevice, qui marche sans signature
-        // (iOS 26 ou plus), ou des captures ; il repasse en WDA une fois signé (signature::suivre le relance).
+        // (iOS 27 ou plus), ou des captures ; il repasse en WDA une fois signé (signature::suivre le relance).
         let signe = chef.wda_couvre(&self.cle) != Some(false);
-        let ios26 = self.ios_majeur().map(|n| n >= 26);
-        if video == "coredevice" && ios26 == Some(false) {
+        let ios27 = if self.sans_flux_coredevice.load(std::sync::atomic::Ordering::Relaxed) {
+            Some(false)
+        } else {
+            self.ios_majeur().map(|n| n >= 27)
+        };
+        if video == "coredevice" && ios27 == Some(false) {
             return if signe && scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda).is_ok() { "wda" } else { "captures" }.into();
         }
         if video == "wda" && !signe {
-            return if ios26 == Some(true) { "coredevice" } else { "captures" }.into();
+            return if ios27 == Some(true) { "coredevice" } else { "captures" }.into();
         }
         video
     }
@@ -1878,6 +1889,8 @@ impl Telephone {
                 continue;
             }
             if chef.branche(&self.cle) == Some(false) {
+                // débranché ou redémarré (mise à jour d'iOS…) : CoreDevice sera réessayé à son retour
+                self.sans_flux_coredevice.store(false, std::sync::atomic::Ordering::Relaxed);
                 let absent = *self.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
                 if absent.elapsed() >= GRACE_USB {
                     self.regler("débranché", "absent de l'USB : s'il vient de redémarrer, déverrouille-le une fois avec le code (iOS coupe l'USB avant) ; sinon rebranche-le (câble, hub)");
@@ -2009,6 +2022,11 @@ impl Telephone {
                 Some(_) => format!("arrêtée au démarrage : {}", self.derniere_ligne(statut)),
             };
             self.tuer(&mut enfant, false).await;
+            // CoreDevice sans flux sur cet iPhone : pas une panne, on repart tout de suite sans lui
+            if cause.contains("pas de flux vidéo CoreDevice") && !self.sans_flux_coredevice.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                chef.noter(&self.nom(), "pas de flux CoreDevice sur cet iPhone", &format!("session relancée en {}", self.video_effective(chef)));
+                return;
+            }
             self.echec(chef, &cause);
             return;
         }
@@ -2046,6 +2064,8 @@ impl Telephone {
                 return;
             }
             if chef.branche(&self.cle) == Some(false) {
+                // débranché ou redémarré (mise à jour d'iOS…) : CoreDevice sera réessayé à son retour
+                self.sans_flux_coredevice.store(false, std::sync::atomic::Ordering::Relaxed);
                 let absent = *self.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
                 // dit tout de suite (l'app l'affiche), sans attendre que la session se taise
                 self.regler("débranché", "plus sur l'USB : rebranche-le, ou déverrouille-le avec le code s'il redémarre ; il repart seul");

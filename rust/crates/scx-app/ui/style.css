@@ -1056,3 +1056,4 @@ main::-webkit-scrollbar { display: none; width: 0; }
 .menu-ctx .infos-tel b { font-weight: 500; color: var(--txt-2, var(--txt)); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-ctx .infos-tel .udid { font-family: ui-monospace, Menlo, monospace; font-size: 10px; }
 .menu-ctx .infos-tel .warn { color: var(--warn); font-weight: 700; }
+
