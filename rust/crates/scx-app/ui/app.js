@@ -89,7 +89,7 @@ const etat = {
   vue: "flotte", machine: null, tel: null, arrivee: null, etape: 0,
   flotte: [], lu: false, apple: null, appleErreur: null, appleLu: 0, outils: null,
   vignettes: {}, infos: {}, tests: {}, occupe: {}, tuto: { os: "mac", compte: "avec" },
-  directs: {}, sourcesDirect: {}, sombre: {}, relueSombre: {}, cliches: {}, directCartes: localStorage.getItem("directCartes") !== "non", directEnCours: {},
+  directs: {}, sourcesDirect: {}, sombre: {}, relueSombre: {}, sombreDirect: {}, cliches: {}, directCartes: localStorage.getItem("directCartes") !== "non", directEnCours: {},
   cle: { chemin: "", id: "", emetteur: "", resultat: null, erreur: null, verif: false },
   renommage: null,
   notifier: JSON.parse(localStorage.getItem("notifier") || "[]"),
@@ -205,7 +205,7 @@ let navFige = 0;
 function listeNav(k, tels, avecMachine) {
   const ligne = (t) => `<a class="tel-nav ${etat.vue === "tel" && etat.machine === t.machine && etat.tel === t.nom ? "actif" : ""}" data-m="${esc(t.machine)}" data-tel="${esc(t.nom)}" title="${esc(t.nom)}${avecMachine ? " · " + esc(t.machine) : ""} · ${esc(libelle(t))}"><span class="pt ${ton(t)}"></span><span class="nom-nav">${esc(t.nom)}</span></a>`;
   const vus = pref("masquerAttente") ? tels.filter((t) => !enAttente(t)) : tels, caches = tels.length - vus.length;
-  return `<div class="sous-nav ${ouvertNav(k) ? "ouvert" : ""}" data-groupe="${esc(k)}"><div>${vus.length ? vus.map(ligne).join("") : caches ? "" : `<span class="vide-nav">Aucun iPhone</span>`}${caches ? `<span class="vide-nav caches-nav">${ic("oeil")}${caches} non monté${caches > 1 ? "s" : ""} masqué${caches > 1 ? "s" : ""}</span>` : ""}</div></div>`;
+  return `<div class="sous-nav ${ouvertNav(k) ? "ouvert" : ""}" data-groupe="${esc(k)}"><div>${vus.length ? vus.map(ligne).join("") : caches ? "" : `<span class="vide-nav">Aucun iPhone</span>`}${caches ? `<span class="vide-nav caches-nav" title="${caches} iPhone${caches > 1 ? "s" : ""} non monté${caches > 1 ? "s" : ""} masqué${caches > 1 ? "s" : ""}">${ic("oeil")}${caches} masqué${caches > 1 ? "s" : ""}</span>` : ""}</div></div>`;
 }
 const fleche = (k) => `<button class="deplier ${ouvertNav(k) ? "ouvert" : ""}" data-deplier="${esc(k)}" title="Afficher les iPhones" aria-label="Afficher les iPhones">${ic("chevron")}</button>`;
 // L'entrée active visible : un iPhone dans un groupe replié ne compte pas, sa machine (ou la flotte) le remplace
@@ -707,7 +707,7 @@ function teteTel(t) {
     ? `<button class="btn" data-g="verrouiller" ${pret && !etat.occupe[cle + "verrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "verrouiller"] ? ic("relance", "tourne") : ic("cadenas")}Verrouiller</button>`
     : `<button class="btn bleu" data-g="deverrouiller" ${pret && !etat.occupe[cle + "deverrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "deverrouiller"] ? ic("relance", "tourne") : ic("ouvert")}Déverrouiller</button>`;
   return `<div class="entete entete-tel" data-tauri-drag-region><div class="titre-tel" data-tauri-drag-region>${titre}</div>
-    <div class="actions-flotte"><div class="groupe-affichage">${selecteurTel(t)}</div>${boutonSigner(t)}${verrou}${pastilleEnCours(t.machine)}</div></div>`;
+    <div class="actions-flotte">${boutonSigner(t)}<div class="groupe-affichage">${selecteurTel(t)}</div>${verrou}${pastilleEnCours(t.machine)}</div></div>`;
 }
 function gaucheTel(t) {
   const cle = t.machine + "/" + t.nom;
@@ -722,9 +722,28 @@ function gaucheTel(t) {
   // Rayon des coins de l'écran rapporté à sa largeur, selon le modèle (points Apple : rayon / largeur)
   const mod = (t.mesures || {}).modele || "";
   const coin = /^iPhone1[3-4],1$/.test(mod) ? 44 / 375 : /^iPhone1[5-7],/.test(mod) ? 55 / 393 : /^iPhone1[0-2],|^iPhone8,|^iPhone9,/.test(mod) ? 39 / 375 : 47.33 / 390;
-  return `<div class="cadre" style="--coin:${coin.toFixed(4)}" data-cle="${esc(cle)}" data-url="${esc(url || "")}">${lat("vol-plus", "bouton", "Volume +", "volumeUp")}${lat("vol-moins", "bouton", "Volume −", "volumeDown")}${lat("lateral", "verrouiller", "Bouton latéral : verrouiller")}<div class="vitre">${ecran}${pret && url && etat.cliches[cle] ? `<img class="cliche" src="${etat.cliches[cle]}" alt="" draggable="false">` : ""}<div class="voile" ${pret && url ? "" : "hidden"}><span class="rond-attente"></span><span class="texte">Connexion à l'écran…</span></div><div class="panne" hidden>${ic("alerte")}<b></b><p></p><button class="btn" data-reessayer>Réessayer</button></div><div class="eteint-direct" hidden>${ic("cadenas")}<b>Écran éteint</b><p>L'iPhone est en veille. Allume-le pour voir son écran.</p><button class="btn" data-g="deverrouiller">${ic("ouvert")}Déverrouiller</button></div></div></div>
+  // iPhone à bouton home (SE, 8 et avant) : écran 16/9, écouteur en haut, bouton home cliquable en bas
+  const home = aBoutonHome(mod);
+  const face = home ? `<i class="ecouteur"></i><button class="home-tel" data-home-tel title="Accueil (double clic : apps ouvertes)" aria-label="Accueil" ${pret ? "" : "disabled"}></button>` : "";
+  return `<div class="cadre ${home ? "a-home" : ""}" style="--coin:${coin.toFixed(4)}" data-cle="${esc(cle)}" data-url="${esc(url || "")}">${face}${lat("vol-plus", "bouton", "Volume +", "volumeUp")}${lat("vol-moins", "bouton", "Volume −", "volumeDown")}${lat("lateral", "verrouiller", "Bouton latéral : verrouiller")}<div class="vitre">${ecran}${pret && url && etat.cliches[cle] ? `<img class="cliche" src="${etat.cliches[cle]}" alt="" draggable="false">` : ""}<div class="voile" ${pret && url ? "" : "hidden"}><span class="rond-attente"></span><span class="texte">Connexion à l'écran…</span></div><div class="panne" hidden>${ic("alerte")}<b></b><p></p><button class="btn" data-reessayer>Réessayer</button></div><div class="eteint-direct" hidden>${ic("cadenas")}<b>Écran éteint</b><p>L'iPhone est en veille. Allume-le pour voir son écran.</p><button class="btn" data-g="deverrouiller">${ic("ouvert")}Déverrouiller</button></div></div></div>
     <div class="boutons-tel">${b("bouton", "apps", "Apps (sélecteur)", "apps")}${b("bouton", "maison", "Accueil", "accueil")}${etat.sombre[cle] === false ? b("verrouiller", "cadenas", "Verrouiller") : b("deverrouiller", "ouvert", "Déverrouiller")}</div>`;
 }
+// iPhone à bouton home et Touch ID d'après son modèle : 5s à 8 Plus, SE 1re à 3e génération (iPhone10,3/10,6 : X)
+function aBoutonHome(mod) {
+  const m = /^iPhone(\d+),(\d+)$/.exec(mod || "");
+  if (!m) return false;
+  const [maj, min] = [+m[1], +m[2]];
+  return (maj >= 6 && maj <= 9) || (maj === 10 && min !== 3 && min !== 6) || (maj === 12 && min === 8) || (maj === 14 && min === 6);
+}
+// Bouton home du cadre : un clic, l'accueil ; deux clics, les apps ouvertes
+let clicHome = null;
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-home-tel]");
+  if (!b || b.disabled) return;
+  e.stopPropagation();
+  if (clicHome) { clearTimeout(clicHome); clicHome = null; return faireGeste(etat.machine, etat.tel, "bouton", { nom: "apps" }); }
+  clicHome = setTimeout(() => { clicHome = null; faireGeste(etat.machine, etat.tel, "bouton", { nom: "accueil" }); }, 280);
+});
 // Les sources de l'image proposées par ios-scrcpy, téléphone par téléphone
 const MODES_VIDEO = [
   ["wda", "WDA", "Vidéo H.264 encodée par l'iPhone. Le pilotage passe par WDA."],
@@ -758,7 +777,7 @@ async function choisirVideo(mode, t = trouverTel(etat.machine, etat.tel)) {
   etat.occupe[cle + "video"] = mode; rendre();
   try {
     await invoke("video", { machine: t.machine, tel: t.nom, mode });
-    delete etat.directs[cle]; delete etat.sourcesDirect[cle]; delete etat.sombre[cle];
+    delete etat.directs[cle]; delete etat.sourcesDirect[cle]; delete etat.sombre[cle]; delete etat.sombreDirect[cle];
     toast(`${t.nom} : image par ${MODES_VIDEO.find((m) => m[0] === mode)[1]}`);
   } catch (e) { toast(String(e), 7000); }
   etat.occupe[cle + "video"] = false;
@@ -1808,7 +1827,11 @@ window.addEventListener("message", (e) => {
     // (la capture de WDA reste juge : le direct se trompe sur un écran figé), 5 s au plus souvent par carte
     if (typeof e.data.scx_sombre === "boolean") {
       const cle = carte.dataset.m + "/" + carte.dataset.tel, v = etat.vignettes[cle];
-      if (v && v.sombre !== e.data.scx_sombre && Date.now() - (etat.relueSombre[cle] || 0) > 5000) {
+      etat.sombreDirect[cle] = e.data.scx_sombre;
+      // hors WDA, le direct est seul juge : on l'applique tout de suite
+      if (sombreDuDirect(cle) !== null && v && v.sombre !== e.data.scx_sombre && !(e.data.scx_sombre && Date.now() - (etat.allumeA[cle] || 0) < 8000)) {
+        v.sombre = e.data.scx_sombre; etat.sombre[cle] = e.data.scx_sombre; rendre();
+      } else if (v && v.sombre !== e.data.scx_sombre && Date.now() - (etat.relueSombre[cle] || 0) > 5000) {
         etat.relueSombre[cle] = Date.now();
         lireVignette(carte.dataset.m, carte.dataset.tel);
       }
@@ -1839,6 +1862,8 @@ window.addEventListener("message", (e) => {
     return;
   }
   if (typeof e.data.scx_sombre === "boolean") {
+    const tv = trouverTel(etat.machine, etat.tel);
+    if (tv) etat.sombreDirect[tv.machine + "/" + tv.nom] = e.data.scx_sombre;
     return marquerSombre(e.data.scx_sombre);
   }
   if (typeof e.data.scx_etat !== "string") return;
@@ -2213,7 +2238,7 @@ async function lireVignette(machine, nom) {
   vignettesEnCours[cle] = true;
   try {
     const src = await invoke("vignette", { machine, tel: nom });
-    const sombre = await estSombre(src);
+    const sombre = sombreDuDirect(cle) ?? (await estSombre(src));
     etat.sombre[cle] = sombre && Date.now() - (etat.allumeA[cle] || 0) < 8000 ? false : sombre;
     const avant = etat.vignettes[cle];
     etat.vignettes[cle] = { src, t: Date.now(), sombre };
@@ -2221,6 +2246,13 @@ async function lireVignette(machine, nom) {
     if (img && avant && avant.sombre === sombre) img.src = src; else rendre();
   } catch (e) { /* pas prêt */ }
   vignettesEnCours[cle] = false;
+}
+// Hors WDA, la capture vient de CoreDevice, qui rend l'écran d'accueil même écran éteint : seul le direct
+// (noir quand l'écran dort) dit vrai. null : pas de direct, on juge la capture.
+function sombreDuDirect(cle) {
+  const t = trouverTel(...cle.split(/\/(.*)/s).slice(0, 2));
+  if (!t || !["coredevice", "quicktime", "captures"].includes(t.video)) return null;
+  return typeof etat.sombreDirect[cle] === "boolean" ? etat.sombreDirect[cle] : null;
 }
 // Écran éteint : la capture est presque noire (iOS 27 ne dit pas à WDA s'il est verrouillé).
 function estSombre(src) {
