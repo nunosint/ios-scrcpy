@@ -290,12 +290,13 @@ impl Session {
                 // Touch ID : on touche « Utiliser le code »
                 // pour avoir le pavé (sans effet si le pavé est déjà là ou si l'iPhone était ouvert)
                 if home {
-                    // l'invite Touch ID est en place ~350 ms après le 2e appui ; le pavé ~300 ms après la touche
+                    // l'invite Touch ID est en place ~350 ms après le 2e appui ; le pavé finit d'apparaître ~600 ms
+                    // après la touche : à 300 ms, les premiers chiffres se perdaient (code faux, essai compté)
                     tokio::time::sleep(Duration::from_millis(380)).await;
                     hid.envoyer(Ordre::Poser(0.5, 0.585))?;
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     hid.envoyer(Ordre::Lever(Some((0.5, 0.585))))?;
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    tokio::time::sleep(Duration::from_millis(700)).await;
                 }
                 let mut touches = None;
                 if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
