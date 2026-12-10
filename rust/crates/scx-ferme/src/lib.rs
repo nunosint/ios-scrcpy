@@ -2040,6 +2040,13 @@ impl Telephone {
                 chef.noter(&self.nom(), "pas de flux CoreDevice sur cet iPhone", &format!("session relancée en {}", self.video_effective(chef)));
                 return;
             }
+            // pas encore appairé avec ce serveur (« Se fier » pas touché, ou touché à l'instant) : pas une panne,
+            // on réessaie toutes les 3 s au lieu de reculer jusqu'à une minute
+            if pas_appaire(&cause) {
+                self.regler("recherche", "touche « Se fier » sur l'iPhone (déverrouille-le d'abord), puis tape le code");
+                self.pause(Duration::from_secs(3)).await;
+                return;
+            }
             self.echec(chef, &cause);
             return;
         }
@@ -2171,3 +2178,9 @@ pub fn verifier(reglages: &Reglages) -> Result<()> {
 }
 
 pub use chemin_maison as chemin;
+
+/// L'iPhone n'est pas (encore) appairé avec ce serveur : usbmuxd n'a pas son dossier d'appairage.
+pub(crate) fn pas_appaire(cause: &str) -> bool {
+    let c = cause.to_lowercase();
+    c.contains("pairrecorddata") || c.contains("pair record") || c.contains("invalidhostid")
+}

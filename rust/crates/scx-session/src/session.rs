@@ -333,7 +333,11 @@ impl Session {
             "verrouiller" => {
                 *self.dernier_code.lock().unwrap() = None;
                 if !self.wda_actif() {
-                    // sans WDA, on ne sait pas si l'écran est déjà éteint : un seul appui
+                    // sans WDA : la capture CoreDevice (0,1 s) dit si l'écran est déjà éteint. Un appui à
+                    // l'aveugle rallumait un écran éteint.
+                    if self.ecran_eteint_coredevice().await == Some(true) {
+                        return Ok(());
+                    }
                     return hid.bouton("verrouiller").await;
                 }
                 // un appui sur le bouton latéral d'un iPhone déjà éteint le rallumerait
@@ -370,6 +374,13 @@ impl Session {
     /// Les images par seconde à demander à WDA maintenant : pleine cadence si une page regarde, sinon vignette.
     pub fn cadence_du_moment(&self) -> u32 {
         if self.pleine.load(Ordering::Relaxed) { self.ips.load(Ordering::Relaxed) } else { self.ips_cache.load(Ordering::Relaxed) }
+    }
+
+    /// Écran éteint, d'après une capture CoreDevice (noire quand l'écran est éteint). None : pas de capture.
+    async fn ecran_eteint_coredevice(&self) -> Option<bool> {
+        let png = tokio::time::timeout(Duration::from_secs(3), self.ecran.png()).await.ok()?.ok()?;
+        let i = image::load_from_memory(&png).ok()?;
+        Some(i.to_luma8().pixels().map(|p| p.0[0]).max().unwrap_or(0) < 12)
     }
 
     pub async fn verrouille(&self) -> bool {

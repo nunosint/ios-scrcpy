@@ -1098,3 +1098,54 @@ nav::before { content: ""; position: sticky; top: 0; flex: none; height: 46px; m
 .panneau.eteinte .txt p { margin: 3px 0 0; color: var(--muted, #8a8f98); }
 .panneau.eteinte .rond-off { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.06); color: var(--muted, #8a8f98); flex: none; }
 .panneau.eteinte .rond-off svg { width: 17px; height: 17px; }
+
+/* menus : défilent s'ils sont trop hauts ; barre de défilement du menu de gauche cachée */
+.menu-ctx { overflow-y: auto; scrollbar-width: none; }
+.menu-ctx::-webkit-scrollbar, nav::-webkit-scrollbar { display: none; }
+nav { scrollbar-width: none; }
+.menu-ctx .rangee-puces { display: flex; gap: 6px; padding: 2px 6px 6px; }
+.menu-ctx .puce-menu { flex: 1; justify-content: center; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: 8px; font-size: 12.5px; font-weight: 600; }
+.menu-ctx .details-tel { color: var(--muted); }
+.menu-ctx .details-tel svg:last-child { margin-left: auto; transition: transform .15s; }
+.menu-ctx .details-tel.ouvert svg:last-child { transform: rotate(180deg); }
+.menu-ctx .vide-menu { max-width: 240px; }
+
+/* Ajouter un serveur : question, préparation, installation suivie en direct */
+.question-srv > b { display: block; font-size: 14.5px; margin: 2px 0 12px; }
+.choix-srv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.choix-srv button { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; text-align: left; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: rgb(255 255 255 / 2.5%); color: inherit; cursor: pointer; transition: border-color .15s, background .15s; }
+.choix-srv button:hover { border-color: var(--accent-2); background: var(--accent-bg); }
+.choix-srv button > svg { width: 20px; height: 20px; color: var(--accent-2); }
+.choix-srv button span { display: grid; gap: 3px; }
+.choix-srv small, .carte-prep p, .suivi-install small { color: var(--dim); font-size: 12px; line-height: 1.45; }
+.lien-retour { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; color: var(--dim); font-size: 12px; cursor: pointer; padding: 0; margin-bottom: 10px; }
+.lien-retour svg { width: 13px; height: 13px; transform: rotate(90deg); }
+.lien-retour:hover { color: var(--text); }
+.prep-srv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.carte-prep { padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: rgb(255 255 255 / 2%); display: flex; flex-direction: column; gap: 6px; }
+.carte-prep .num, .suivi-install .pastille { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-bg); color: var(--accent-2); font-weight: 700; font-size: 12px; flex: none; }
+.carte-prep p { margin: 0; flex: 1; }
+.carte-prep code { background: var(--line); padding: 1px 5px; border-radius: 4px; }
+.liens-prep { display: flex; gap: 6px; }
+.pied-prep { display: flex; justify-content: flex-end; margin-top: 12px; }
+#installation .champs { grid-template-columns: 1fr 1fr; }
+#installation .muet svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.suivi-install { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: rgb(255 255 255 / 2%); }
+.suivi-install.ok { border-color: rgb(74 222 128 / 35%); }
+.suivi-install.rate { border-color: rgb(248 113 113 / 35%); }
+.tete-install { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; margin-bottom: 12px; }
+.tete-install > svg { grid-row: span 2; width: 20px; height: 20px; color: var(--accent-2); }
+.suivi-install.ok .tete-install > svg { color: var(--ok, #4ade80); }
+.suivi-install.rate .tete-install > svg { color: var(--bad, #f87171); }
+.suivi-install ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.suivi-install li { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; animation: entre .25s ease-out; }
+.suivi-install li > div { display: grid; gap: 1px; min-width: 0; }
+.suivi-install li small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suivi-install li[data-etat="fait"] .pastille { background: rgb(74 222 128 / 15%); color: #4ade80; }
+.suivi-install li[data-etat="erreur"] .pastille { background: rgb(248 113 113 / 15%); color: #f87171; }
+.suivi-install li[data-etat="fait"] b { color: var(--muted); font-weight: 500; }
+.suivi-install .pastille svg { width: 13px; height: 13px; }
+.appel-ts { display: flex; align-items: center; gap: 12px; padding: 12px; margin-bottom: 10px; border-radius: 10px; background: var(--accent-bg); border: 1px solid var(--accent-2); }
+.appel-ts > svg { width: 18px; height: 18px; color: var(--accent-2); }
+.appel-ts > div { flex: 1; display: grid; gap: 2px; }
+@keyframes entre { from { opacity: 0; transform: translateY(4px); } }

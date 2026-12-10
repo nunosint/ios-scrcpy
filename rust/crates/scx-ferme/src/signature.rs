@@ -38,6 +38,12 @@ pub(crate) fn cles_du_profil(udids: &[String]) -> HashSet<String> {
     udids.iter().map(|u| cle_de(u)).collect()
 }
 
+/// Erreur de réseau (DNS, connexion, délai) plutôt qu'un refus d'Apple.
+pub(crate) fn reseau_coupe(e: &str) -> bool {
+    let e = e.to_lowercase();
+    ["apple injoignable", "dns", "error sending request", "connection refused", "timed out", "network is unreachable", "name resolution"].iter().any(|m| e.contains(m))
+}
+
 /// Les iPhones de la ferme (par clé) que le profil de WDA ne couvre pas.
 pub(crate) fn hors_profil<'a>(cles: impl IntoIterator<Item = &'a str>, couverts: &HashSet<String>) -> HashSet<String> {
     cles.into_iter().filter(|c| !couverts.contains(*c)).map(str::to_owned).collect()
@@ -80,9 +86,11 @@ pub async fn examiner(chef: &Arc<Chef>) {
         tokio::spawn(async move {
             if let Err(e) = suivre(&chef, &nom, &udid, &cle).await {
                 chef.noter(&nom, &format!("signature impossible : {e:#}"), "nouvel essai dans 1 min");
+                // pas de réseau (serveur qui démarre, coupure) : rien d'anormal, on réessaie sans alerter
+                let reseau = reseau_coupe(&format!("{e:#}"));
                 if let Some(v) = chef.attente_apple.lock().unwrap().get_mut(&cle) {
-                    v["texte"] = json!(format!("signature impossible : {e:#}"));
-                    v["erreur"] = json!(true);
+                    v["texte"] = json!(if reseau { "Apple injoignable pour l'instant (réseau) : nouvel essai dans 1 min".to_owned() } else { format!("signature impossible : {e:#}") });
+                    v["erreur"] = json!(!reseau);
                 }
             }
             SUIVIS.lock().unwrap().get_or_insert_with(HashSet::new).remove(&cle);

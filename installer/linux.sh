@@ -11,6 +11,9 @@
 #   3. règles udev : accès aux appareils Apple, et pas de mise en veille USB (un hub suspendu fait perdre les iPhones)
 #   4. Rust (rustup, utilisateur courant)
 #   5. la ferme : scx compilé depuis le dépôt, ~/ios-ferme/ferme.json et le service systemd scx-ferme
+#   6. allumage à distance : Wake-on-LAN gardé à chaque démarrage (ethtool, service scx-reveil)
+#   7. Tailscale : pour joindre le serveur de partout (affiche le lien pour l'ajouter à ton compte)
+#   8. droits de l'app : relancer la ferme, redémarrer ou éteindre le serveur sans mot de passe (systemctl)
 #
 # Options :
 #   --python       ajoute la V1 (moteur « python ») : Python 3, l'environnement .venv du dépôt (pymobiledevice3)
@@ -18,15 +21,21 @@
 #                  (quicktime, coredevice, captures) ou un iPhone en « moteur »: "python".
 #   --sans-ferme   n'installe ni ne relance le service scx-ferme (machine de compilation, par exemple)
 #   --depot DIR    dépôt ios-scrcpy (défaut : ~/ios-scrcpy, cloné s'il manque)
+#   --sans-reveil  pas de Wake-on-LAN
+#   --sans-tailscale  pas de Tailscale
 set -euo pipefail
 
 PYTHON=0
 FERME=1
+REVEIL=1
+TAILSCALE=1
 DEPOT="$HOME/ios-scrcpy"
 while [ $# -gt 0 ]; do
   case "$1" in
     --python) PYTHON=1 ;;
     --sans-ferme) FERME=0 ;;
+    --sans-reveil) REVEIL=0 ;;
+    --sans-tailscale) TAILSCALE=0 ;;
     --depot) [ $# -ge 2 ] || { echo "--depot demande un dossier"; exit 1; }; DEPOT="$2"; shift ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "option inconnue : $1 (voir --help)"; exit 1 ;;
@@ -207,6 +216,45 @@ EOF
       || echo "   scx-ferme ne démarre pas : journalctl -u scx-ferme -n 30"
   fi
 fi
+
+if [ "$REVEIL" = 1 ]; then
+  etape "Allumage à distance (Wake-on-LAN)"
+  sudo -E apt-get install -y -qq ethtool >/dev/null
+  IF=$(ip route show default | awk '{print $5; exit}')
+  if [ -n "$IF" ] && sudo ethtool "$IF" 2>/dev/null | grep -q "Supports Wake-on:.*g"; then
+    printf '[Unit]\nDescription=Allumage a distance (Wake-on-LAN, scx)\nAfter=network.target\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "echo enabled > /sys/class/net/%s/device/power/wakeup 2>/dev/null; ethtool -s %s wol g; true"\n[Install]\nWantedBy=multi-user.target\n' "$IF" "$IF" \
+      | sudo tee /etc/systemd/system/scx-reveil.service >/dev/null
+    sudo systemctl daemon-reload && sudo systemctl enable --now scx-reveil.service >/dev/null 2>&1
+    ok "Wake-on-LAN actif sur $IF ($(cat "/sys/class/net/$IF/address")). S'il ne se rallume pas, active aussi « Wake on LAN » dans son BIOS."
+  else
+    echo "   La carte réseau ${IF:-?} ne sait pas réveiller le serveur (Wi-Fi ?) : branche-le en Ethernet pour l'allumer à distance."
+  fi
+fi
+
+if [ "$TAILSCALE" = 1 ]; then
+  etape "Tailscale (joindre le serveur de partout)"
+  command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sudo sh >/dev/null 2>&1 || true
+  if ! command -v tailscale >/dev/null; then
+    echo "   Installation de Tailscale impossible : relance plus tard, ou ajoute --sans-tailscale."
+  else
+    sudo systemctl enable --now tailscaled >/dev/null 2>&1
+    if [ "$(sudo tailscale status --json 2>/dev/null | grep -o '"BackendState": *"[A-Za-z]*"' | grep -o '[A-Za-z]*"$')" = 'Running"' ]; then
+      ok "Tailscale connecté : $(tailscale ip -4 | head -n 1)"
+    else
+      echo "   Ouvre le lien qui s'affiche pour ajouter ce serveur à ton compte Tailscale (gratuit) :"
+      sudo tailscale up --timeout=10m && ok "Tailscale connecté : $(tailscale ip -4 | head -n 1)" \
+        || echo "   Pas encore connecté : « sudo tailscale up » plus tard, ou depuis l'app (bouton Tailscale)."
+    fi
+  fi
+fi
+
+etape "Droits de l'app"
+# L'app relance la ferme, redémarre ou éteint le serveur et règle le réveil avec « sudo -n » : sans mot de passe,
+# seulement pour ces commandes.
+regle="$USER ALL=(root) NOPASSWD: /usr/bin/systemctl, /usr/sbin/ethtool, /usr/bin/tailscale, /usr/bin/tee /etc/systemd/system/scx-reveil.service"
+tmp=$(mktemp); echo "$regle" > "$tmp"
+if sudo visudo -cqf "$tmp"; then sudo install -m 440 "$tmp" /etc/sudoers.d/scx; ok "ferme, redémarrage et extinction pilotables depuis l'app"; fi
+rm -f "$tmp"
 
 etape "Vérification"
 printf '   iPhones branchés : %s\n' "$(/usr/local/bin/idevice_id -l 2>/dev/null | wc -l)"
