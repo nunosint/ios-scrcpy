@@ -950,6 +950,13 @@ async fn arrivee(etat: tauri::State<'_, Etat>, machine: String, udid: String, aj
     etat.appel(&m, reqwest::Method::POST, if ajouter { "adopter" } else { "ignorer" }, Some(json!({"udid": udid}))).await
 }
 
+/// Refait apparaître « Se fier » sur un nouvel iPhone (sa demande précédente a été fermée ou a expiré).
+#[tauri::command]
+async fn redemander_confiance(etat: tauri::State<'_, Etat>, machine: String, udid: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "redemander_confiance", Some(json!({"udid": udid}))).await
+}
+
 /// Mode vidéo d'un iPhone (wda, quicktime, coredevice, captures ; vide : celui de la ferme). Relance sa session.
 #[tauri::command]
 async fn video(etat: tauri::State<'_, Etat>, machine: String, tel: String, mode: String) -> Result<Value, String> {
@@ -1706,7 +1713,7 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![arrivee, 
+        .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
             configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,

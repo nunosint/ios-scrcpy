@@ -603,6 +603,15 @@ impl Session {
                 muet = 0; // WDA travaille pour nous : son silence ne veut rien dire
                 continue;
             }
+            // Carte Apple Pay sortie (double appui sur le bouton latéral) : retour à l'écran d'accueil. Seulement cet
+            // écran-là (PassbookUIService), jamais l'app Cartes ouverte exprès (com.apple.Passbook).
+            if tour % 3 == 0
+                && let Ok(v) = self.wda.appel("GET", "/wda/activeAppInfo", None, Duration::from_secs(3)).await
+                && v["value"]["bundleId"].as_str() == Some("com.apple.PassbookUIService")
+            {
+                journal("carte Apple Pay sortie : retour à l'écran d'accueil");
+                let _ = self.wda.session("POST", "/wda/pressButton", Some(&json!({"name": "home"}))).await;
+            }
             let douteux = self.wda_douteux.load(Ordering::Relaxed);
             if muet == 0 && tour % 5 != 0 && !douteux {
                 continue;

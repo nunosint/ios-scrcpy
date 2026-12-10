@@ -6,8 +6,17 @@
 use crate::{Chef, cle_de};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+/// Arrivées qui attendent « Se fier » : clé → signal « refaire la demande » (bouton de l'app).
+static RENVOIS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> = LazyLock::new(Default::default);
+
+/// Refait apparaître « Se fier » sur l'iPhone de cette arrivée ; false s'il n'attend pas « Se fier ».
+pub fn redemander_confiance(cle: &str) -> bool {
+    RENVOIS.lock().unwrap().get(cle).map(|n| n.notify_one()).is_some()
+}
 
 const RECHERCHE: Duration = Duration::from_secs(5);
 const SE_FIER_MAX: Duration = Duration::from_secs(1800);
@@ -153,9 +162,18 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
         etape(chef, &cle, "attend « Se fier »");
         chef.noter(&udid, "touche « Se fier » sur l'iPhone (déverrouille-le d'abord), puis tape le code", "");
         let annoncer = |m: &str| chef.noter(&udid, m, "");
-        tokio::time::timeout(SE_FIER_MAX, iphone.jumeler(annoncer))
-            .await
-            .map_err(|_| anyhow!("« Se fier » pas touché en 30 min : débranche et rebranche-le"))??;
+        // « Redemander » depuis l'app : la demande en cours est abandonnée et une neuve refait apparaître la question
+        let renvoi = Arc::new(tokio::sync::Notify::new());
+        RENVOIS.lock().unwrap().insert(cle.clone(), renvoi.clone());
+        let fin = tokio::time::Instant::now() + SE_FIER_MAX;
+        let r = loop {
+            tokio::select! {
+                r = tokio::time::timeout_at(fin, iphone.jumeler(&annoncer)) => break r,
+                _ = renvoi.notified() => chef.noter(&udid, "« Se fier » redemandé depuis l'app", ""),
+            }
+        };
+        RENVOIS.lock().unwrap().remove(&cle);
+        r.map_err(|_| anyhow!("« Se fier » pas touché en 30 min : débranche et rebranche-le"))??;
         chef.noter(&udid, "fié", "");
         etape(chef, &cle, "« Se fier » touché");
     }
