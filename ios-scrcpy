@@ -1,0 +1,4 @@
+#!/bin/sh
+# Lance ios_scrcpy avec le Python du projet (pywebview + pymobiledevice3 installés dans .venv).
+dossier="$(cd "$(dirname "$0")" && pwd)"
+exec "$dossier/.venv/bin/python" "$dossier/ios_scrcpy.py" "$@"

@@ -1,0 +1,17 @@
+# Environnement et fichiers de travail
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Identité de jumelage de l'iPhone (clé privée) : jamais dans le dépôt
+selfIdentity.plist
+
+# Outils et modules construits sur place
+bin/
+detecteur/build/
+detecteur/Detecteur.xcodeproj/
+detecteur/local.yml
+
+# Captures et enregistrements faits par l'outil
+capture-*.png

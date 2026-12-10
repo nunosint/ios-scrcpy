@@ -1,0 +1,18 @@
+[project]
+name = "ios-scrcpy"
+version = "2.1"
+description = "L'écran d'un iPhone dans une fenêtre, piloté à la souris et au clavier"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+dependencies = ["pymobiledevice3==11.74.0", "pywebview>=5.0"]
+
+[project.scripts]
+ios-scrcpy = "ios_scrcpy:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["ios_scrcpy"]
