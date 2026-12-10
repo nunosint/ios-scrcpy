@@ -1070,3 +1070,13 @@ main::-webkit-scrollbar { display: none; width: 0; }
 .cadre.a-home .home-tel:hover:not(:disabled) { border-color: var(--accent); }
 .cadre.a-home .home-tel:active:not(:disabled) { transform: translate(-50%, 50%) scale(.92); }
 .cadre.a-home .home-tel:disabled { cursor: default; }
+
+/* ---- menu de gauche : bande fixe en haut (boutons de la fenêtre), la liste défile dessous sans en sortir */
+nav { padding-top: 0; }
+nav::before { content: ""; position: sticky; top: 0; flex: none; height: 46px; margin: 0 -12px; background: var(--side); z-index: 5; }
+
+/* ---- fiche ouverte depuis une carte : l'image de la carte reste nette, un petit rond tant que le direct
+   n'a pas envoyé sa première image (pas de voile flou « Connexion à l'écran… » sur un iPhone déjà vu) */
+.vitre:has(> .cliche) .voile { place-content: start end; padding: 12px; background: none; backdrop-filter: none; }
+.vitre:has(> .cliche) .voile .texte { display: none; }
+.vitre:has(> .cliche) .voile .rond-attente { width: 16px; height: 16px; border-width: 2px; filter: drop-shadow(0 1px 2px rgb(0 0 0 / 60%)); }
