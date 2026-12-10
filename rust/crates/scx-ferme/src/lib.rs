@@ -959,6 +959,8 @@ impl Chef {
             "attente_apple": *self.attente_apple.lock().unwrap(),
             "signer_auto": self.signer_auto(),
             "mode_dev_auto": self.mode_dev_auto(),
+            // version du code de la ferme : l'app propose la mise à jour quand elle diffère de la sienne
+            "empreinte": env!("SCX_EMPREINTE"),
             "arrivees": *self.historique.lock().unwrap(),
             "machine": charge_machine(),
             // version web de l'app servie par la ferme (/app/), jeton à ajouter : #jeton=…
@@ -1410,7 +1412,7 @@ impl Chef {
                     _ => http::repondre(flux, 200, &t.tester(self).await).await,
                 }
             }
-            _ => http::repondre(flux, 404, &json!({"erreur": "inconnu"})).await,
+            _ => http::repondre(flux, 404, &json!({"erreur": "inconnu", "pas_a_jour": true})).await,
         }
     }
 }

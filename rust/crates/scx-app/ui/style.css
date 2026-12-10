@@ -1173,5 +1173,15 @@ nav { scrollbar-width: none; }
 .plus-tuto summary::before { content: "+ "; }
 .plus-tuto[open] summary::before { content: "− "; }
 .plus-tuto p { margin: 8px 0 0; line-height: 1.55; }
-.pref.sous-pref { padding-top: 8px; padding-bottom: 8px; }
-.pref.sous-pref b { font-weight: 600; color: var(--muted); }
+.titre-section { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 22px 4px 8px; }
+.puces-machines { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.puce-machine { display: inline-flex; align-items: center; gap: 10px; padding: 5px 6px 5px 12px; border-radius: 999px; background: var(--card-2); border: 1px solid var(--line); font-size: 12.5px; font-weight: 600; }
+.puce-machine .interrupteur { transform: scale(.82); margin: -4px -2px; }
+
+/* ferme pas à jour : flèche bleue à côté du nom du serveur */
+.maj-srv { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 6px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); cursor: pointer; vertical-align: -3px; flex: none; }
+.maj-srv svg { width: 12px; height: 12px; }
+.maj-srv:hover { background: var(--accent); color: #fff; }
+.maj-srv[data-etat="encours"] svg { animation: maj-srv 1.2s ease-in-out infinite; }
+@keyframes maj-srv { 50% { translate: 0 -2px; opacity: .5; } }
+.coche.main { border-style: dashed; border-color: var(--warn, #e0a030); }

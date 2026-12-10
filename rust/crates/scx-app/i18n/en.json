@@ -1075,5 +1075,12 @@
  "Signer automatiquement": "Sign automatically",
  "Inscrit au compte Apple et WDA signé d'office. Coupé : il tourne en CoreDevice, et « Signer cet iPhone (WDA)… » (clic droit sur l'iPhone) le fait à la demande.": "Registered with the Apple account and WDA signed automatically. Off: it runs in CoreDevice, and “Sign this iPhone (WDA)…” (right-click the iPhone) does it on demand.",
  "Mode développeur activé à distance quand iOS le permet": "Developer Mode turned on remotely when iOS allows it",
- "Mode développeur activé à la main": "Developer Mode turned on by hand"
+ "Mode développeur activé à la main": "Developer Mode turned on by hand",
+ "À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». Seulement sur un iPhone sans code ; sinon l'option apparaît dans Réglages.": "Remotely: the iPhone restarts, then just confirm “Turn On”. Only on an iPhone without a passcode; otherwise the option shows up in Settings.",
+ "Inscrit au compte Apple et WDA signé d'office. Coupé : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».": "Registered with the Apple account and WDA signed automatically. Off: right-click the iPhone › “Sign this iPhone (WDA)…”.",
+ "Prêt en CoreDevice": "Ready in CoreDevice",
+ "· signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »": "· signing on demand: right-click the iPhone › “Sign this iPhone (WDA)…”",
+ "Accessoires USB : « Toujours autoriser »": "USB Accessories: “Always Allow”",
+ "· Réglages › Confidentialité et sécurité › Accessoires. Sinon l'iPhone coupe l'USB une heure après le verrouillage. La ferme ne peut pas le vérifier.": "· Settings › Privacy & Security › Accessories. Otherwise the iPhone cuts USB an hour after locking. The farm can't check it.",
+ "L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code.": "The iPhone restarts by itself. Then unlock it, confirm “Turn On” and enter the passcode."
 }

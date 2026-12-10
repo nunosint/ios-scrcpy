@@ -170,6 +170,9 @@ impl Etat {
                 // Le message de la ferme quand il y en a un (« nom déjà pris »…), sinon le code HTTP.
                 let code = rep.status().as_u16();
                 let corps: Value = rep.json().await.unwrap_or_default();
+                if corps["pas_a_jour"] == true || (code == 404 && corps["erreur"] == "inconnu") {
+                    return Err(format!("{} n'est pas à jour pour ça : mets-le à jour (flèche bleue à côté de son nom)", m.nom));
+                }
                 Err(corps["erreur"].as_str().map(str::to_owned).unwrap_or_else(|| format!("ferme : HTTP {code}")))
             }
             Err(e) => {
@@ -814,6 +817,59 @@ async fn retirer_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String)
 async fn signer_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<Value, String> {
     let m = self::machine(&machine)?;
     etat.appel(&m, reqwest::Method::POST, "signer", Some(json!({"tel": tel}))).await
+}
+
+/// Version des fermes que cette app attend (empreinte du code) et le commit d'où un serveur la télécharge.
+#[tauri::command]
+fn version_app() -> Value {
+    json!({"empreinte": env!("SCX_EMPREINTE"), "commit": env!("SCX_COMMIT")})
+}
+
+/// Met un serveur à jour : il télécharge le code de cette version de l'app (GitHub), compile scx, puis remplace
+/// le binaire de son service scx-ferme (l'ancien gardé en .avant-maj). Chaque étape part en événement
+/// « maj_serveur ». La compilation prend quelques minutes (la première, plus longue).
+#[tauri::command]
+async fn mettre_a_jour_serveur(app: tauri::AppHandle, machine: String) -> Result<String, String> {
+    use tauri::Emitter;
+    let m = self::machine(&machine)?;
+    if m.hote.is_empty() {
+        return Err("ce Mac se met à jour avec l'app".into());
+    }
+    let dire = |texte: &str| { let _ = app.emit("maj_serveur", json!({"machine": machine, "texte": texte})); };
+    let commit = env!("SCX_COMMIT");
+    let script = format!(r#"set -e
+C="{commit}"; S="$HOME/.cache/scx-source"
+B=$(systemctl show -p ExecStart --value scx-ferme | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+[ -x "$B" ] || {{ echo "ERREUR service scx-ferme introuvable"; exit 3; }}
+echo "ETAPE téléchargement du code"
+rm -rf "$S.neuf"; mkdir -p "$S.neuf"
+curl -fsSL "https://codeload.github.com/nunosint/ios-scrcpy/tar.gz/${{C:-main}}" 2>/dev/null | tar xz -C "$S.neuf" --strip-components=1   || {{ rm -rf "$S.neuf"; mkdir -p "$S.neuf"; curl -fsSL https://codeload.github.com/nunosint/ios-scrcpy/tar.gz/main | tar xz -C "$S.neuf" --strip-components=1; }}
+[ -d "$S/rust/target" ] && mv "$S/rust/target" "$S.neuf/rust/target"
+rm -rf "$S"; mv "$S.neuf" "$S"
+echo "ETAPE compilation (quelques minutes)"
+. "$HOME/.cargo/env" 2>/dev/null || true
+command -v cargo >/dev/null || {{ echo "ERREUR Rust absent : relance l'installation du serveur"; exit 3; }}
+cd "$S/rust" && nice cargo build -q --profile essai -p scx -j"$(nproc)" 2>&1 | tail -n 5
+[ -x target/essai/scx ] || {{ echo "ERREUR compilation ratée"; exit 3; }}
+echo "ETAPE redémarrage de la ferme"
+sudo -n systemctl stop scx-ferme
+cp "$B" "$B.avant-maj"; cp target/essai/scx "$B"
+sudo -n systemctl start scx-ferme
+echo "FINI"
+"#);
+    dire("téléchargement du code");
+    let mut c = ssh(&m.hote);
+    c.arg(format!("bash -c {}", shell_quote(&script))).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let enfant = c.spawn().map_err(|e| e.to_string())?;
+    let sortie = tokio::time::timeout(Duration::from_secs(1800), enfant.wait_with_output()).await.map_err(|_| "mise à jour trop longue (30 min)".to_owned())?.map_err(|e| e.to_string())?;
+    let texte = String::from_utf8_lossy(&sortie.stdout).to_string() + &String::from_utf8_lossy(&sortie.stderr);
+    if let Some(e) = texte.lines().find_map(|l| l.strip_prefix("ERREUR ")) {
+        return Err(e.to_owned());
+    }
+    if !texte.contains("FINI") {
+        return Err(texte.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("échec").to_owned());
+    }
+    Ok(format!("{machine} est à jour : sa ferme redémarre"))
 }
 
 /// Activer à distance le mode développeur des nouveaux iPhones (oui par défaut ; iOS le refuse si l'iPhone a un code).
@@ -1595,7 +1651,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, mode_dev_auto, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, mode_dev_auto, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil
         ])
@@ -1650,4 +1706,9 @@ mod essais {
         let e = client.get("http://exa mple.invalid/?jeton=SECRET123").send().await.unwrap_err();
         assert!(!erreur_propre(e).contains("SECRET123"), "adresse invalide : sans l'adresse");
     }
+}
+
+/// Met un texte entre apostrophes pour le shell (les apostrophes internes échappées).
+fn shell_quote(t: &str) -> String {
+    format!("'{}'", t.replace('\'', "'\\''"))
 }
