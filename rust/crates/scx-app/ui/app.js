@@ -295,6 +295,11 @@ function rendreNav() {
       ligne = ligne.replace(`<span>${esc(m.machine)}</span>`, `<span>${esc(m.machine)}</span><button type="button" class="maj-srv" data-maj-serveur="${esc(m.machine)}" data-etat="${enCours ? "encours" : ""}" title="${esc(enCours ? `Mise à jour ${enCours.pct} % : ${enCours.texte}` : "Pas à jour : clique pour mettre " + m.machine + " à jour")}">${enCours ? cercle(enCours.pct) : ic("fleche-bas")}</button>`);
     }
     h += `<div class="ligne-nav">${ligne}${m.ok ? fleche(k) : ""}</div>`;
+    // nouveaux iPhones en cours d'arrivée : en jaune sous la machine, visibles même groupe replié
+    for (const a of arrivees().filter((x) => x.machine === m.machine && x.adoption && x.adoption.accord !== false)) {
+      const geste = demandeGeste(a), quoi = /Se fier/.test(a.adoption.texte || "") ? "« Se fier »" : /mode développeur/.test(a.adoption.texte || "") ? "mode développeur" : "préparation";
+      h += `<a class="nouveau-nav ${geste ? "geste" : ""} ${etat.vue === "arrivee" && etat.arrivee === a.cle ? "actif" : ""}" data-arrivee="${esc(a.cle)}" title="${esc((a.nom || "Nouvel iPhone") + " : " + (a.adoption.texte || ""))}"><span class="pt"></span><span>${esc(a.nom || "Nouvel iPhone")}</span><small>${esc(quoi)}</small></a>`;
+    }
     if (m.ok) h += listeNav(k, liste.map((t) => ({ ...t, machine: m.machine })), false);
   }
   if (!WEB) h += lien(`data-vue="serveurs"`, etat.vue === "parametres" && etat.onglet === "serveurs", ic("plus"), "Ajouter un serveur");
