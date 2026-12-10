@@ -103,6 +103,10 @@ impl Iphone {
         let hote = identifiant_hote();
         let mut dernier = String::new();
         loop {
+            // jumelé entre-temps par un autre (macOS lui-même, le Finder) : son dossier suffit
+            if self.dossier_jumelage().await && self.infos().await.is_ok() {
+                return Ok(());
+            }
             let mut lockdown = LockdownClient::connect(&*self.provider).await?;
             let message = match lockdown.pair(hote.clone(), buid.clone(), Some("scx")).await {
                 Ok(fichier) => {
@@ -110,7 +114,8 @@ impl Iphone {
                     return Ok(());
                 }
                 Err(IdeviceError::PasswordProtected) => "déverrouille l'iPhone : « Se fier » n'apparaît que déverrouillé",
-                Err(IdeviceError::UserDeniedPairing) => "« Ne pas se fier » touché : la question va revenir",
+                // iOS garde ce refus pour cet ordinateur : il ne repose la question qu'au prochain branchement
+                Err(IdeviceError::UserDeniedPairing) => "refus « Ne pas se fier » gardé par l'iPhone : débranche et rebranche le câble pour que la question revienne",
                 Err(e) => return Err(e.into()),
             };
             if message != dernier {

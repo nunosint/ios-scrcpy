@@ -296,6 +296,7 @@
  "L'app entre en SSH avec ta clé et parle à la ferme du serveur. Rien n'est ouvert sur internet.",
  "L'app installe tout",
  "L'app installe tout dessus",
+ "L'iPhone a gardé un « Ne pas se fier » pour cette machine : il ne reposera la question qu'au prochain branchement. Débranche le câble, rebranche-le, puis touche « Se fier » sur l'iPhone déverrouillé.",
  "L'iPhone est en veille. Allume-le pour voir son écran.",
  "L'iPhone est inscrit au compte Apple, puis WDA est re-signé pour lui. Apple peut mettre jusqu'à 72 h ; en attendant il reste utilisable en CoreDevice (ou en captures avant iOS 27), puis il passe tout seul en WDA.",
  "L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code.",
