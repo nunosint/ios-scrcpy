@@ -1117,5 +1117,6 @@ window.TRADUCTION_EN = {
 "Envoi…": "Sending…",
 "Apple met parfois jusqu'à 72 h. L'iPhone passera tout seul en WDA, rien à faire.": "Apple can take up to 72 h. The iPhone will switch to WDA on its own, nothing to do.",
 "Réglages ·": "Settings ·",
-"Machine injoignable pour l'instant.": "Machine unreachable for now."
+"Machine injoignable pour l'instant.": "Machine unreachable for now.",
+"à ajouter": "to add"
 };
