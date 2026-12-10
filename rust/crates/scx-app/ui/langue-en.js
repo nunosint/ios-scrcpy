@@ -1122,5 +1122,7 @@ window.TRADUCTION_EN = {
 "Redemander « Se fier »": "Ask « Trust » again",
 "« Se fier » redemandé : regarde l'écran de l'iPhone (déverrouillé)": "« Trust » asked again: look at the iPhone's screen (unlocked)",
 "cet iPhone n'attend pas « Se fier »": "this iPhone isn't waiting for « Trust »",
-"L'iPhone a gardé un « Ne pas se fier » pour cette machine : il ne reposera la question qu'au prochain branchement. Débranche le câble, rebranche-le, puis touche « Se fier » sur l'iPhone déverrouillé.": "The iPhone kept a « Don't Trust » for this machine: it will only ask again the next time it's plugged in. Unplug the cable, plug it back in, then tap « Trust » on the unlocked iPhone."
+"L'iPhone a gardé un « Ne pas se fier » pour cette machine : il ne reposera la question qu'au prochain branchement. Débranche le câble, rebranche-le, puis touche « Se fier » sur l'iPhone déverrouillé.": "The iPhone kept a « Don't Trust » for this machine: it will only ask again the next time it's plugged in. Unplug the cable, plug it back in, then tap « Trust » on the unlocked iPhone.",
+"En attente de l'iPhone": "Waiting for the iPhone",
+"Sa machine ne le liste pas pour l'instant : elle redémarre, ou l'iPhone est débranché. Cette page reprend dès qu'il réapparaît.": "Its machine doesn't list it right now: it's restarting, or the iPhone is unplugged. This page picks up as soon as it reappears."
 };

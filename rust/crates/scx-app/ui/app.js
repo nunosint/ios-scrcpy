@@ -691,8 +691,10 @@ function pageArrivee() {
     // arrivée finie : on passe directement à la page de l'iPhone, entré dans la ferme
     const t = telephones().find((x) => x.udid && cleDe(x.udid) === etat.arrivee);
     if (t) { setTimeout(() => aller("tel", { machine: t.machine, tel: t.nom })); return `<div class="vide">Ouverture de ${esc(t.nom)}…</div>`; }
-    return `<div class="arrivee-finie"><span class="arrivee-finie-coche">${ic("coche")}</span><h2>Arrivée terminée</h2>
-      <p>Cet iPhone n'est plus en cours d'arrivée.</p><button class="btn bleu" data-vue="flotte">Voir la flotte</button></div>`;
+    // ni en arrivée ni dans la ferme : sa machine redémarre (mise à jour, Cmd+R pendant sa relecture) ou il est
+    // débranché. Jamais « terminé » sans l'iPhone dans la ferme : la page reprend dès qu'il réapparaît.
+    return `<div class="arrivee-finie"><span class="arrivee-finie-coche attente">${ic("relance", "tourne")}</span><h2>En attente de l'iPhone</h2>
+      <p>Sa machine ne le liste pas pour l'instant : elle redémarre, ou l'iPhone est débranché. Cette page reprend dès qu'il réapparaît.</p><button class="btn" data-vue="flotte">Voir la flotte</button></div>`;
   }
   const n = etapeArrivee(a);
   const sansSignature = !a.apple && !a.installation && etat.flotte.find((m) => m.machine === a.machine)?.ferme?.signer_auto === false;
