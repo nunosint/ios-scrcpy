@@ -258,7 +258,8 @@ function morph(vieux, neuf) {
     if (x.outerHTML === y.outerHTML) continue;
     for (const at of [...x.attributes]) if (!y.hasAttribute(at.name)) x.removeAttribute(at.name);
     for (const at of [...y.attributes]) if (x.getAttribute(at.name) !== at.value) x.setAttribute(at.name, at.value);
-    if (x.tagName === "svg") { if (x.innerHTML !== y.innerHTML) x.innerHTML = y.innerHTML; continue; }
+    // les icônes : remplacées d'un bloc ; le cercle de mise à jour : seulement ses attributs (sinon il clignote)
+    if (x.tagName === "svg" && !(x.classList.contains("anneau") && y.classList.contains("anneau") && x.classList.contains("fini") === y.classList.contains("fini"))) { if (x.innerHTML !== y.innerHTML) x.innerHTML = y.innerHTML; continue; }
     morph(x, y);
   }
   for (let i = a.length - 1; i >= b.length; i--) a[i].remove();
@@ -3123,7 +3124,7 @@ const majServeurDispo = (m) => !WEB && m.ok && m.hote && etat.version?.empreinte
 etat.majSrv = {};
 if (tauri) {
   invoke("version_app").then((v) => { etat.version = v; rendre(); }).catch(() => {});
-  tauri.event?.listen("maj_serveur", (e) => { const p = e.payload || {}; if (etat.majSrv[p.machine]) { etat.majSrv[p.machine] = { texte: p.texte, pct: p.pct ?? etat.majSrv[p.machine].pct }; rendre(); } });
+  tauri.event?.listen("maj_serveur", (e) => { const p = e.payload || {}; if (etat.majSrv[p.machine]) { etat.majSrv[p.machine] = { texte: p.texte, pct: Math.max(etat.majSrv[p.machine].pct || 0, p.pct ?? 0) }; rendre(); } });
 }
 document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("[data-maj-serveur]");
