@@ -1902,7 +1902,8 @@ function ouvrirMenuServeur(x, y, nom) {
   h += `<hr><div class="titre-sec">Branchements</div>`;
   // Le tunnel go-ios ne sert qu'aux sessions Python (V1) : caché quand la ferme dit qu'aucune ne s'en sert (null)
   h += item("usb_relancer", "usb", "Relancer l'USB") + (m.ferme?.tunnel_go_ios === null ? "" : item("tunnel_relancer", "route", "Relancer le tunnel des iPhones"));
-  if (!WEB) h += `<hr>` + item("lien_web", "globe", "Copier le lien web", m.ok && !!m.ferme?.site) + item("copier", "copier", "Copier l'adresse SSH", !!m.hote) + item("redemarrer", "power", "Redémarrer le serveur…", true, "danger");
+  if (!WEB) h += `<hr>` + item("lien_web", "globe", "Copier le lien web", m.ok && !!m.ferme?.site) + item("copier", "copier", "Copier l'adresse SSH", !!m.hote) + item("redemarrer", "power", "Redémarrer le serveur…", true, "danger")
+    + (m.hote ? item("supprimer", "corbeille", "Supprimer ce serveur…", true, "danger") : "");
   h += `</div>`;
   document.body.insertAdjacentHTML("beforeend", h);
   const menu = document.querySelector(".menu-ctx:not(.sortie)");
@@ -1929,6 +1930,14 @@ async function actionServeur(nom, action) {
     try { await navigator.clipboard.writeText(await invoke("lien_web", { machine: nom })); toast("Lien web copié (il contient le jeton de la ferme : ne le partage pas)"); }
     catch (e) { toast(String(e)); }
     return;
+  }
+  // Supprimer : seulement de la liste de l'app ; rien n'est arrêté ni effacé sur le serveur
+  if (action === "supprimer") {
+    if (!(await confirmer({ titre: `Supprimer ${nom} de l'app ?`, texte: "Il disparaît de la liste des machines. Rien n'est arrêté ni effacé sur le serveur : sa ferme et ses iPhones continuent de tourner, et « Ajouter un serveur » le remet.", bouton: "Supprimer", danger: true }))) return;
+    try { await invoke("retirer_serveur", { nom }); } catch (err) { return toast(String(err), 7000); }
+    if (etat.machine === nom) etat.machine = null;
+    toast(`${nom} supprimé de l'app`);
+    await lireFlotte(); return rendre();
   }
   const [titre, texte, bouton] = ACTIONS_SERVEUR[action] || [];
   if (titre && !(await confirmer({ titre, texte, bouton }))) return;

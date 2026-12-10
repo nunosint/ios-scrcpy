@@ -835,5 +835,9 @@
  "{0} retiré de {1}": "{0} removed from {1}",
  "retiré de la ferme depuis l'app": "removed from the farm from the app",
  "démarrage de la session": "starting the session",
- "sa session ne s'arrête pas : réessaie dans un moment": "its session won't stop: try again in a moment"
+ "sa session ne s'arrête pas : réessaie dans un moment": "its session won't stop: try again in a moment",
+ "Il disparaît de la liste des machines. Rien n'est arrêté ni effacé sur le serveur : sa ferme et ses iPhones continuent de tourner, et « Ajouter un serveur » le remet.": "It disappears from the list of machines. Nothing is stopped or erased on the server: its farm and iPhones keep running, and “Add a server” brings it back.",
+ "Supprimer ce serveur…": "Remove this server…",
+ "Supprimer {0} de l'app ?": "Remove {0} from the app?",
+ "{0} supprimé de l'app": "{0} removed from the app"
 }
