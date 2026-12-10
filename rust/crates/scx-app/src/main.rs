@@ -1,0 +1,1041 @@
+//! App de bureau de scx. Elle lit la ferme de chaque machine (ce Mac, et les serveurs par un tunnel SSH avec ta
+//! clé), le compte Apple (scx-apple), et envoie les gestes (ouvrir, fermer, déverrouiller, verrouiller).
+//! Les secrets restent où ils sont : le jeton de chaque ferme est lu sur la machine elle-même.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+
+/// Une machine de la flotte : « local » (ce Mac) ou un serveur joint par SSH.
+#[derive(Serialize, Deserialize, Clone)]
+struct Machine {
+    nom: String,
+    /// Hôte SSH (alias de ~/.ssh/config ou utilisateur@adresse) ; vide pour cette machine
+    #[serde(default)]
+    hote: String,
+    #[serde(default = "port_defaut")]
+    port_api: u16,
+    /// Fichier du jeton de la ferme, sur la machine
+    #[serde(default = "jeton_defaut")]
+    fichier_jeton: String,
+}
+
+fn port_defaut() -> u16 {
+    8700
+}
+fn jeton_defaut() -> String {
+    "~/ios-ferme/jeton-chef".into()
+}
+
+fn maison() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default())
+}
+
+fn fichier_machines() -> PathBuf {
+    maison().join(".config/scx/machines.json")
+}
+
+fn lire_machines() -> Vec<Machine> {
+    std::fs::read(fichier_machines()).ok().and_then(|o| serde_json::from_slice(&o).ok()).unwrap_or_default()
+}
+
+fn ecrire_machines(m: &[Machine]) -> Result<(), String> {
+    let f = fichier_machines();
+    std::fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&f, serde_json::to_vec_pretty(m).unwrap()).map_err(|e| e.to_string())
+}
+
+/// Le lien vers la ferme d'une machine : port local (tunnel SSH ou direct) et jeton.
+struct Liaison {
+    port: u16,
+    jeton: String,
+    _tunnel: Option<Child>,
+}
+
+#[derive(Default)]
+struct Etat {
+    liaisons: Mutex<HashMap<String, Arc<Liaison>>>,
+    /// Tunnels vers la page en direct des sessions : « machine:port » → (port local, ssh)
+    directs: Mutex<HashMap<String, (u16, Child)>>,
+    http: reqwest::Client,
+    /// Connexion par identifiant Apple en cours : où envoyer la réponse de la personne au code à deux facteurs
+    apple_2fa: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<scx_apple::identifiant::Reponse2fa>>>>,
+}
+
+fn port_libre() -> Result<u16, String> {
+    std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())
+}
+
+fn ssh(hote: &str) -> Command {
+    let mut c = Command::new("ssh");
+    c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"]);
+    c.arg(hote);
+    c.stdin(Stdio::null()).kill_on_drop(true);
+    c
+}
+
+async fn lire_jeton(m: &Machine) -> Result<String, String> {
+    if m.hote.is_empty() {
+        let chemin = m.fichier_jeton.strip_prefix("~/").map(|r| maison().join(r)).unwrap_or(PathBuf::from(&m.fichier_jeton));
+        return std::fs::read_to_string(chemin).map(|j| j.trim().to_owned()).map_err(|_| "pas de ferme sur cette machine".into());
+    }
+    let sortie = tokio::time::timeout(Duration::from_secs(12), ssh(&m.hote).arg(format!("cat {}", m.fichier_jeton)).output())
+        .await
+        .map_err(|_| format!("{} ne répond pas en SSH", m.hote))?
+        .map_err(|e| format!("ssh introuvable : {e}"))?;
+    if !sortie.status.success() {
+        let err = String::from_utf8_lossy(&sortie.stderr);
+        return Err(if err.contains("Permission denied") {
+            format!("SSH refusé par {} : ta clé n'y est pas autorisée", m.hote)
+        } else if err.contains("No such file") {
+            format!("pas de ferme scx sur {} ({} absent)", m.hote, m.fichier_jeton)
+        } else {
+            format!("SSH vers {} : {}", m.hote, err.trim().lines().last().unwrap_or("échec"))
+        });
+    }
+    Ok(String::from_utf8_lossy(&sortie.stdout).trim().to_owned())
+}
+
+impl Etat {
+    async fn liaison(&self, m: &Machine) -> Result<Arc<Liaison>, String> {
+        if let Some(l) = self.liaisons.lock().await.get(&m.nom) {
+            return Ok(l.clone());
+        }
+        let jeton = lire_jeton(m).await?;
+        let liaison = if m.hote.is_empty() {
+            Liaison { port: m.port_api, jeton, _tunnel: None }
+        } else {
+            let port = port_libre()?;
+            let tunnel = ssh(&m.hote)
+                .args(["-N", "-o", "ExitOnForwardFailure=yes", "-L", &format!("{port}:127.0.0.1:{}", m.port_api)])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("tunnel SSH impossible : {e}"))?;
+            // Le tunnel est prêt quand le port local répond.
+            let mut pret = false;
+            for _ in 0..40 {
+                if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                    pret = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            if !pret {
+                return Err(format!("tunnel SSH vers {} pas ouvert", m.hote));
+            }
+            Liaison { port, jeton, _tunnel: Some(tunnel) }
+        };
+        let l = Arc::new(liaison);
+        self.liaisons.lock().await.insert(m.nom.clone(), l.clone());
+        Ok(l)
+    }
+
+    async fn appel(&self, m: &Machine, methode: reqwest::Method, route: &str, corps: Option<Value>) -> Result<Value, String> {
+        let l = self.liaison(m).await?;
+        let url = format!("http://127.0.0.1:{}/api/{route}", l.port);
+        let mut r = self.http.request(methode, url).query(&[("jeton", &l.jeton)]).timeout(Duration::from_secs(if route == "preparer" { 320 } else if corps.is_some() { 100 } else { 8 }));
+        if let Some(c) = corps {
+            r = r.body(c.to_string());
+        }
+        match r.send().await {
+            Ok(rep) if rep.status().is_success() => rep.json().await.map_err(erreur_propre),
+            Ok(rep) => {
+                // Le message de la ferme quand il y en a un (« nom déjà pris »…), sinon le code HTTP.
+                let code = rep.status().as_u16();
+                let corps: Value = rep.json().await.unwrap_or_default();
+                Err(corps["erreur"].as_str().map(str::to_owned).unwrap_or_else(|| format!("ferme : HTTP {code}")))
+            }
+            Err(e) => {
+                // Tunnel tombé (veille, réseau) : refait au prochain appel.
+                self.liaisons.lock().await.remove(&m.nom);
+                Err(erreur_propre(e))
+            }
+        }
+    }
+}
+
+impl Etat {
+    async fn octets(&self, m: &Machine, route: &str, tel: &str) -> Result<(String, Vec<u8>), String> {
+        self.octets_en(m, route, tel, if route == "capture" { 35 } else { 10 }).await
+    }
+
+    async fn octets_en(&self, m: &Machine, route: &str, tel: &str, secondes: u64) -> Result<(String, Vec<u8>), String> {
+        let l = self.liaison(m).await?;
+        let rep = self
+            .http
+            .get(format!("http://127.0.0.1:{}/api/{route}", l.port))
+            .query(&[("jeton", l.jeton.as_str()), ("tel", tel)])
+            .timeout(Duration::from_secs(secondes))
+            .send()
+            .await
+            .map_err(erreur_propre)?;
+        if !rep.status().is_success() {
+            return Err(format!("HTTP {}", rep.status().as_u16()));
+        }
+        let type_ = rep.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("image/png").to_owned();
+        Ok((type_, rep.bytes().await.map_err(erreur_propre)?.to_vec()))
+    }
+}
+
+/// Une erreur réseau en français, sans l'adresse (elle porte le jeton de la ferme).
+fn erreur_propre(e: reqwest::Error) -> String {
+    if e.is_connect() || e.is_request() {
+        "La ferme ne répond pas : elle redémarre sans doute (mise à jour). Nouvel essai tout seul.".into()
+    } else if e.is_timeout() {
+        "La ferme met trop de temps à répondre.".into()
+    } else if e.is_decode() || e.is_body() {
+        "Réponse de la ferme incomplète (elle redémarrait peut-être).".into()
+    } else {
+        e.without_url().to_string()
+    }
+}
+
+fn machine(nom: &str) -> Result<Machine, String> {
+    toutes_machines().into_iter().find(|m| m.nom == nom).ok_or_else(|| "machine inconnue".into())
+}
+
+fn toutes_machines() -> Vec<Machine> {
+    let mut m = vec![Machine { nom: "Ce Mac".into(), hote: String::new(), port_api: 8700, fichier_jeton: jeton_defaut() }];
+    m.extend(lire_machines());
+    m
+}
+
+/// État de toutes les fermes, lues en parallèle.
+#[tauri::command]
+async fn flotte(etat: tauri::State<'_, Etat>) -> Result<Value, String> {
+    let machines = toutes_machines();
+    let lectures = machines.iter().map(|m| etat.appel(m, reqwest::Method::GET, "ferme", None));
+    let resultats = futures::future::join_all(lectures).await;
+    Ok(Value::Array(
+        machines
+            .iter()
+            .zip(resultats)
+            .map(|(m, r)| match r {
+                Ok(f) => json!({"machine": m.nom, "hote": m.hote, "ok": true, "ferme": f}),
+                Err(e) => json!({"machine": m.nom, "hote": m.hote, "ok": false, "erreur": e}),
+            })
+            .collect(),
+    ))
+}
+
+/// ouvrir, fermer, deverrouiller, verrouiller, relancer (WDA), tester, bouton (accueil, apps, volume)
+#[tauri::command]
+async fn geste(etat: tauri::State<'_, Etat>, machine: String, action: String, tel: String, nom: Option<String>) -> Result<Value, String> {
+    if !["ouvrir", "fermer", "deverrouiller", "verrouiller", "relancer", "tester", "bouton", "relancer_session", "relancer_usb"].contains(&action.as_str()) {
+        return Err("geste inconnu".into());
+    }
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, &action, Some(json!({"tel": tel, "nom": nom}))).await
+}
+
+/// Retire un iPhone de la ferme (session arrêtée, ligne ôtée de ferme.json). Rien n'est fait sur l'iPhone.
+#[tauri::command]
+async fn retirer_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "retirer", Some(json!({"tel": tel}))).await
+}
+
+/// Nouvel iPhone en attente d'accord : « adopter » (l'ajouter à la ferme) ou « ignorer » (pour toujours).
+#[tauri::command]
+async fn arrivee(etat: tauri::State<'_, Etat>, machine: String, udid: String, ajouter: bool) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, if ajouter { "adopter" } else { "ignorer" }, Some(json!({"udid": udid}))).await
+}
+
+/// Mode vidéo d'un iPhone (wda, quicktime, coredevice, captures ; vide : celui de la ferme). Relance sa session.
+#[tauri::command]
+async fn video(etat: tauri::State<'_, Etat>, machine: String, tel: String, mode: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "video", Some(json!({"tel": tel, "mode": mode}))).await
+}
+
+/// Image par défaut d'une machine (iPhones sans choix propre, nouveaux iPhones), sans relancer les sessions.
+#[tauri::command]
+async fn video_defaut(etat: tauri::State<'_, Etat>, machine: String, mode: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "video_defaut", Some(json!({"mode": mode}))).await
+}
+
+/// Réglages du flux vidéo d'une machine (images/s, taille, débit…), appliqués tout de suite ou au prochain démarrage.
+#[tauri::command]
+async fn reglages_video(etat: tauri::State<'_, Etat>, machine: String, reglages: Value, appliquer: bool) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "reglages_video", Some(json!({"reglages": reglages, "appliquer": appliquer}))).await
+}
+
+// ---- ferme locale : les iPhones branchés sur ce Mac, servis par un LaunchAgent (127.0.0.1 seulement)
+const AGENT_LOCAL: &str = "com.nunosint.scx-ferme";
+
+fn plist_local() -> PathBuf {
+    maison().join(format!("Library/LaunchAgents/{AGENT_LOCAL}.plist"))
+}
+
+/// Le programme scx : à côté de l'app, sinon celui du dépôt (release puis essai).
+fn scx_local() -> Option<PathBuf> {
+    let mut essais = vec![];
+    if let Ok(p) = std::env::var("SCX_BIN") {
+        essais.push(PathBuf::from(p));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            essais.push(d.join("scx"));
+        }
+    }
+    essais.push(maison().join("ios-scrcpy/rust/target/release/scx"));
+    essais.push(maison().join("ios-scrcpy/rust/target/essai/scx"));
+    // le plus récent qui connaît « ferme » (une vieille compilation sans la ferme tournait en boucle)
+    let mut bons: Vec<(std::time::SystemTime, PathBuf)> = essais
+        .into_iter()
+        .filter(|p| p.is_file())
+        .filter(|p| std::process::Command::new(p).args(["ferme", "--help"]).output().is_ok_and(|o| o.status.success()))
+        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+        .collect();
+    bons.sort_by(|a, b| b.0.cmp(&a.0));
+    bons.into_iter().next().map(|(_, p)| p)
+}
+
+/// Chronométrage de l'interface (SCX_TRACE=1) : une ligne par étape dans ~/.config/scx/ui-trace.log
+#[tauri::command]
+fn trace_ui(texte: String) {
+    if std::env::var("SCX_TRACE").is_err() {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(maison().join(".config/scx/ui-trace.log")) {
+        let _ = writeln!(f, "{texte}");
+    }
+}
+
+/// Le programme scx existe (sans le lancer : appelé à chaque lecture des outils).
+fn scx_local_rapide() -> bool {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("scx").is_file())).unwrap_or(false)
+        || ["release", "essai"].iter().any(|p| maison().join(format!("ios-scrcpy/rust/target/{p}/scx")).is_file())
+}
+
+/// Installe l'environnement Python d'ios_scrcpy.py : ~/ios-scrcpy/.venv puis requirements.txt (pymobiledevice3).
+#[tauri::command]
+async fn installer_python() -> Result<String, String> {
+    let depot = maison().join("ios-scrcpy");
+    if !depot.join("requirements.txt").is_file() {
+        return Err("dépôt ios-scrcpy introuvable dans ton dossier personnel (git clone du projet)".into());
+    }
+    let venv = depot.join(".venv");
+    if !venv.join("bin/python").is_file() {
+        let o = Command::new("python3").args(["-m", "venv"]).arg(&venv).output().await.map_err(|e| format!("python3 introuvable : {e}"))?;
+        if !o.status.success() {
+            return Err(format!("création de l'environnement : {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")));
+        }
+    }
+    let o = Command::new(venv.join("bin/python"))
+        .args(["-m", "pip", "install", "--disable-pip-version-check", "-q", "-r"])
+        .arg(depot.join("requirements.txt"))
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        return Err(format!("pip : {}", String::from_utf8_lossy(&o.stderr).lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("échec")));
+    }
+    Ok("installé".into())
+}
+
+/// Les dernières lignes du journal de la ferme locale (sans jeton).
+fn fin_journal_local() -> String {
+    let texte = std::fs::read_to_string(maison().join("ios-ferme/ferme.log")).unwrap_or_default();
+    let lignes: Vec<&str> = texte.lines().filter(|l| !l.trim().is_empty()).collect();
+    lignes[lignes.len().saturating_sub(3)..].join(" · ").split("jeton").next().unwrap_or_default().chars().take(300).collect()
+}
+
+fn uid() -> String {
+    std::process::Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+}
+
+fn agent_local_actif() -> bool {
+    std::process::Command::new("launchctl")
+        .args(["print", &format!("gui/{}/{AGENT_LOCAL}", uid())])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+async fn ferme_locale_etat() -> Value {
+    tokio::task::spawn_blocking(ferme_locale_etat_sync).await.unwrap_or_default()
+}
+fn ferme_locale_etat_sync() -> Value {
+    json!({"active": agent_local_actif(), "installee": plist_local().is_file(),
+           "config": maison().join("ios-ferme/ferme.json").is_file(), "journal": fin_journal_local()})
+}
+
+/// Active ou coupe la ferme de ce Mac. À l'activation : jeton et ferme.json créés s'ils manquent (les iPhones
+/// listés dans « ignorer » ne sont jamais touchés), puis le LaunchAgent chargé ; il redémarre seul avec la session.
+#[tauri::command]
+async fn ferme_locale(activer: bool) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || ferme_locale_sync(activer)).await.map_err(|e| e.to_string())?
+}
+fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
+    let dossier = maison().join("ios-ferme");
+    let plist = plist_local();
+    let domaine = format!("gui/{}", uid());
+    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{domaine}/{AGENT_LOCAL}")]).output();
+    if !activer {
+        let _ = std::fs::remove_file(&plist);
+        return Ok(ferme_locale_etat_sync());
+    }
+    let scx = scx_local().ok_or("programme scx introuvable (compile-le : cargo build --release -p scx)")?;
+    std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
+    let fichier_jeton = dossier.join("jeton-chef");
+    let jeton = match std::fs::read_to_string(&fichier_jeton) {
+        Ok(j) if !j.trim().is_empty() => j.trim().to_owned(),
+        _ => {
+            let mut octets = [0u8; 12];
+            std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut octets)).map_err(|e| e.to_string())?;
+            let j: String = octets.iter().map(|b| format!("{b:02x}")).collect();
+            std::fs::write(&fichier_jeton, &j).map_err(|e| e.to_string())?;
+            j
+        }
+    };
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&fichier_jeton, std::fs::Permissions::from_mode(0o600));
+    }
+    let config = dossier.join("ferme.json");
+    if !config.is_file() {
+        let mut c = json!({
+            // Mac personnel : un iPhone branché (le sien, par exemple) est seulement montré, rien ne s'y fait sans son accord
+            "adopter_nouveaux": "demander", "ecoute": "127.0.0.1", "ignorer": [], "ouvrir_au_demarrage": true, "telephones": [],
+            "options": ["--bundle", "com.nunosint.iphonecontrol.wda.xctrunner", "--garder-wda", "--verrouiller-a-la-fin"],
+        });
+        if maison().join(".config/ios-remote/code").is_file() {
+            c["fichier_code"] = json!("~/.config/ios-remote/code");
+        }
+        std::fs::write(&config, serde_json::to_vec_pretty(&c).unwrap()).map_err(|e| e.to_string())?;
+    }
+    let echapper = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let journal = dossier.join("ferme.log");
+    // WDA copié hors de Documents : macOS demande l'accès à Documents à chaque nouvelle compilation de scx,
+    // et la ferme restait bloquée derrière cette question
+    let ipa = maison().join(".local/share/scx/wda.ipa");
+    if let Ok(source) = std::fs::canonicalize(maison().join(".config/ios-scrcpy/wda.ipa")) {
+        let _ = std::fs::create_dir_all(ipa.parent().unwrap());
+        let _ = std::fs::copy(&source, &ipa);
+    } else if !ipa.is_file()
+        && let Some(livre) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/wda.ipa")))
+        && livre.is_file()
+    {
+        // version téléchargée : le WDA livré sans signature, signé par la ferme une fois un compte Apple connecté
+        // (sans compte, la ferme reste en CoreDevice)
+        let _ = std::fs::create_dir_all(ipa.parent().unwrap());
+        let _ = std::fs::copy(&livre, &ipa);
+    }
+    let contenu = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{AGENT_LOCAL}</string>
+  <key>ProgramArguments</key><array><string>{}</string><string>ferme</string><string>{}</string><string>--port</string><string>8700</string><string>--ecoute</string><string>127.0.0.1</string><string>--ipa-wda</string><string>{}</string></array>
+  <key>EnvironmentVariables</key><dict><key>SCX_JETON</key><string>{}</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>{}</string>
+  <key>StandardErrorPath</key><string>{}</string>
+</dict></plist>
+"#,
+        echapper(&scx.to_string_lossy()),
+        echapper(&config.to_string_lossy()),
+        echapper(&ipa.to_string_lossy()),
+        echapper(&jeton),
+        echapper(&journal.to_string_lossy()),
+        echapper(&journal.to_string_lossy())
+    );
+    if let Some(d) = plist.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&plist, contenu).map_err(|e| e.to_string())?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&plist, std::fs::Permissions::from_mode(0o600));
+    }
+    // journal neuf : les erreurs affichées sont celles de ce démarrage
+    let _ = std::fs::write(&journal, "");
+    let sortie = std::process::Command::new("launchctl").args(["bootstrap", &domaine, &plist.to_string_lossy()]).output().map_err(|e| e.to_string())?;
+    if !sortie.status.success() {
+        return Err(format!("launchctl : {}", String::from_utf8_lossy(&sortie.stderr).trim()));
+    }
+    // la ferme doit tenir debout : sinon on la coupe (pas de relance en boucle) et on dit pourquoi
+    std::thread::sleep(Duration::from_millis(1500));
+    let info = std::process::Command::new("launchctl").args(["print", &format!("{domaine}/{AGENT_LOCAL}")]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    if !info.contains("state = running") {
+        let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{domaine}/{AGENT_LOCAL}")]).output();
+        let _ = std::fs::remove_file(&plist);
+        let fin = fin_journal_local();
+        return Err(format!("La ferme de ce Mac ne démarre pas{}", if fin.is_empty() { String::new() } else { format!(" : {fin}") }));
+    }
+    Ok(ferme_locale_etat_sync())
+}
+
+/// Commande système sur un serveur, par SSH (liste fermée) : ferme, USB, tunnel, redémarrage.
+#[tauri::command]
+async fn serveur_action(machine: String, action: String) -> Result<String, String> {
+    let m = self::machine(&machine)?;
+    if m.hote.is_empty() {
+        // Ce Mac : seulement la ferme (usbmuxd et le reste appartiennent à macOS)
+        let domaine = format!("gui/{}/{AGENT_LOCAL}", uid());
+        let args: Vec<&str> = match action.as_str() {
+            "ferme_relancer" | "usb_relancer" => vec!["kickstart", "-k", &domaine],
+            "ferme_arreter" => return ferme_locale(false).await.map(|_| "Ferme de ce Mac arrêtée".into()),
+            "ferme_demarrer" => return ferme_locale(true).await.map(|_| "Ferme de ce Mac démarrée".into()),
+            _ => return Err("pas disponible pour ce Mac".into()),
+        };
+        let sortie = std::process::Command::new("launchctl").args(&args).output().map_err(|e| e.to_string())?;
+        return if sortie.status.success() { Ok("Ferme de ce Mac relancée".into()) } else { Err(String::from_utf8_lossy(&sortie.stderr).trim().to_owned()) };
+    }
+    let (commande, fait) = match action.as_str() {
+        "ferme_relancer" => ("sudo -n systemctl restart scx-ferme", "Ferme relancée : les iPhones redémarrent un par un"),
+        "ferme_arreter" => ("sudo -n systemctl stop scx-ferme", "Ferme arrêtée"),
+        "ferme_demarrer" => ("sudo -n systemctl start scx-ferme", "Ferme démarrée"),
+        // usbmuxd d'abord, puis le tunnel go-ios qui en dépend, puis la ferme qui rouvre ses sessions
+        "usb_relancer" => (
+            "sudo -n systemctl restart usbmuxd && sleep 2 && (sudo -n systemctl restart ios-tunnel 2>/dev/null || true) && sudo -n systemctl restart scx-ferme",
+            "USB relancé (usbmuxd, tunnel, ferme)",
+        ),
+        "tunnel_relancer" => ("sudo -n systemctl restart ios-tunnel", "Tunnel des iPhones relancé"),
+        "redemarrer" => ("sudo -n systemctl reboot", "Serveur en cours de redémarrage (1 à 2 min)"),
+        _ => return Err("action inconnue".into()),
+    };
+    let sortie = tokio::time::timeout(Duration::from_secs(60), ssh(&m.hote).arg(commande).output())
+        .await
+        .map_err(|_| format!("{} ne répond pas en SSH", m.nom))?
+        .map_err(|e| e.to_string())?;
+    // le redémarrage coupe la liaison SSH : ce n'est pas une erreur
+    if !sortie.status.success() && action != "redemarrer" {
+        let err = String::from_utf8_lossy(&sortie.stderr);
+        return Err(format!("{} : {}", m.nom, err.trim().lines().last().unwrap_or("échec")));
+    }
+    Ok(fait.into())
+}
+
+/// Boîte à outils de la fiche : apps, presse-papiers (avec celui du Mac), rotation, position, redémarrage, préparation.
+#[tauri::command]
+async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, op: String, params: Option<Value>) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    let mut corps = params.unwrap_or_else(|| json!({}));
+    corps["tel"] = json!(tel);
+    match op.as_str() {
+        "redemarrer" => return etat.appel(&m, reqwest::Method::POST, "redemarrer_tel", Some(corps)).await,
+        "preparer" => return etat.appel(&m, reqwest::Method::POST, "preparer", Some(corps)).await,
+        // presse-papiers de l'iPhone → celui du Mac
+        "presse_vers_mac" => {
+            corps["op"] = json!("presse_lire");
+            let v = etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await?;
+            let texte = v["texte"].as_str().unwrap_or_default().to_owned();
+            ecrire_presse_mac(&texte)?;
+            return Ok(json!({"ok": true, "message": if texte.is_empty() { "Presse-papiers de l'iPhone vide".to_owned() } else { format!("Copié sur le Mac ({} caractères)", texte.chars().count()) }}));
+        }
+        // presse-papiers du Mac → celui de l'iPhone
+        "presse_vers_tel" => {
+            let sortie = std::process::Command::new("pbpaste").output().map_err(|e| e.to_string())?;
+            corps["op"] = json!("presse_ecrire");
+            corps["texte"] = json!(String::from_utf8_lossy(&sortie.stdout));
+        }
+        "apps" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
+        _ => return Err("outil inconnu".into()),
+    }
+    etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await
+}
+
+fn ecrire_presse_mac(texte: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut p = std::process::Command::new("pbcopy").stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    p.stdin.take().unwrap().write_all(texte.as_bytes()).map_err(|e| e.to_string())?;
+    p.wait().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Capture d'écran en pleine résolution, enregistrée sur le Bureau ; rend le chemin du fichier.
+#[tauri::command]
+async fn capture_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<String, String> {
+    let (_, octets) = etat.octets(&self::machine(&machine)?, "capture", &tel).await?;
+    let propre: String = tel.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let dossier = maison().join("Desktop");
+    let chemin = dossier.join(format!("{propre} {}.png", chrono_local()));
+    std::fs::write(&chemin, octets).map_err(|e| e.to_string())?;
+    Ok(chemin.to_string_lossy().into_owned())
+}
+
+fn chrono_local() -> String {
+    std::process::Command::new("date").arg("+%Y-%m-%d à %H.%M.%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+}
+
+/// Dernière version publiée sur GitHub (dépôt public) : rien si c'est la nôtre ou plus ancienne, si le dépôt
+/// est privé ou sans version publiée, ou sans réseau. Le lien mène au fichier pour ce système s'il existe.
+#[tauri::command]
+async fn verifier_maj() -> Result<Value, String> {
+    let r = reqwest::Client::new()
+        .get("https://api.github.com/repos/nunosint/ios-scrcpy/releases/latest")
+        .header("User-Agent", "ios-scrcpy")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Ok(json!({"disponible": false}));
+    }
+    let v: Value = r.json().await.map_err(|e| e.to_string())?;
+    let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or_default().trim_start_matches('v').to_owned();
+    let nombres = |x: &str| x.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    if tag.is_empty() || nombres(&tag) <= nombres(env!("CARGO_PKG_VERSION")) {
+        return Ok(json!({"disponible": false}));
+    }
+    let ext = if cfg!(target_os = "macos") { ".dmg" } else { ".AppImage" };
+    let fichier = v.get("assets").and_then(|a| a.as_array()).and_then(|a| {
+        a.iter().filter_map(|x| x.get("browser_download_url").and_then(|u| u.as_str())).find(|u| u.ends_with(ext)).map(str::to_owned)
+    });
+    let page = v.get("html_url").and_then(|u| u.as_str()).unwrap_or("https://github.com/nunosint/ios-scrcpy/releases/latest");
+    Ok(json!({"disponible": true, "version": tag, "actuelle": env!("CARGO_PKG_VERSION"), "url": fichier.as_deref().unwrap_or(page), "page": page}))
+}
+
+// ----- Connexion par identifiant Apple (comme Xcode) -----
+
+use scx_apple::identifiant as aid;
+
+#[tauri::command]
+fn apple_id_etat() -> Value {
+    aid::etat_local()
+}
+
+/// Connexion : le mot de passe ne fait que passer. Quand Apple veut un code, l'app reçoit l'évènement
+/// « apple_2fa » et répond par apple_id_2fa.
+#[tauri::command]
+async fn apple_id_connecter(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, email: String, mot_de_passe: String) -> Result<Value, String> {
+    use tauri::Emitter;
+    let attente = etat.apple_2fa.clone();
+    let r = aid::connecter(email.trim(), &mot_de_passe, move |demande| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *attente.lock().unwrap() = Some(tx);
+        let _ = app.emit("apple_2fa", &demande);
+        async move { rx.await.unwrap_or(aid::Reponse2fa::Annuler) }
+    })
+    .await;
+    drop(mot_de_passe);
+    r.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn apple_id_2fa(etat: tauri::State<'_, Etat>, reponse: aid::Reponse2fa) -> Result<(), String> {
+    let tx = etat.apple_2fa.lock().unwrap().take().ok_or("aucune connexion n'attend de code")?;
+    tx.send(reponse).map_err(|_| "la connexion s'est arrêtée".to_owned())
+}
+
+#[tauri::command]
+fn apple_id_deconnecter() -> Result<(), String> {
+    aid::deconnecter().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn apple_id_equipes() -> Result<Value, String> {
+    aid::equipes().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn apple_id_choisir_equipe(id: String) -> Result<(), String> {
+    aid::choisir_equipe(&id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn apple_id_certificats() -> Result<Value, String> {
+    aid::certificats().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn apple_id_creer_certificat() -> Result<Value, String> {
+    aid::creer_certificat().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn apple_id_appareils() -> Result<Value, String> {
+    aid::appareils().await.map_err(|e| format!("{e:#}"))
+}
+
+/// Inscrit les iPhones donnés (udid, nom) puis refait le profil de WDA.
+#[tauri::command]
+async fn apple_id_inscrire_et_profil(iphones: Vec<(String, String)>) -> Result<Value, String> {
+    let ajouts = aid::inscrire(&iphones).await.map_err(|e| format!("{e:#}"))?;
+    let profil = aid::profil_wda().await.map_err(|e| format!("{e:#}"))?;
+    Ok(json!({"ajouts": ajouts, "profil": profil}))
+}
+
+/// Montre un fichier dans le Finder.
+#[tauri::command]
+fn montrer_fichier(chemin: String) -> Result<(), String> {
+    if !chemin.starts_with(&*maison().to_string_lossy()) {
+        return Err("chemin refusé".into());
+    }
+    std::process::Command::new("open").args(["-R", &chemin]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Délai sans personne avant de reverrouiller les iPhones d'une machine (0 : jamais).
+#[tauri::command]
+async fn repos(etat: tauri::State<'_, Etat>, machine: String, secondes: f64) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "repos", Some(json!({"secondes": secondes}))).await
+}
+
+/// Même mode vidéo pour tous les iPhones d'une machine (relance leurs sessions).
+#[tauri::command]
+async fn video_tous(etat: tauri::State<'_, Etat>, machine: String, mode: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "video_tous", Some(json!({"mode": mode}))).await
+}
+
+/// Nouveau nom d'un iPhone (ferme.json de sa machine).
+#[tauri::command]
+async fn renommer(etat: tauri::State<'_, Etat>, machine: String, tel: String, nom: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "renommer", Some(json!({"tel": tel, "nom": nom}))).await
+}
+
+/// Adresse locale de la page en direct d'un iPhone (vidéo H.264 et doigt), affichée dans la fiche. Sur un
+/// serveur, elle passe par un tunnel SSH vers le port de la session : rien n'est ouvert sur le réseau.
+#[tauri::command]
+async fn direct(etat: tauri::State<'_, Etat>, machine: String, url: String, port: Option<u16>) -> Result<String, String> {
+    let m = self::machine(&machine)?;
+    let u = reqwest::Url::parse(&url).map_err(|e| e.to_string())?;
+    // le port de la session donné par la ferme ; celui de l'adresse peut être un autre (Tailscale Serve en https)
+    let port = port.or(u.port()).ok_or("adresse sans port")?;
+    let jeton = u.query_pairs().find(|(k, _)| k == "jeton").map(|(_, v)| v.into_owned()).unwrap_or_default();
+    if m.hote.is_empty() {
+        return Ok(format!("http://127.0.0.1:{port}/?jeton={jeton}&fenetre&integre"));
+    }
+    let cle = format!("{}:{port}", m.nom);
+    let mut directs = etat.directs.lock().await;
+    if let Some(avant) = u.port().filter(|p| *p != port) {
+        // l'adresse publique (Tailscale Serve) servait de port avant que la ferme donne celui de la session
+        let cle_avant = format!("{}:{avant}", m.nom);
+        if let Some((_, mut ssh)) = directs.remove(&cle_avant) {
+            let _ = ssh.start_kill();
+        }
+    }
+    if let Some((local, ssh)) = directs.get_mut(&cle) {
+        if ssh.try_wait().ok().flatten().is_none() {
+            return Ok(format!("http://127.0.0.1:{local}/?jeton={jeton}&fenetre&integre"));
+        }
+    }
+    let local = port_libre()?;
+    let tunnel = ssh(&m.hote)
+        .args(["-N", "-o", "ExitOnForwardFailure=yes", "-L", &format!("{local}:127.0.0.1:{port}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("tunnel SSH impossible : {e}"))?;
+    for _ in 0..40 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", local)).await.is_ok() {
+            directs.insert(cle, (local, tunnel));
+            return Ok(format!("http://127.0.0.1:{local}/?jeton={jeton}&fenetre&integre"));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    Err(format!("tunnel SSH vers {} pas ouvert", m.hote))
+}
+
+/// Lien de la version web de l'app sur cette ferme (servie par la ferme, /app/), jeton compris.
+#[tauri::command]
+async fn lien_web(etat: tauri::State<'_, Etat>, machine: String) -> Result<String, String> {
+    let m = self::machine(&machine)?;
+    let ferme = etat.appel(&m, reqwest::Method::GET, "ferme", None).await?;
+    let site = ferme["site"].as_str().ok_or("cette ferme ne sert pas de version web (mets-la à jour, ou ouvre son API au réseau)")?;
+    let l = etat.liaison(&m).await?;
+    Ok(format!("{site}#jeton={}", l.jeton))
+}
+
+/// Image de l'écran d'un iPhone prêt, en data: URL.
+#[tauri::command]
+async fn vignette(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<String, String> {
+    use base64::Engine;
+    let (type_, octets) = etat.octets(&self::machine(&machine)?, "vignette", &tel).await?;
+    Ok(format!("data:{type_};base64,{}", base64::engine::general_purpose::STANDARD.encode(octets)))
+}
+
+/// Détails d'un iPhone (stockage, batterie, Wi-Fi…) lus par sa session.
+#[tauri::command]
+async fn infos(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    let l = etat.liaison(&m).await?;
+    let rep = etat
+        .http
+        .get(format!("http://127.0.0.1:{}/api/infos", l.port))
+        .query(&[("jeton", l.jeton.as_str()), ("tel", tel.as_str())])
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(erreur_propre)?;
+    rep.json().await.map_err(erreur_propre)
+}
+
+/// Ce qui est prêt sur ce poste : ssh, compte Apple, certificat de signature.
+#[tauri::command]
+async fn outils() -> Value {
+    async fn ok(c: &std::ffi::OsStr, a: &[&str]) -> bool {
+        Command::new(c).args(a).stdout(Stdio::null()).stderr(Stdio::null()).status().await.is_ok_and(|s| s.success())
+    }
+    let ssh = ok("ssh".as_ref(), &["-V"]).await;
+    // Pour les iPhones branchés sur ce poste : l'environnement Python d'ios_scrcpy.py (pymobiledevice3) et go-ios (WDA)
+    let depot = maison().join("ios-scrcpy");
+    let python = depot.join(".venv/bin/python");
+    let pmd3 = python.is_file() && ok(python.as_os_str(), &["-c", "import pymobiledevice3"]).await;
+    let goios = ok("ios".as_ref(), &["version"]).await || ok(maison().join("bin/ios").as_os_str(), &["version"]).await;
+    json!({
+        "ssh": ssh,
+        "local": {
+            "script": depot.join("ios_scrcpy.py").is_file(),
+            "python3": ok("python3".as_ref(), &["--version"]).await,
+            "pymobiledevice3": pmd3,
+            "goios": goios,
+            "scx": scx_local_rapide(),
+        },
+        "apple": scx_apple::Config::lire().is_ok(),
+        "signature": scx_apple::dossier_signature().join("cle.pem").exists(),
+        "serveurs": lire_machines().len(),
+    })
+}
+
+/// Enregistre la clé d'API Apple déposée : copiée dans ~/.config/scx (lisible par toi seul), vérifiée chez Apple.
+#[tauri::command]
+async fn configurer_apple(chemin: String, emetteur: String, id: Option<String>) -> Result<Value, String> {
+    let source = PathBuf::from(chemin.trim());
+    let id = id
+        .filter(|i| !i.trim().is_empty())
+        .or_else(|| source.file_stem().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("AuthKey_")).map(str::to_owned))
+        .ok_or("identifiant de clé introuvable dans le nom du fichier : renseigne-le")?;
+    let emetteur = emetteur.trim().to_owned();
+    if emetteur.len() < 30 {
+        return Err("émetteur attendu : l'UUID affiché en haut de la page des clés".into());
+    }
+    let dossier = maison().join(".config/scx");
+    std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
+    let cible = dossier.join(format!("AuthKey_{id}.p8"));
+    if source != cible {
+        std::fs::copy(&source, &cible).map_err(|e| format!("clé illisible : {e}"))?;
+    }
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(&cible, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    let config = scx_apple::Config { cle_id: id, emetteur, fichier_cle: cible };
+    let apple = scx_apple::Apple::nouveau(config.clone()).map_err(|e| format!("{e:#}"))?;
+    let inscrits = apple.appareils().await.map_err(|e| format!("{e:#}"))?.len();
+    let equipe = apple.equipe().await.ok().flatten();
+    config.ecrire().map_err(|e| format!("{e:#}"))?;
+    Ok(json!({"inscrits": inscrits, "limite": scx_apple::LIMITE_IPHONES, "equipe": equipe}))
+}
+
+#[tauri::command]
+async fn creer_certificat() -> Result<Value, String> {
+    let apple = scx_apple::Apple::depuis_config().map_err(|e| format!("{e:#}"))?;
+    let c = apple.creer_certificat().await.map_err(|e| format!("{e:#}"))?;
+    Ok(json!({"nom": c.nom, "expire": c.expire}))
+}
+
+/// Enregistre le code commun des iPhones sur une machine (fichier lisible par son seul compte).
+/// Le code passe par l'entrée standard de ssh : il n'apparaît ni dans une commande ni dans un journal.
+#[tauri::command]
+async fn definir_code(machine: String, fichier: String, code: String) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) || code.len() > 32 {
+        return Err("code attendu : chiffres (ou lettres), 32 au plus".into());
+    }
+    if !fichier.starts_with('/') || fichier.contains(['\'', '"', '$', '`', ';', '\n']) {
+        return Err("chemin du fichier de code inattendu".into());
+    }
+    let m = self::machine(&machine)?;
+    if m.hote.is_empty() {
+        let chemin = fichier.strip_prefix("~/").map(|r| maison().join(r)).unwrap_or(PathBuf::from(&fichier));
+        std::fs::create_dir_all(chemin.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&chemin, &code).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&chemin, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        return Ok(());
+    }
+    let mut enfant = ssh(&m.hote)
+        // Le chemin vient de la ferme (absolu) ; les guillemets simples y sont refusés plus haut.
+        .arg(format!("umask 077; mkdir -p \"$(dirname '{fichier}')\" && cat > '{fichier}'"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    enfant.stdin.take().unwrap().write_all(code.as_bytes()).await.map_err(|e| e.to_string())?;
+    let sortie = enfant.wait_with_output().await.map_err(|e| e.to_string())?;
+    if !sortie.status.success() {
+        return Err(format!("SSH : {}", String::from_utf8_lossy(&sortie.stderr).trim()));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn serveurs() -> Vec<Machine> {
+    lire_machines()
+}
+
+/// Ajoute un serveur après avoir vérifié qu'on y entre par SSH et qu'une ferme y tourne.
+#[tauri::command]
+async fn ajouter_serveur(etat: tauri::State<'_, Etat>, nom: String, hote: String) -> Result<Value, String> {
+    let (nom, hote) = (nom.trim().to_owned(), hote.trim().to_owned());
+    if nom.is_empty() || hote.is_empty() || hote.starts_with('-') || hote.contains(char::is_whitespace) {
+        return Err("nom et hôte SSH requis (ex. serveur1 ou utilisateur@192.168.1.20)".into());
+    }
+    let mut machines = lire_machines();
+    if machines.iter().any(|m| m.nom == nom) || nom == "Ce Mac" {
+        return Err(format!("« {nom} » existe déjà"));
+    }
+    let m = Machine { nom, hote, port_api: 8700, fichier_jeton: jeton_defaut() };
+    let ferme = etat.appel(&m, reqwest::Method::GET, "ferme", None).await?;
+    machines.push(m);
+    ecrire_machines(&machines)?;
+    Ok(json!({"iphones": ferme.get("telephones").and_then(|t| t.as_array()).map_or(0, |t| t.len())}))
+}
+
+#[tauri::command]
+async fn retirer_serveur(etat: tauri::State<'_, Etat>, nom: String) -> Result<(), String> {
+    let machines: Vec<Machine> = lire_machines().into_iter().filter(|m| m.nom != nom).collect();
+    ecrire_machines(&machines)?;
+    etat.liaisons.lock().await.remove(&nom);
+    Ok(())
+}
+
+/// Compte Apple : iPhones inscrits sur 100, ceux en traitement, certificats et profils.
+#[tauri::command]
+async fn apple() -> Result<Value, String> {
+    let a = scx_apple::Apple::depuis_config().map_err(|e| format!("{e:#}"))?;
+    let appareils = a.appareils().await.map_err(|e| format!("{e:#}"))?;
+    let certificats = a.certificats().await.map_err(|e| format!("{e:#}"))?;
+    let profils = a.profils().await.map_err(|e| format!("{e:#}"))?;
+    Ok(json!({
+        "inscrits": appareils.len(),
+        "limite": scx_apple::LIMITE_IPHONES,
+        "actifs": appareils.iter().filter(|x| x.etat == "ENABLED").count(),
+        "autres": appareils.iter().filter(|x| x.etat != "ENABLED").collect::<Vec<_>>(),
+        "appareils": appareils,
+        "certificat_local": scx_apple::Apple::certificat_local(),
+        "certificats": certificats,
+        "profils": profils,
+        "signature_scx": scx_apple::dossier_signature().join("cle.pem").exists(),
+        "equipe": a.equipe().await.ok().flatten(),
+    }))
+}
+
+/// Suppression chez Apple, à la demande de la personne (confirmée dans l'app) : profil, certificat, ou iPhone
+/// désactivé / réactivé.
+#[tauri::command]
+async fn apple_modifier(action: String, id: String) -> Result<(), String> {
+    let a = scx_apple::Apple::depuis_config().map_err(|e| format!("{e:#}"))?;
+    match action.as_str() {
+        "supprimer_profil" => a.supprimer_profil(&id).await,
+        "revoquer_certificat" => a.revoquer_certificat(&id).await,
+        "desactiver" => a.regler_appareil(&id, false).await,
+        "activer" => a.regler_appareil(&id, true).await,
+        _ => return Err("action inconnue".into()),
+    }
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// Tunnels du direct laissés par une app arrêtée sans passer par sa sortie (kill, plantage) : rattachés à
+/// launchd (parent 1), reconnus à leurs options. Fermés au démarrage (il y en avait des centaines).
+fn fermer_tunnels_orphelins() {
+    let Ok(o) = std::process::Command::new("ps").args(["-ax", "-o", "pid=,ppid=,args="]).output() else { return };
+    for l in String::from_utf8_lossy(&o.stdout).lines() {
+        let mut it = l.split_whitespace();
+        let (Some(pid), Some(ppid)) = (it.next(), it.next()) else { continue };
+        let args: Vec<&str> = it.collect();
+        let args = args.join(" ");
+        if ppid == "1" && args.starts_with("ssh -o BatchMode=yes") && args.contains("-N -o ExitOnForwardFailure=yes -L ") {
+            let _ = std::process::Command::new("kill").arg(pid).status();
+        }
+    }
+}
+
+fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    fermer_tunnels_orphelins();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(Etat::default())
+        .setup(|app| {
+            // SCX_VUE=apple|traiter|serveurs|tutoriels : ouvre l'app sur cette page (essais, liens).
+            let vue = std::env::var("SCX_VUE").unwrap_or_default();
+            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+                .title("ios-scrcpy")
+                .inner_size(1200.0, 780.0)
+                .min_inner_size(900.0, 560.0)
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .initialization_script(format!("window.SCX_VUE = {};", serde_json::to_string(&vue).unwrap()))
+                .build()?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![arrivee, 
+            flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
+            apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil
+        ])
+        .build(tauri::generate_context!())
+        .expect("scx-app n'a pas pu démarrer")
+        .run(|app, ev| {
+            use tauri::Manager;
+            // Les tunnels SSH du direct s'arrêtent avec l'app (sinon ils restent ouverts pour rien).
+            if let tauri::RunEvent::Exit = ev {
+                if let Ok(mut d) = app.state::<Etat>().directs.try_lock() {
+                    for (_, (_, ssh)) in d.iter_mut() {
+                        let _ = ssh.start_kill();
+                    }
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod essais {
+    use super::*;
+
+    #[test]
+    fn machines_json_valeurs_par_defaut() {
+        // ~/.config/scx/machines.json écrit par les versions précédentes : champs facultatifs complétés
+        let m: Vec<Machine> = serde_json::from_value(json!([
+            {"nom": "labo", "hote": "essai@192.0.2.10"},
+            {"nom": "octo", "hote": "octo", "port_api": 8800, "fichier_jeton": "/srv/ferme/jeton"},
+            {"nom": "local"},
+        ]))
+        .unwrap();
+        assert_eq!((m[0].port_api, m[0].fichier_jeton.as_str()), (8700, "~/ios-ferme/jeton-chef"));
+        assert_eq!((m[1].port_api, m[1].fichier_jeton.as_str()), (8800, "/srv/ferme/jeton"));
+        assert_eq!(m[2].hote, "", "sans hôte : cette machine");
+        let relu: Vec<Machine> = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(relu[1].fichier_jeton, "/srv/ferme/jeton");
+    }
+
+    /// Les erreurs montrées dans l'app ne contiennent jamais l'adresse (elle porte le jeton de la ferme).
+    #[tokio::test]
+    #[allow(deprecated)] // même fournisseur que l'app (default_provider)
+    async fn erreurs_reseau_sans_jeton() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::new();
+        // port 1 de cette machine : refusé tout de suite, rien ne sort
+        let e = client.get("http://127.0.0.1:1/api/ferme?jeton=SECRET123").send().await.unwrap_err();
+        let texte = erreur_propre(e);
+        assert!(texte.starts_with("La ferme ne répond pas"), "{texte}");
+        let e = client.get("http://127.0.0.1:1/api/ferme?jeton=SECRET123").timeout(Duration::ZERO).send().await.unwrap_err();
+        assert!(!erreur_propre(e).contains("SECRET123"));
+        let e = client.get("http://exa mple.invalid/?jeton=SECRET123").send().await.unwrap_err();
+        assert!(!erreur_propre(e).contains("SECRET123"), "adresse invalide : sans l'adresse");
+    }
+}

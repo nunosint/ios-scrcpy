@@ -1,0 +1,382 @@
+//! Parler aux iPhones branchés en USB, sans programme extérieur : ni go-ios, ni pymobiledevice3, ni idevicepair.
+//! Tout passe par usbmuxd (celui du système) et la bibliothèque `idevice`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow};
+use idevice::{IdeviceError, IdeviceService, RsdService};
+use idevice::provider::{IdeviceProvider, RsdProvider};
+use idevice::services::amfi::AmfiClient;
+use idevice::services::core_device_proxy::CoreDeviceProxy;
+use idevice::services::diagnostics_relay::DiagnosticsRelayClient;
+use idevice::services::dvt::device_info::DeviceInfoClient;
+use idevice::services::dvt::message::AuxValue;
+use idevice::services::dvt::remote_server::RemoteServerClient;
+use idevice::services::dvt::xctest::{TestConfig, WdaBridgedRunHandle, XCUITestService};
+use idevice::services::installation_proxy::InstallationProxyClient;
+use idevice::services::lockdown::LockdownClient;
+use idevice::services::mobile_image_mounter::ImageMounter;
+use idevice::services::rsd::RsdHandshake;
+use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdConnection};
+use serde::Serialize;
+
+/// Un iPhone vu par usbmuxd.
+#[derive(Clone)]
+pub struct Iphone {
+    pub udid: String,
+    pub connexion: String,
+    /// Numéro donné par usbmuxd à chaque branchement : il change si l'iPhone a été débranché, même 2 s.
+    pub id_usb: u32,
+    provider: Arc<dyn IdeviceProvider>,
+}
+
+/// Les iPhones branchés (USB seulement : le Wi-Fi n'est pas fiable pour une ferme).
+pub async fn lister() -> Result<Vec<Iphone>> {
+    let mut usbmuxd = UsbmuxdConnection::default().await.context("usbmuxd ne répond pas")?;
+    let adresse = UsbmuxdAddr::default();
+    let mut liste: Vec<Iphone> = usbmuxd
+        .get_devices()
+        .await
+        .context("liste usbmuxd")?
+        .into_iter()
+        .filter(|d| format!("{:?}", d.connection_type).starts_with("Usb"))
+        .map(|d| Iphone {
+            udid: d.udid.clone(),
+            connexion: format!("{:?}", d.connection_type),
+            id_usb: d.device_id,
+            provider: Arc::new(d.to_provider(adresse.clone(), "scx")),
+        })
+        .collect();
+    liste.sort_by(|a, b| a.udid.cmp(&b.udid));
+    liste.dedup_by(|a, b| a.udid == b.udid);
+    Ok(liste)
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Infos {
+    pub nom: String,
+    pub modele: String,
+    pub ios: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Batterie {
+    pub pourcent: Option<i64>,
+    /// Capacité restante par rapport à la capacité d'origine (ce que Réglages appelle « Capacité maximale »)
+    pub sante: Option<i64>,
+    pub temperature: Option<f64>,
+    pub cycles: Option<i64>,
+    pub en_charge: Option<bool>,
+}
+
+fn texte(v: plist::Value) -> String {
+    v.as_string().map(str::to_owned).unwrap_or_default()
+}
+
+impl Iphone {
+    pub fn provider(&self) -> Arc<dyn IdeviceProvider> {
+        self.provider.clone()
+    }
+
+    /// Un dossier de jumelage existe chez usbmuxd (ce qui ne dit pas encore que l'iPhone l'accepte).
+    pub async fn dossier_jumelage(&self) -> bool {
+        match UsbmuxdConnection::default().await {
+            Ok(mut u) => u.get_pair_record(&self.udid).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// « Se fier » : demande le jumelage à l'iPhone et attend que la personne touche le bouton (et tape son code).
+    /// Le dossier de jumelage est rangé chez usbmuxd, comme le ferait idevicepair : go-ios et ios-scrcpy le voient.
+    pub async fn jumeler(&self, annoncer: impl Fn(&str)) -> Result<()> {
+        let mut usbmuxd = UsbmuxdConnection::default().await?;
+        let buid = usbmuxd.get_buid().await?;
+        let hote = identifiant_hote();
+        let mut dernier = String::new();
+        loop {
+            let mut lockdown = LockdownClient::connect(&*self.provider).await?;
+            let message = match lockdown.pair(hote.clone(), buid.clone(), Some("scx")).await {
+                Ok(fichier) => {
+                    usbmuxd.save_pair_record(&self.udid, fichier.serialize()?).await?;
+                    return Ok(());
+                }
+                Err(IdeviceError::PasswordProtected) => "déverrouille l'iPhone : « Se fier » n'apparaît que déverrouillé",
+                Err(IdeviceError::UserDeniedPairing) => "« Ne pas se fier » touché : la question va revenir",
+                Err(e) => return Err(e.into()),
+            };
+            if message != dernier {
+                annoncer(message);
+                dernier = message.to_owned();
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// Nom, modèle, version d'iOS : demande une session lockdown, donc un iPhone qui nous fait confiance.
+    pub async fn infos(&self) -> Result<Infos> {
+        let mut lockdown = LockdownClient::connect(&*self.provider).await?;
+        lockdown.start_session(&self.provider.get_pairing_file().await?).await?;
+        let mut lire = async |cle: &str| lockdown.get_value(Some(cle), None).await.map(texte).unwrap_or_default();
+        Ok(Infos { nom: lire("DeviceName").await, modele: lire("ProductType").await, ios: lire("ProductVersion").await })
+    }
+
+    pub async fn mode_developpeur(&self) -> Result<bool> {
+        Ok(AmfiClient::connect(&*self.provider).await?.get_developer_mode_status().await?)
+    }
+
+    /// Fait apparaître « Mode développeur » dans Réglages (caché tant qu'aucun outil ne l'a demandé).
+    pub async fn reveler_mode_developpeur(&self) -> Result<()> {
+        Ok(AmfiClient::connect(&*self.provider).await?.reveal_developer_mode_option_in_ui().await?)
+    }
+
+    /// Nombre d'images montées (l'image développeur en fait partie quand elle est là).
+    pub async fn images_montees(&self) -> Result<usize> {
+        Ok(ImageMounter::connect(&*self.provider).await?.copy_devices().await?.len())
+    }
+
+    /// Monte l'image développeur personnalisée (iOS 17+) si aucune ne l'est : signature demandée à Apple (TSS)
+    /// pour cet iPhone, comme Xcode. Les fichiers viennent de `dossier` (Image.dmg, Image.trustcache,
+    /// BuildManifest.plist). Renvoie false si elle était déjà montée.
+    pub async fn monter_image(&self, dossier: &std::path::Path) -> Result<bool> {
+        if self.images_montees().await? > 0 {
+            return Ok(false);
+        }
+        let lire = |nom: &str| std::fs::read(dossier.join(nom)).with_context(|| format!("{} illisible", dossier.join(nom).display()));
+        let (image, confiance, manifeste) = (lire("Image.dmg")?, lire("Image.trustcache")?, lire("BuildManifest.plist")?);
+        let mut lockdown = LockdownClient::connect(&*self.provider).await?;
+        lockdown.start_session(&self.provider.get_pairing_file().await?).await?;
+        let puce = lockdown
+            .get_value(Some("UniqueChipID"), None)
+            .await?
+            .as_unsigned_integer()
+            .ok_or_else(|| anyhow!("UniqueChipID absent"))?;
+        let mut monteur = ImageMounter::connect(&*self.provider).await?;
+        monteur.mount_personalized(&*self.provider, image, confiance, &manifeste, None, puce).await?;
+        Ok(true)
+    }
+
+    /// Les apps XCTest installées (les WDA).
+    pub async fn runners_wda(&self) -> Result<Vec<String>> {
+        let apps = InstallationProxyClient::connect(&*self.provider).await?.get_apps(Some("User"), None).await?;
+        let mut runners: Vec<String> = apps.into_keys().filter(|b| b.ends_with(".xctrunner")).collect();
+        runners.sort();
+        Ok(runners)
+    }
+
+    /// Le registre matériel brut de la batterie (IOPMPowerSource).
+    pub async fn registre_batterie(&self) -> Result<plist::Dictionary> {
+        let mut diag = DiagnosticsRelayClient::connect(&*self.provider).await?;
+        let reponse = diag.ioregistry(None, None, Some("IOPMPowerSource")).await?.ok_or_else(|| anyhow!("registre vide"))?;
+        Ok(match reponse.get("IORegistry").and_then(|v| v.as_dictionary()) {
+            Some(d) => d.clone(),
+            None => reponse,
+        })
+    }
+
+    /// Batterie et température, lues dans le registre matériel (IOPMPowerSource).
+    pub async fn batterie(&self) -> Result<Batterie> {
+        let mut diag = DiagnosticsRelayClient::connect(&*self.provider).await?;
+        let reponse = diag.ioregistry(None, None, Some("IOPMPowerSource")).await?.ok_or_else(|| anyhow!("registre vide"))?;
+        let d = match reponse.get("IORegistry").and_then(|v| v.as_dictionary()) {
+            Some(d) => d.clone(),
+            None => reponse,
+        };
+        let entier = |cle: &str| d.get(cle).and_then(|v| v.as_signed_integer());
+        let donnees = d.get("BatteryData").and_then(|v| v.as_dictionary());
+        let dans = |cle: &str| donnees.and_then(|b| b.get(cle)).and_then(|v| v.as_signed_integer());
+        let sante = match (dans("NominalChargeCapacity"), dans("DesignCapacity")) {
+            (Some(n), Some(o)) if o > 0 => Some((n * 100 + o / 2) / o),
+            _ => None,
+        };
+        Ok(Batterie {
+            pourcent: entier("CurrentCapacity"),
+            sante,
+            temperature: entier("Temperature").map(|t| t as f64 / 100.0),
+            cycles: entier("CycleCount"),
+            en_charge: d.get("IsCharging").and_then(|v| v.as_boolean()),
+        })
+    }
+
+    /// Tunnel CoreDevice (iOS 17+) monté en espace utilisateur, puis poignée de main RSD.
+    /// Renvoie le nombre de services annoncés par l'iPhone.
+    pub async fn tunnel(&self) -> Result<usize> {
+        let proxy = CoreDeviceProxy::connect(&*self.provider).await?;
+        let port = proxy.tunnel_info().server_rsd_port;
+        let mut poignee = proxy.create_software_tunnel()?.to_async_handle();
+        let flux = poignee.connect_to_service_port(port).await?;
+        Ok(RsdHandshake::new(flux).await?.services.len())
+    }
+
+    /// Une requête HTTP brute vers un port de l'iPhone (WDA écoute sur 8100), sans redirection de port.
+    pub async fn http(&self, port: u16, methode: &str, chemin: &str) -> Result<String> {
+        let mut connexion = self.provider.connect(port).await?;
+        connexion
+            .send_raw(format!("{methode} {chemin} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").as_bytes())
+            .await?;
+        let mut reponse = Vec::new();
+        while let Ok(Ok(morceau)) = tokio::time::timeout(Duration::from_secs(3), connexion.read_any(65536)).await {
+            if morceau.is_empty() {
+                break;
+            }
+            reponse.extend(morceau);
+        }
+        Ok(String::from_utf8_lossy(&reponse).into_owned())
+    }
+
+    /// WDA répond-il sur l'iPhone ?
+    pub async fn wda_vivant(&self) -> bool {
+        matches!(tokio::time::timeout(Duration::from_secs(4), self.http(8100, "GET", "/status")).await,
+                 Ok(Ok(r)) if r.contains("ready to accept"))
+    }
+
+    /// Tue sur l'iPhone les processus qui s'appellent exactement `nom` (par les services développeur, à travers
+    /// le tunnel). Renvoie les noms tués. NB : sur iOS 27, le testeur WDA survit souvent au signal (à revoir).
+    pub async fn tuer(&self, nom: &str) -> Result<Vec<String>> {
+        // Un seul tunnel, deux connexions aux services développeur : une pour la liste des processus, une autre
+        // avec ce seul canal pour le signal (sinon le lecteur de la connexion meurt en recevant un message pour
+        // le canal de la liste déjà jeté, et l'ordre se perd). sendSignal:toPid: (SIGKILL) attend la réponse de
+        // l'iPhone, contrairement à killPid:.
+        let proxy = CoreDeviceProxy::connect(&*self.provider).await.context("tunnel")?;
+        let port = proxy.tunnel_info().server_rsd_port;
+        let mut tunnel = proxy.create_software_tunnel()?.to_async_handle();
+        let flux = tunnel.connect_to_service_port(port).await.context("port RSD")?;
+        let mut rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
+        // L'iPhone ignore parfois une demande aux instruments (surtout après la mort du testeur XCTest) et la
+        // suivante passe aussitôt : 3 s par essai, 4 essais.
+        let mut liste = None;
+        for _ in 0..4 {
+            let essai = async {
+                let mut dvt = RemoteServerClient::connect_rsd(&mut tunnel, &mut rsd).await?;
+                let processus = DeviceInfoClient::new(&mut dvt).await?.running_processes().await?;
+                anyhow::Ok(processus)
+            };
+            if let Ok(Ok(p)) = tokio::time::timeout(Duration::from_secs(3), essai).await {
+                liste = Some(p);
+                break;
+            }
+        }
+        let cibles: Vec<_> = liste
+            .ok_or_else(|| anyhow!("instruments muets après 4 essais"))?
+            .into_iter()
+            .filter(|p| p.name == nom)
+            .collect();
+        if cibles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut dvt = tokio::time::timeout(Duration::from_secs(5), RemoteServerClient::connect_rsd(&mut tunnel, &mut rsd))
+            .await
+            .map_err(|_| anyhow!("instruments muets"))?
+            .context("DVT signal")?;
+        let mut canal =
+            dvt.make_channel("com.apple.instruments.server.services.processcontrol").await.context("canal signal")?;
+        let mut tues = Vec::new();
+        for p in &cibles {
+            canal
+                .call_method(Some("sendSignal:toPid:"), Some(vec![AuxValue::U32(9), AuxValue::U32(p.pid)]), true)
+                .await
+                .context("envoi du signal")?;
+            // La réponse arrive, ou la connexion se ferme : tuer le testeur XCTest coupe les services développeur
+            // de la session. Les deux veulent dire que l'ordre est passé ; la mort se confirme par le port de WDA.
+            let _ = tokio::time::timeout(Duration::from_secs(5), canal.read_message()).await;
+            tues.push(format!("{} ({})", p.name, p.pid));
+        }
+        Ok(tues)
+    }
+
+    /// Ferme WDA sur l'iPhone (sinon le testeur XCTest continue de tourner après nous) : poliment, puis on tue
+    /// son processus.
+    pub async fn arreter_wda(&self) -> bool {
+        // /wda/shutdown ne ferme pas le testeur XCTest (il reste en vie, port 8100 ouvert) : on le tue directement.
+        match self.tuer("WebDriverAgentRunner-Runner").await {
+            Ok(tues) if tues.is_empty() => eprintln!("{} : aucun processus WDA trouvé", self.udid),
+            Ok(_) => {}
+            Err(e) => eprintln!("{} : WDA pas tué : {e:#}", self.udid),
+        }
+        for _ in 0..40 {
+            if !self.wda_vivant().await {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        false
+    }
+
+    /// Lance WDA par XCTest et attend qu'il réponde. WDA vit tant que la poignée rendue n'est pas abandonnée.
+    pub async fn lancer_wda(&self, bundle: &str, delai: Duration) -> Result<WdaBridgedRunHandle> {
+        let mut proxy = InstallationProxyClient::connect(&*self.provider).await?;
+        let config = TestConfig::from_installation_proxy(&mut proxy, bundle, None).await?;
+        Ok(XCUITestService::new(self.provider.clone()).run_until_wda_ready_with_bridge(config, delai).await?)
+    }
+}
+
+/// Un identifiant d'hôte au format UUID, tiré au hasard (pas besoin d'une bibliothèque pour ça).
+fn identifiant_hote() -> String {
+    let mut octets = [0u8; 16];
+    let graine = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let mut x = graine ^ (std::process::id() as u128) << 64;
+    for o in octets.iter_mut() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *o = x as u8;
+    }
+    octets[6] = (octets[6] & 0x0f) | 0x40;
+    octets[8] = (octets[8] & 0x3f) | 0x80;
+    let h: String = octets.iter().map(|o| format!("{o:02X}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// Une étape de diagnostic chronométrée.
+#[derive(Debug, Serialize)]
+pub struct Etape {
+    pub nom: &'static str,
+    pub ms: u128,
+    pub ok: bool,
+    pub detail: String,
+}
+
+pub async fn chronometrer<T, F>(nom: &'static str, f: F, montrer: impl Fn(&T) -> String) -> Etape
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let debut = Instant::now();
+    let resultat = tokio::time::timeout(Duration::from_secs(60), f).await;
+    let ms = debut.elapsed().as_millis();
+    match resultat {
+        Ok(Ok(v)) => Etape { nom, ms, ok: true, detail: montrer(&v) },
+        Ok(Err(e)) => Etape { nom, ms, ok: false, detail: format!("{e:#}") },
+        Err(_) => Etape { nom, ms, ok: false, detail: "pas de réponse en 60 s".into() },
+    }
+}
+
+/// Tout ce qu'on sait lire sans rien changer sur l'iPhone.
+pub async fn diagnostic(iphone: &Iphone) -> Vec<Etape> {
+    vec![
+        chronometrer(
+            "jumelage",
+            async {
+                if iphone.dossier_jumelage().await { Ok("dossier présent") } else { Err(anyhow!("aucun dossier : « Se fier » à faire")) }
+            },
+            |t| t.to_string(),
+        )
+        .await,
+        chronometrer("infos", iphone.infos(), |i| format!("{} · {} · iOS {}", i.nom, i.modele, i.ios)).await,
+        chronometrer("mode développeur", iphone.mode_developpeur(), |b| if *b { "activé".into() } else { "coupé".into() })
+            .await,
+        chronometrer("image développeur", iphone.images_montees(), |n| format!("{n} image(s) montée(s)")).await,
+        chronometrer("WDA installé", iphone.runners_wda(), |r| if r.is_empty() { "aucun".into() } else { r.join(", ") })
+            .await,
+        chronometrer("batterie", iphone.batterie(), |b| {
+            format!(
+                "{} % · santé {} · {} · {} cycles",
+                b.pourcent.map_or("?".into(), |p| p.to_string()),
+                b.sante.map_or("?".into(), |p| format!("{p} %")),
+                b.temperature.map_or("?".into(), |t| format!("{t:.1} °C")),
+                b.cycles.map_or("?".into(), |c| c.to_string())
+            )
+        })
+        .await,
+        chronometrer("tunnel iOS 17+", iphone.tunnel(), |n| format!("{n} services RSD")).await,
+    ]
+}

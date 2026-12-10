@@ -1,0 +1,55 @@
+{
+  "telephones": [
+    {
+      "nom": "iphone-01", "udid": "00008101-000A1B2C3D4E5F60", "etat": "prêt", "message": "", "etape": 0,
+      "depuis": 812, "voulu": true, "relances": 0, "verrouille": true, "regardee": false,
+      "url": "http://127.0.0.1:8750/?jeton=FAUXjeton001", "pid": 4242,
+      "mesures": {"modele": "iPhone13,1", "ios": "18.2", "nom_iphone": "iPhone", "batterie": 87, "sante": 91,
+                  "temperature": 31.4, "cycles": 120, "en_charge": true, "heure": "2026-12-10 09:00:00"},
+      "dernier_test": null, "video": "wda", "video_choisie": false, "moteur": "rust", "port": 8750, "port_voulu": 8750
+    },
+    {
+      "nom": "iphone-02", "udid": "00008101-000B1B2C3D4E5F61", "etat": "démarrage", "message": "branche le doigt (HID)",
+      "etape": 2, "depuis": 7, "voulu": true, "relances": 1, "verrouille": true, "regardee": false,
+      "url": null, "pid": 4243, "mesures": {}, "dernier_test": null, "video": "quicktime", "video_choisie": true,
+      "moteur": "python", "port": 8760, "port_voulu": 8760
+    },
+    {
+      "nom": "iphone-03", "udid": "00008120-000C1B2C3D4E5F62", "etat": "en panne",
+      "message": "arrêtée au démarrage : WDA absent · nouvel essai dans 15 s", "etape": 0, "depuis": 3,
+      "voulu": true, "relances": 2, "verrouille": true, "regardee": false, "url": null, "pid": null,
+      "mesures": {"modele": "iPhone15,2", "ios": "18.1", "batterie": 54},
+      "dernier_test": {"wda": {"ok": true}, "doigt": {"ok": true}, "deverrouillage": {"ok": false, "ms": 4200},
+                       "image": {"ok": true, "ms": 180}, "heure": "2026-12-10 08:55:00"},
+      "video": "wda", "video_choisie": false, "moteur": "rust", "port": 8771, "port_voulu": 8770
+    }
+  ],
+  "file": ["iphone-02"],
+  "nouveaux": {
+    "00008110000D1B2C3D4E5F63": {"texte": "attend « Se fier »", "nom": "iPhone 4E5F63", "udid": "00008110-000D1B2C3D4E5F63",
+      "etapes": [{"titre": "détecté", "heure": "2026-12-10 08:50:00"}, {"titre": "attend « Se fier »", "heure": "2026-12-10 08:50:02"}]}
+  },
+  "video_defaut": "wda",
+  "repos_s": 60,
+  "reglages_video": {"h264": true, "ips": 60.0, "echelle": null, "debit": 6.0, "qualite": null,
+                     "ips_cache": 2.0, "echelle_cache": null, "debit_cache": null},
+  "attente_apple": {
+    "00008120000C1B2C3D4E5F62": {"texte": "Apple traite l'iPhone (12 min ; ça peut prendre jusqu'à 72 h, rien à faire)",
+      "etape": "traitement", "etat_apple": "PROCESSING", "nom": "iphone-03", "udid": "00008120-000C1B2C3D4E5F62",
+      "verifie": 1796000000, "prochain": 1796000060, "erreur": false, "inscrit": true}
+  },
+  "arrivees": {
+    "00008120000C1B2C3D4E5F62": {"udid": "00008120-000C1B2C3D4E5F62", "nom": "iphone-03", "fini": null,
+      "etapes": [{"titre": "détecté", "heure": "2026-12-10 08:40:00"}, {"titre": "inscrit chez Apple", "heure": "2026-12-10 08:41:00"}]}
+  },
+  "machine": {"charge": 1.2, "coeurs": 8, "pourcent": 15.0},
+  "site": "http://serveur1:8700/app/",
+  "systeme": "macos",
+  "quicktime": true,
+  "fichier_code": "/home/essai/.config/ios-remote/code",
+  "code": true,
+  "modes_rust": ["wda", "coredevice", "captures"],
+  "python": true,
+  "tunnel_go_ios": [{"port": 60105, "etat": "externe", "message": "déjà en route (service à part)"}],
+  "journal": [{"heure": "2026-12-10 08:55:00", "tel": "iphone-03", "cause": "arrêtée au démarrage : WDA absent", "suite": "nouvel essai dans 15 s"}]
+}

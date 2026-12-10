@@ -1,0 +1,9 @@
+{
+  "data": [
+    {"type": "devices", "id": "FAUX0003",
+     "attributes": {"name": "Ancien iPad", "udid": "00008027-000C1B2C3D4E5F62", "status": "DISABLED", "deviceClass": "IPAD",
+                    "platform": "IOS", "addedDate": "2025-01-15T08:00:00.000+0000"}}
+  ],
+  "links": {"self": "https://api.appstoreconnect.apple.com/v1/devices?cursor=Mg.AAAA&limit=2"},
+  "meta": {"paging": {"total": 3, "limit": 2}}
+}

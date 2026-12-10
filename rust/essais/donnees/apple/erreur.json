@@ -1,0 +1,6 @@
+{
+  "errors": [
+    {"id": "faux-0001", "status": "409", "code": "ENTITY_ERROR.ATTRIBUTE.INVALID",
+     "title": "An attribute value is invalid.", "detail": "A device with number '00008101-000A1B2C3D4E5F60' already exists on this team."}
+  ]
+}

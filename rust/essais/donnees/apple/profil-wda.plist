@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>AppIDName</key><string>ios-scrcpy WDA</string>
+  <key>Name</key><string>scx WDA 20261209-2240</string>
+  <key>TeamIdentifier</key><array><string>FAUXTEAM01</string></array>
+  <key>TeamName</key><string>Équipe payante (fausse)</string>
+  <key>ExpirationDate</key><date>2027-12-09T22:40:00Z</date>
+  <key>UUID</key><string>11111111-2222-3333-4444-555555555555</string>
+  <key>ProvisionedDevices</key>
+  <array>
+    <string>00008101-000A1B2C3D4E5F60</string>
+    <string>00008101-000B1B2C3D4E5F61</string>
+    <string>a1b2c3d4e5f60718293a4b5c6d7e8f9012345678</string>
+  </array>
+  <key>Entitlements</key>
+  <dict>
+    <key>application-identifier</key><string>FAUXTEAM01.com.nunosint.iphonecontrol.*</string>
+    <key>get-task-allow</key><true/>
+  </dict>
+</dict>
+</plist>

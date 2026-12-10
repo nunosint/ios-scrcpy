@@ -1,0 +1,28 @@
+[package]
+name = "scx-app"
+description = "App de bureau de scx : centre de contrôle de la flotte, compte Apple, serveurs, tutoriels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "scx-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+futures = "0.3"
+reqwest.workspace = true
+rustls.workspace = true
+scx-apple = { path = "../scx-apple" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tokio.workspace = true

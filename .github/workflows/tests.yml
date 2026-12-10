@@ -1,0 +1,30 @@
+name: Essais
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  essais:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      # dbus : trousseau de keyring (isideload). L'app Tauri n'est pas compilée sous Linux (WebKitGTK).
+      - name: Paquets système (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - name: Essais (Rust puis interface)
+        run: rust/tests.sh
+        env:
+          SCX_SANS_APP: ${{ runner.os == 'Linux' && '1' || '' }}

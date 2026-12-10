@@ -1,0 +1,2046 @@
+//! Chef de ferme : garde chaque iPhone de `ferme.json` en service.
+//!
+//! Mêmes règles que le chef Python (`ios_scrcpy.py --ferme`), dont il reprend le fichier, les journaux et l'API :
+//! un démarrage à la fois (sinon les iPhones se croient près d'un terminal de paiement et ouvrent Apple Pay),
+//! relances espacées, tolérance quand l'USB clignote, verrouillage au repos, adoption des iPhones branchés.
+//! Chaque iPhone a sa session : `scx session` (moteur « rust », sans Python ni go-ios) pour les modes vidéo de
+//! [`MODES_RUST`], sinon ios_scrcpy.py (moteur « python », la V1). Le chef, lui, est un seul processus avec une
+//! tâche par iPhone ; Python, ios_scrcpy.py et go-ios ne sont demandés que si au moins une session Python tourne.
+
+mod adoption;
+mod site;
+mod https;
+mod mesures;
+mod signature;
+mod tunnel;
+mod usb;
+pub mod http;
+#[cfg(test)]
+mod essais;
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::process::Child;
+use tokio::sync::Notify;
+
+/// s : pas prête après ça, on relance
+const PRET_MAX: Duration = Duration::from_secs(45);
+/// s : en panne (santé mauvaise ou injoignable) pendant ça, on relance
+const MUET_MAX: Duration = Duration::from_secs(45);
+/// s : absent de l'USB moins longtemps qu'un clignotement ne compte pas
+const GRACE_USB: Duration = Duration::from_secs(10);
+/// s : avant de relancer après 1, 2, 3, 4+ échecs d'affilée
+const ATTENTES: [u64; 4] = [0, 15, 30, 60];
+/// s : une session qui tient ça remet les compteurs à zéro
+const STABLE: Duration = Duration::from_secs(180);
+/// s : arrêt demandé poliment, puis le groupe est tué
+const ARRET_MAX: Duration = Duration::from_secs(15);
+
+/// Où trouver les programmes de la ferme. `python` et `script` ne servent qu'aux sessions Python (V1).
+pub struct Reglages {
+    pub config: PathBuf,
+    pub python: PathBuf,
+    pub script: PathBuf,
+    /// Image développeur (Image.dmg, Image.trustcache, BuildManifest.plist) pour les iPhones adoptés
+    pub images: PathBuf,
+    /// WDA signé que les sessions installent sur un iPhone qui ne l'a pas ; re-signé quand un iPhone y manque
+    pub ipa_wda: PathBuf,
+    pub ecoute_api: String,
+    pub port_api: u16,
+    pub jeton_api: String,
+}
+
+pub struct Chef {
+    /// Démarrages demandés par la personne (changement de mode…) qui attendent : les relances après panne leur cèdent la place.
+    prioritaires: std::sync::atomic::AtomicUsize,
+    reglages: Reglages,
+    dossier_journaux: PathBuf,
+    fichier_jetons: PathBuf,
+    journal_ferme: PathBuf,
+    jetons: Mutex<HashMap<String, String>>,
+    options: Mutex<Vec<String>>,
+    /// « moteur » de ferme.json : « python » (ios_scrcpy.py) ou « rust » (`scx session`) ; absent : rust pour les
+    /// modes de MODES_RUST, python pour les autres. Un téléphone peut avoir le sien (voir moteur_pour).
+    moteur: Option<String>,
+    /// Programme lancé pour les sessions Rust (`<programme> session …`) : « scx » de ferme.json, sinon ce programme.
+    programme_rust: PathBuf,
+    /// Tunnels go-ios lancés par la ferme pour les sessions Python (port d'information → processus), et leur état
+    /// pour l'app.
+    tunnels: tokio::sync::Mutex<HashMap<u16, Child>>,
+    etat_tunnels: Mutex<HashMap<u16, Value>>,
+    /// « tunnel_go_ios »: false dans ferme.json : la ferme ne lance jamais de tunnel (service ios-tunnel à part).
+    tunnel_auto: bool,
+    /// Chemin de go-ios (« go_ios » de ferme.json), sinon cherché à côté du script puis dans le PATH.
+    go_ios: Option<PathBuf>,
+    fichier_code: Option<PathBuf>,
+    ecoute_sessions: String,
+    hote_public: String,
+    /// Adresse de la version web de l'app (« site » de ferme.json, {hote} remplacé), sans le jeton
+    site: Option<String>,
+    modele_url: String,
+    /// « https » de ferme.json : écart entre un port et son adresse https (Tailscale Serve), ex. 1000
+    pub https: Option<u16>,
+    deverrouiller: bool,
+    verrouiller_au_repos: bool,
+    /// Délai sans personne avant de reverrouiller (0 : jamais), réglable depuis l'app
+    repos: Mutex<Duration>,
+    ecart: Duration,
+    /// Une seule place pour démarrer ; la valeur est l'heure où elle a été libérée.
+    file: tokio::sync::Mutex<Option<Instant>>,
+    en_file: Mutex<Vec<String>>,
+    evenements: Mutex<VecDeque<Value>>,
+    /// Les iPhones vus par usbmuxd (clés sans tirets), None si usbmuxd ne répond pas.
+    branches: Mutex<Option<HashSet<String>>>,
+    /// Numéro usbmuxd de chaque iPhone branché : s'il change, l'iPhone a été rebranché entre deux coups d'œil.
+    ids_usb: Mutex<HashMap<String, u32>>,
+    telephones: Mutex<Vec<Arc<Telephone>>>,
+    ignorer: Mutex<HashSet<String>>,
+    /// Adoption au clic (« adopter_nouveaux » : "demander") : un iPhone branché attend l'accord de la personne
+    /// (bouton de l'app) avant toute action dessus. Pour un Mac personnel, où peut être branché son iPhone à soi.
+    demander_accord: bool,
+    acceptes: Mutex<HashSet<String>>,
+    /// Nouveaux iPhones : clé → {texte, nom, modele, ios, etapes: [{titre, heure}]}
+    adoptions: Mutex<HashMap<String, Value>>,
+    /// Image par défaut choisie dans l'app (« video » de ferme.json) : passe devant les options de la ferme
+    video_ferme: Mutex<Option<String>>,
+    /// iPhones absents du profil de WDA, en cours chez Apple : clé → où on en est
+    attente_apple: Mutex<HashMap<String, Value>>,
+    /// Arrivée de chaque nouvel iPhone, étape par étape et horodatée ; gardée dans arrivees.json pour
+    /// survivre aux redémarrages de la ferme. clé → {nom, udid, etapes: [{titre, heure}], fini}
+    historique: Mutex<HashMap<String, Value>>,
+    fichier_historique: PathBuf,
+    /// Une signature de WDA à la fois
+    verrou_signature: tokio::sync::Mutex<()>,
+    adopter_nouveaux: bool,
+    verrou_config: tokio::sync::Mutex<()>,
+    arret: AtomicBool,
+    arret_signal: Notify,
+}
+
+pub struct Telephone {
+    /// Nom affiché ; modifiable (/api/renommer), donc lu par nom()
+    nom: Mutex<String>,
+    /// Mode vidéo choisi pour ce téléphone (wda, quicktime, coredevice, captures), sinon celui de la ferme.
+    video: Mutex<Option<String>>,
+    /// Prochain démarrage demandé par la personne : passe devant les relances automatiques.
+    prioritaire: std::sync::atomic::AtomicBool,
+    /// Démarrage en cours d'une relance après panne, à abandonner pour un démarrage prioritaire.
+    ceder: std::sync::atomic::AtomicBool,
+    en_relance: std::sync::atomic::AtomicBool,
+    pub udid: String,
+    pub cle: String,
+    /// port de ferme.json (ou par défaut) ; la session écoute sur `port()`, un autre s'il était pris
+    pub port_voulu: u16,
+    port_actuel: std::sync::atomic::AtomicU16,
+    options: Vec<String>,
+    config: Value,
+    pub jeton: String,
+    journal: PathBuf,
+    etat: Mutex<Etat>,
+    reveil: Notify,
+    ecran: tokio::sync::Mutex<()>,
+    /// Relevé USB (mesures.rs) : modèle, iOS, batterie, température, santé
+    mesures: Mutex<Value>,
+    dernier_test: Mutex<Value>,
+}
+
+struct Etat {
+    voulu: bool,
+    etat: &'static str,
+    message: String,
+    depuis: Instant,
+    pid: Option<u32>,
+    relances: u32,
+    echecs: usize,
+    rapides: VecDeque<Instant>,
+    niveau_clignote: u32,
+    attendre_jusqua: Option<Instant>,
+    absent_depuis: Option<Instant>,
+    /// Fermé puis vu absent de l'USB : rebranché, il repart tout seul.
+    parti_ferme: bool,
+    deverrouille: bool,
+    dernier_usage: Instant,
+    garder_jusqua: Option<Instant>,
+    lance_a: Instant,
+    panne: String,
+    /// Quelqu'un regarde l'écran (page de la session ouverte)
+    regardee: bool,
+    /// Démarrage : étape en cours sur 4 (0 hors démarrage)
+    etape: u8,
+}
+
+impl Etat {
+    /// Compte un échec à l'heure `maintenant` et fixe l'attente avant la prochaine tentative (rendue en s).
+    fn compter_echec(&mut self, cause: &str, maintenant: Instant) -> u64 {
+        self.relances += 1;
+        self.echecs += 1;
+        self.panne = cause.to_owned();
+        if maintenant.saturating_duration_since(self.lance_a) < Duration::from_secs(60) {
+            self.rapides.push_back(maintenant);
+        }
+        while self.rapides.front().is_some_and(|r| maintenant - *r > Duration::from_secs(600)) {
+            self.rapides.pop_front();
+        }
+        let mut attente = ATTENTES[self.echecs.min(ATTENTES.len()) - 1];
+        if self.rapides.len() >= 6 {
+            // clignote : 6 sorties rapides en 10 min
+            self.niveau_clignote += 1;
+            self.rapides.clear();
+            attente = attente.max(60.min(10u64.saturating_mul(2u64.saturating_pow(self.niveau_clignote - 1))));
+        }
+        self.attendre_jusqua = Some(maintenant + Duration::from_secs(attente));
+        attente
+    }
+}
+
+/// Charge de la machine : moyenne sur 1 min rapportée au nombre de cœurs.
+fn charge_machine() -> Value {
+    let mut moyennes = [0f64; 3];
+    let lu = unsafe { libc::getloadavg(moyennes.as_mut_ptr(), 3) };
+    let coeurs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    if lu < 1 {
+        return json!({"coeurs": coeurs});
+    }
+    let charge = ((moyennes[0] / coeurs as f64) * 100.0).round().min(999.0);
+    // Linux : occupation réelle du processeur entre deux lectures de /proc/stat (l'app lit toutes les 3 s),
+    // et la mémoire vive d'après /proc/meminfo. Ailleurs : la charge moyenne sur 1 min.
+    let cpu = cpu_instantane().or_else(|| cpu_mac(coeurs)).unwrap_or(charge);
+    let mut r = json!({"charge": moyennes[0], "coeurs": coeurs, "pourcent": cpu});
+    if let Some((total, dispo)) = memoire() {
+        r["ram_total_go"] = json!((total as f64 / 1048576.0 * 10.0).round() / 10.0);
+        r["ram_utilisee_go"] = json!(((total - dispo) as f64 / 1048576.0 * 10.0).round() / 10.0);
+        r["ram_pourcent"] = json!(((total - dispo) as f64 / total as f64 * 100.0).round());
+    }
+    r
+}
+
+/// % du processeur occupé depuis la lecture précédente de /proc/stat (None hors Linux ou au premier appel).
+fn cpu_instantane() -> Option<f64> {
+    static AVANT: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+    let texte = std::fs::read_to_string("/proc/stat").ok()?;
+    let v: Vec<u64> = texte.lines().next()?.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+    if v.len() < 5 {
+        return None;
+    }
+    let total: u64 = v.iter().take(8).sum();
+    let repos = v[3] + v[4];
+    // Deux lectures trop rapprochées (deux clients à la même milliseconde) donnaient 100 % : la mesure
+    // couvre au moins ~1 s de temps processeur (cœurs × 100 tops), sinon la valeur d'avant est rendue.
+    static DERNIER: Mutex<Option<f64>> = Mutex::new(None);
+    let coeurs = texte.lines().filter(|l| l.starts_with("cpu") && l.as_bytes().get(3).is_some_and(|b| b.is_ascii_digit())).count().max(1) as u64;
+    let mut avant = AVANT.lock().unwrap();
+    let Some((t0, r0)) = *avant else {
+        *avant = Some((total, repos));
+        return None;
+    };
+    let dt = total.saturating_sub(t0);
+    if dt < coeurs * 100 {
+        return *DERNIER.lock().unwrap();
+    }
+    let r = ((1.0 - repos.saturating_sub(r0) as f64 / dt as f64) * 100.0).clamp(0.0, 100.0).round();
+    *avant = Some((total, repos));
+    *DERNIER.lock().unwrap() = Some(r);
+    Some(r)
+}
+
+/// Mémoire vive en Kio : (totale, disponible), d'après /proc/meminfo.
+/// macOS : processeur (somme des %CPU des processus / cœurs) et mémoire (utilisée comme dans le Moniteur
+/// d'activité : active + câblée + compressée), lus par ps, sysctl et vm_stat.
+#[cfg(target_os = "macos")]
+fn cpu_mac(coeurs: usize) -> Option<f64> {
+    let o = std::process::Command::new("ps").args(["-A", "-o", "%cpu="]).output().ok()?;
+    let somme: f64 = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().replace(',', ".").parse::<f64>().ok()).sum();
+    Some((somme / coeurs as f64).clamp(0.0, 100.0).round())
+}
+#[cfg(not(target_os = "macos"))]
+fn cpu_mac(_: usize) -> Option<f64> {
+    None
+}
+
+/// (total, disponible) en kio
+fn memoire() -> Option<(u64, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        let total: u64 = String::from_utf8_lossy(&std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?.stdout).trim().parse().ok()?;
+        let vm = String::from_utf8_lossy(&std::process::Command::new("vm_stat").output().ok()?.stdout).into_owned();
+        let page: u64 = vm.split("page size of ").nth(1).and_then(|x| x.split_whitespace().next()).and_then(|x| x.parse().ok()).unwrap_or(16384);
+        let pages = |cle: &str| vm.lines().find(|l| l.starts_with(cle)).and_then(|l| l.split(':').nth(1)).and_then(|x| x.trim().trim_end_matches('.').parse::<u64>().ok()).unwrap_or(0);
+        let utilisee = (pages("Pages active") + pages("Pages wired down") + pages("Pages occupied by compressor")) * page;
+        return Some((total / 1024, total.saturating_sub(utilisee) / 1024));
+    }
+    #[allow(unreachable_code)]
+    let texte = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let lire = |cle: &str| texte.lines().find(|l| l.starts_with(cle))?.split_whitespace().nth(1)?.parse::<u64>().ok();
+    let total = lire("MemTotal:")?;
+    Some((total, lire("MemAvailable:")?.min(total)))
+}
+
+/// Réglages du flux modifiables depuis l'app : clé JSON → option d'ios-scrcpy
+const REGLAGES_VIDEO: &[(&str, &str)] = &[
+    ("ips", "--ips"), ("echelle", "--echelle"), ("debit", "--debit"), ("qualite", "--qualite"),
+    ("ips_cache", "--ips-cache"), ("echelle_cache", "--echelle-cache"), ("debit_cache", "--debit-cache"),
+];
+const MODES_VIDEO: [&str; 4] = ["wda", "quicktime", "coredevice", "captures"];
+
+/// Modes vidéo que la session Rust (`scx session`) sait faire. Sans « moteur » dans ferme.json, un iPhone dans
+/// un de ces modes passe par la session Rust ; les autres modes passent par ios_scrcpy.py (V1, Python).
+/// Un mode porté en Rust dans scx-session : l'ajouter ici, rien d'autre à changer (ferme, API, app).
+pub const MODES_RUST: &[&str] = &["wda", "coredevice", "captures"];
+
+/// Moteur d'une session : la session Rust (`scx session`) ou ios_scrcpy.py (Python).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moteur {
+    Rust,
+    Python,
+}
+
+impl Moteur {
+    pub fn nom(self) -> &'static str {
+        match self {
+            Moteur::Rust => "rust",
+            Moteur::Python => "python",
+        }
+    }
+}
+
+/// Le moteur d'une session : « moteur » du téléphone, sinon celui de la ferme. « python » est toujours suivi ;
+/// « rust » ou rien : la session Rust si elle sait faire le mode vidéo (MODES_RUST), sinon Python. Une valeur
+/// inconnue compte comme rien.
+pub fn moteur_pour(tel: Option<&str>, ferme: Option<&str>, video: &str) -> Moteur {
+    let valide = |m: &&str| matches!(*m, "python" | "rust");
+    match tel.filter(valide).or(ferme.filter(valide)) {
+        Some("python") => Moteur::Python,
+        _ if MODES_RUST.contains(&video) => Moteur::Rust,
+        _ => Moteur::Python,
+    }
+}
+
+/// Le mode vidéo d'une ligne de ferme.json, sinon celui de la ferme (« video », puis le « --video » des
+/// options), wda sinon. Même règle que Chef::video_defaut, lue directement dans le fichier.
+fn video_de_ligne(config: &Value, ligne: &Value) -> String {
+    let valable = |v: Option<&Value>| v.and_then(|v| v.as_str()).filter(|v| MODES_VIDEO.contains(v)).map(str::to_owned);
+    valable(ligne.get("video")).or_else(|| valable(config.get("video"))).unwrap_or_else(|| {
+        let o = liste(config, "options").unwrap_or_default();
+        o.iter().position(|x| x == "--video").and_then(|i| o.get(i + 1)).cloned().unwrap_or_else(|| "wda".into())
+    })
+}
+
+/// Les téléphones de ferme.json (par nom) qui ont besoin de la session Python.
+pub fn besoins_python(config: &Value) -> Vec<String> {
+    let ferme = config.get("moteur").and_then(|m| m.as_str());
+    config
+        .get("telephones")
+        .and_then(|t| t.as_array())
+        .map(|lignes| {
+            lignes
+                .iter()
+                .filter(|l| moteur_pour(l.get("moteur").and_then(|m| m.as_str()), ferme, &video_de_ligne(config, l)) == Moteur::Python)
+                .map(|l| texte(l, "nom").or_else(|| texte(l, "udid")).unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn cle_de(udid: &str) -> String {
+    udid.replace('-', "").to_uppercase()
+}
+
+fn maintenant_texte() -> String {
+    chrono::Local::now().format("%F %T").to_string()
+}
+
+fn jeton_aleatoire() -> String {
+    let mut octets = [0u8; 9];
+    getrandom::fill(&mut octets).expect("aléa du système");
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut sortie = String::new();
+    for bloc in octets.chunks(3) {
+        let n = (bloc[0] as u32) << 16 | (bloc[1] as u32) << 8 | bloc[2] as u32;
+        for decalage in [18, 12, 6, 0] {
+            sortie.push(ALPHABET[(n >> decalage & 63) as usize] as char);
+        }
+    }
+    sortie
+}
+
+pub fn chemin_maison(texte: &str) -> PathBuf {
+    match texte.strip_prefix("~/") {
+        Some(reste) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(reste),
+        None => PathBuf::from(texte),
+    }
+}
+
+fn texte(v: &Value, cle: &str) -> Option<String> {
+    v.get(cle).and_then(|x| x.as_str()).map(str::to_owned)
+}
+
+fn liste(v: &Value, cle: &str) -> Option<Vec<String>> {
+    v.get(cle).and_then(|x| x.as_array()).map(|a| {
+        a.iter().map(|o| o.as_str().map(str::to_owned).unwrap_or_else(|| o.to_string())).collect()
+    })
+}
+
+impl Chef {
+    pub fn nouveau(reglages: Reglages) -> Result<Arc<Chef>> {
+        let config: Value = serde_json::from_slice(
+            &std::fs::read(&reglages.config).with_context(|| format!("{} illisible", reglages.config.display()))?,
+        )
+        .context("ferme.json : JSON invalide")?;
+        let base = reglages.config.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dossier_journaux = texte(&config, "journaux").map(|j| chemin_maison(&j)).unwrap_or(base.join("journaux"));
+        std::fs::create_dir_all(&dossier_journaux)?;
+        // Les journaux des sessions contiennent leurs jetons.
+        std::fs::set_permissions(&dossier_journaux, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        let fichier_jetons = dossier_journaux.join("jetons.json");
+        let jetons: HashMap<String, String> = std::fs::read(&fichier_jetons)
+            .ok()
+            .and_then(|o| serde_json::from_slice(&o).ok())
+            .unwrap_or_default();
+        let fichier_historique = dossier_journaux.join("arrivees.json");
+        let historique: HashMap<String, Value> =
+            std::fs::read(&fichier_historique).ok().and_then(|o| serde_json::from_slice(&o).ok()).unwrap_or_default();
+        // sans « fichier_code » : l'emplacement habituel (le code s'enregistre depuis l'app, Paramètres › Codes)
+        let fichier_code = Some(chemin_maison(&texte(&config, "fichier_code").unwrap_or_else(|| "~/.config/ios-remote/code".into())));
+        let ecoute_sessions = texte(&config, "ecoute").unwrap_or("127.0.0.1".into());
+        let local = matches!(ecoute_sessions.as_str(), "127.0.0.1" | "localhost");
+        let hote_public = texte(&config, "hote").unwrap_or_else(|| {
+            if local { "127.0.0.1".into() } else { std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim().into() }
+        });
+        // négatif : 0 (Duration::from_secs_f64 refuse les valeurs négatives)
+        let nombre = |cle: &str, defaut: f64| config.get(cle).and_then(|v| v.as_f64()).unwrap_or(defaut).max(0.0);
+        // « https » : true (écart de 1000) ou un nombre ; chaque port est servi en https par Tailscale à port + écart
+        let https = match config.get("https") {
+            Some(Value::Bool(true)) => Some(1000),
+            Some(v) => v.as_u64().map(|n| n as u16).filter(|n| *n > 0),
+            None => None,
+        };
+        let site = texte(&config, "site").map(|s| s.replace("{hote}", &hote_public)).or_else(|| {
+            // API ouverte au réseau : son adresse directe ; locale : pas de lien (rien à ouvrir d'ailleurs)
+            match https {
+                Some(ecart) => Some(format!("https://{hote_public}:{}/app/", reglages.port_api + ecart)),
+                None => (!matches!(reglages.ecoute_api.as_str(), "127.0.0.1" | "localhost"))
+                    .then(|| format!("http://{hote_public}:{}/app/", reglages.port_api)),
+            }
+        });
+        let chef = Arc::new(Chef {
+            journal_ferme: dossier_journaux.join("ferme.log"),
+            fichier_jetons,
+            jetons: Mutex::new(jetons),
+            options: Mutex::new(liste(&config, "options").unwrap_or_default()),
+            moteur: texte(&config, "moteur"),
+            programme_rust: texte(&config, "scx")
+                .map(|p| chemin_maison(&p))
+                .or_else(|| std::env::current_exe().ok())
+                .unwrap_or_else(|| "scx".into()),
+            tunnels: tokio::sync::Mutex::new(HashMap::new()),
+            etat_tunnels: Mutex::new(HashMap::new()),
+            tunnel_auto: config.get("tunnel_go_ios").and_then(|v| v.as_bool()).unwrap_or(true),
+            go_ios: texte(&config, "go_ios").map(|p| chemin_maison(&p)),
+            deverrouiller: config.get("deverrouiller").and_then(|v| v.as_bool()).unwrap_or(fichier_code.is_some()),
+            fichier_code,
+            site,
+            hote_public,
+            ecoute_sessions,
+            modele_url: texte(&config, "url").unwrap_or(if https.is_some() {
+                "https://{hote}:{port_https}/?jeton={jeton}".into()
+            } else {
+                "http://{hote}:{port}/?jeton={jeton}".into()
+            }),
+            https,
+            verrouiller_au_repos: config.get("verrouiller_au_repos").and_then(|v| v.as_bool()).unwrap_or(true),
+            repos: Mutex::new(Duration::from_secs_f64(nombre("repos", 60.0))),
+            ecart: Duration::from_secs_f64(nombre("ecart", 2.0)),
+            prioritaires: Default::default(),
+            file: tokio::sync::Mutex::new(None),
+            en_file: Mutex::new(Vec::new()),
+            evenements: Mutex::new(VecDeque::new()),
+            branches: Mutex::new(None),
+            ids_usb: Mutex::new(HashMap::new()),
+            telephones: Mutex::new(Vec::new()),
+            ignorer: Mutex::new(liste(&config, "ignorer").unwrap_or_default().iter().map(|u| cle_de(u)).collect()),
+            demander_accord: config.get("adopter_nouveaux").and_then(|v| v.as_str()) == Some("demander"),
+            acceptes: Mutex::new(HashSet::new()),
+            adoptions: Mutex::new(HashMap::new()),
+            video_ferme: Mutex::new(config.get("video").and_then(|v| v.as_str()).filter(|v| MODES_VIDEO.contains(v)).map(str::to_owned)),
+            attente_apple: Mutex::new(HashMap::new()),
+            historique: Mutex::new(historique),
+            fichier_historique,
+            verrou_signature: tokio::sync::Mutex::new(()),
+            adopter_nouveaux: config.get("adopter_nouveaux").and_then(|v| v.as_bool()).unwrap_or(false)
+                || config.get("adopter_nouveaux").and_then(|v| v.as_str()) == Some("demander"),
+            verrou_config: tokio::sync::Mutex::new(()),
+            arret: AtomicBool::new(false),
+            arret_signal: Notify::new(),
+            dossier_journaux,
+            reglages,
+        });
+        let lignes = config.get("telephones").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+        for (i, ligne) in lignes.iter().enumerate() {
+            let tel = chef.creer_telephone(ligne, i);
+            chef.telephones.lock().unwrap().push(tel);
+        }
+        chef.enregistrer_jetons();
+        let ouvrir = config.get("ouvrir_au_demarrage").and_then(|v| v.as_bool()).unwrap_or(false);
+        if ouvrir {
+            for t in chef.telephones.lock().unwrap().iter() {
+                // « desactive » : jamais ouvert tout seul (code inconnu…)
+                if !t.config.get("desactive").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    t.ouvrir();
+                }
+            }
+        }
+        Ok(chef)
+    }
+
+    fn creer_telephone(&self, ligne: &Value, index: usize) -> Arc<Telephone> {
+        let udid = texte(ligne, "udid").unwrap_or_default();
+        let nom = texte(ligne, "nom").unwrap_or(udid.clone());
+        let port = ligne.get("port").and_then(|p| p.as_u64()).unwrap_or(8750 + 10 * index as u64) as u16;
+        let jeton = texte(ligne, "jeton").unwrap_or_else(|| self.jeton_de(&udid));
+        let propre: String = nom.chars().map(|c| if c.is_ascii_alphanumeric() || "_.-".contains(c) { c } else { '_' }).collect();
+        let maintenant = Instant::now();
+        Arc::new(Telephone {
+            cle: cle_de(&udid),
+            prioritaire: Default::default(),
+            ceder: Default::default(),
+            en_relance: Default::default(),
+            video: Mutex::new(texte(ligne, "video").filter(|v| MODES_VIDEO.contains(&v.as_str()))),
+            options: liste(ligne, "options").unwrap_or_default(),
+            config: ligne.clone(),
+            journal: self.dossier_journaux.join(format!("{propre}.log")),
+            etat: Mutex::new(Etat {
+                voulu: false,
+                etat: "fermé",
+                message: String::new(),
+                depuis: maintenant,
+                pid: None,
+                relances: 0,
+                echecs: 0,
+                rapides: VecDeque::new(),
+                niveau_clignote: 0,
+                attendre_jusqua: None,
+                absent_depuis: None,
+                parti_ferme: false,
+                deverrouille: false,
+                dernier_usage: maintenant,
+                garder_jusqua: None,
+                lance_a: maintenant,
+                panne: String::new(),
+                regardee: false,
+                etape: 0,
+            }),
+            reveil: Notify::new(),
+            ecran: tokio::sync::Mutex::new(()),
+            mesures: Mutex::new(json!({})),
+            dernier_test: Mutex::new(Value::Null),
+            nom: Mutex::new(nom),
+            udid,
+            port_voulu: port,
+            port_actuel: port.into(),
+            jeton,
+        })
+    }
+
+    fn jeton_de(&self, udid: &str) -> String {
+        self.jetons.lock().unwrap().entry(udid.to_owned()).or_insert_with(jeton_aleatoire).clone()
+    }
+
+    fn enregistrer_jetons(&self) {
+        let donnees = serde_json::to_vec(&*self.jetons.lock().unwrap()).unwrap_or_default();
+        let _ = std::fs::write(&self.fichier_jetons, donnees);
+        let _ = std::fs::set_permissions(&self.fichier_jetons, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    }
+
+    /// Le code des iPhones : relu à chaque lancement, jamais écrit ailleurs ni journalisé.
+    fn code(&self, fichier: Option<&str>) -> String {
+        let fichier = fichier.map(chemin_maison).or_else(|| self.fichier_code.clone());
+        fichier
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|c| c.trim().to_owned())
+            .unwrap_or_else(|| std::env::var("IPHONE_CODE").unwrap_or_default())
+    }
+
+    fn arrete(&self) -> bool {
+        self.arret.load(Ordering::Relaxed)
+    }
+
+    /// Some(vrai/faux), ou None si usbmuxd ne répond pas.
+    fn branche(&self, cle: &str) -> Option<bool> {
+        self.branches.lock().unwrap().as_ref().map(|b| b.contains(cle))
+    }
+
+    pub fn noter(&self, qui: &str, cause: &str, suite: &str) {
+        let ligne = json!({"heure": maintenant_texte(), "tel": qui, "cause": cause, "suite": suite});
+        {
+            let mut ev = self.evenements.lock().unwrap();
+            ev.push_back(ligne.clone());
+            while ev.len() > 300 {
+                ev.pop_front();
+            }
+        }
+        let heure = chrono::Local::now().format("%T");
+        if suite.is_empty() {
+            println!("[{heure}] {qui} : {cause}");
+        } else {
+            println!("[{heure}] {qui} : {cause} ({suite})");
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.journal_ferme) {
+            let _ = writeln!(f, "{ligne}");
+        }
+    }
+
+    /// Une étape de l'arrivée d'un iPhone, horodatée et gardée sur le disque.
+    pub(crate) fn histoire(&self, cle: &str, udid: &str, nom: &str, titre: &str) {
+        let mut h = self.historique.lock().unwrap();
+        let a = h.entry(cle.to_owned()).or_insert_with(|| json!({"udid": udid, "etapes": [], "fini": null}));
+        if !nom.is_empty() {
+            a["nom"] = json!(nom);
+        }
+        if let Some(e) = a["etapes"].as_array_mut() {
+            e.push(json!({"titre": titre, "heure": maintenant_texte()}));
+        }
+        self.enregistrer_historique(&h);
+    }
+
+    /// Les arrivées finies depuis plus de 7 jours sont oubliées.
+    fn enregistrer_historique(&self, h: &HashMap<String, Value>) {
+        let limite = chrono::Utc::now().timestamp() - 7 * 86400;
+        let garde: HashMap<&String, &Value> = h
+            .iter()
+            .filter(|(_, a)| a["fini_unix"].as_i64().is_none_or(|f| f > limite))
+            .collect();
+        let provisoire = self.fichier_historique.with_extension("json.nouveau");
+        if std::fs::write(&provisoire, serde_json::to_vec(&garde).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&provisoire, &self.fichier_historique);
+        }
+    }
+
+    pub(crate) fn histoire_contient(&self, cle: &str, titre: &str) -> bool {
+        self.historique.lock().unwrap().get(cle).and_then(|a| a["etapes"].as_array()).is_some_and(|e| e.iter().any(|x| x["titre"] == titre))
+    }
+
+    pub(crate) fn historique_oublier(&self, cle: &str) {
+        let mut h = self.historique.lock().unwrap();
+        if h.remove(cle).is_some() {
+            self.enregistrer_historique(&h);
+        }
+    }
+
+    /// Premier « prêt » d'un iPhone arrivé : son arrivée est finie.
+    fn finir_arrivee(&self, t: &Telephone) {
+        let mut h = self.historique.lock().unwrap();
+        let Some(a) = h.get_mut(&t.cle) else { return };
+        if !a["fini"].is_null() {
+            return;
+        }
+        if let Some(e) = a["etapes"].as_array_mut() {
+            e.push(json!({"titre": "prêt", "heure": maintenant_texte()}));
+        }
+        a["fini"] = json!(maintenant_texte());
+        a["fini_unix"] = json!(chrono::Utc::now().timestamp());
+        self.enregistrer_historique(&h);
+    }
+
+    /// « Ignorer » depuis l'app : ajouté à « ignorer » de ferme.json, plus jamais proposé ni touché.
+    async fn ignorer_pour_toujours(&self, udid: &str) -> Result<()> {
+        let cle = cle_de(udid);
+        let _verrou = self.verrou_config.lock().await;
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+        let liste = config
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("ferme.json n'est pas un objet"))?
+            .entry("ignorer")
+            .or_insert(json!([]))
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("« ignorer » n'est pas une liste"))?;
+        if !liste.iter().any(|u| u.as_str().map(cle_de) == Some(cle.clone())) {
+            liste.push(json!(udid));
+        }
+        let provisoire = self.reglages.config.with_extension("json.nouveau");
+        std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+        std::fs::rename(&provisoire, &self.reglages.config)?;
+        self.ignorer.lock().unwrap().insert(cle.clone());
+        self.adoptions.lock().unwrap().remove(&cle);
+        self.historique_oublier(&cle);
+        self.noter(udid, "ignoré depuis l'app (ajouté à « ignorer »)", "");
+        Ok(())
+    }
+
+    /// Retire un iPhone de la ferme : session arrêtée poliment, ligne ôtée de ferme.json, plus suivi.
+    /// Rien n'est fait sur l'iPhone. Rebranché plus tard, il revient comme un nouvel iPhone.
+    async fn retirer(&self, t: &Arc<Telephone>) -> Result<()> {
+        t.fermer();
+        let fin = Instant::now() + ARRET_MAX + Duration::from_secs(6);
+        while Instant::now() < fin && t.etat.lock().unwrap().pid.is_some() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        if t.etat.lock().unwrap().pid.is_some() {
+            anyhow::bail!("sa session ne s'arrête pas : réessaie dans un moment");
+        }
+        {
+            let _verrou = self.verrou_config.lock().await;
+            let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+            let ports: HashMap<String, u16> = self.telephones.lock().unwrap().iter().map(|x| (x.cle.clone(), x.port_voulu)).collect();
+            let liste = config
+                .get_mut("telephones")
+                .and_then(|l| l.as_array_mut())
+                .ok_or_else(|| anyhow::anyhow!("« telephones » absent de ferme.json"))?;
+            let cle_ligne = |l: &Value| l.get("udid").and_then(|u| u.as_str()).map(cle_de);
+            let avant = liste.len();
+            liste.retain(|l| cle_ligne(l) != Some(t.cle.clone()));
+            if liste.len() == avant {
+                anyhow::bail!("absent de ferme.json");
+            }
+            // les ports par défaut suivent la place dans la liste : on fige ceux des autres
+            for l in liste.iter_mut() {
+                if l.get("port").is_none()
+                    && let Some(port) = cle_ligne(l).and_then(|c| ports.get(&c).copied())
+                {
+                    l["port"] = json!(port);
+                }
+            }
+            let provisoire = self.reglages.config.with_extension("json.nouveau");
+            std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+            std::fs::rename(&provisoire, &self.reglages.config)?;
+        }
+        self.telephones.lock().unwrap().retain(|x| !Arc::ptr_eq(x, t));
+        self.acceptes.lock().unwrap().remove(&t.cle);
+        self.adoptions.lock().unwrap().remove(&t.cle);
+        self.attente_apple.lock().unwrap().remove(&t.cle);
+        self.historique_oublier(&t.cle);
+        self.enregistrer_jetons();
+        t.reveil.notify_one(); // sa boucle voit qu'il n'est plus là et s'arrête
+        self.noter(&t.nom(), "retiré de la ferme depuis l'app", "");
+        Ok(())
+    }
+
+    /// Nouveau nom d'un iPhone : ferme.json, puis la ferme (sans redémarrer sa session).
+    async fn renommer(&self, t: &Telephone, nom: &str) -> Result<()> {
+        let nom = nom.trim();
+        if nom.is_empty() || nom.chars().count() > 40 || nom.chars().any(|c| c.is_control()) {
+            anyhow::bail!("nom vide, trop long (40 caractères au plus) ou invalide");
+        }
+        if self.telephones.lock().unwrap().iter().any(|x| x.cle != t.cle && x.nom() == nom) {
+            anyhow::bail!("« {nom} » est déjà pris");
+        }
+        let _verrou = self.verrou_config.lock().await;
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+        let ligne = config
+            .get_mut("telephones")
+            .and_then(|l| l.as_array_mut())
+            .and_then(|l| l.iter_mut().find(|l| l.get("udid").and_then(|u| u.as_str()).map(cle_de) == Some(t.cle.clone())))
+            .ok_or_else(|| anyhow::anyhow!("absent de ferme.json"))?;
+        ligne["nom"] = json!(nom);
+        let provisoire = self.reglages.config.with_extension("json.nouveau");
+        std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+        std::fs::rename(&provisoire, &self.reglages.config)?;
+        let ancien = std::mem::replace(&mut *t.nom.lock().unwrap(), nom.to_owned());
+        if let Some(a) = self.historique.lock().unwrap().get_mut(&t.cle) {
+            a["nom"] = json!(nom);
+        }
+        self.noter(nom, &format!("renommé (avant : {ancien})"), "");
+        Ok(())
+    }
+
+    /// Le mode vidéo des options de la ferme (« --video X »), wda sinon.
+    fn video_defaut(&self) -> String {
+        if let Some(v) = self.video_ferme.lock().unwrap().clone() {
+            return v;
+        }
+        let o = self.options.lock().unwrap();
+        o.iter().position(|x| x == "--video").and_then(|i| o.get(i + 1)).cloned().unwrap_or_else(|| {
+            // Rien de choisi : WDA s'il y a un WDA signé sur cette machine, sinon CoreDevice (aucun compte Apple
+            // demandé : un nouvel iPhone s'affiche tout de suite ; WDA viendra une fois un compte connecté)
+            if scx_signature::iphones_du_profil_ipa(&self.reglages.ipa_wda).is_ok() { "wda" } else { "coredevice" }.into()
+        })
+    }
+
+    /// Change le mode vidéo d'un téléphone (vide : celui de la ferme), l'écrit dans ferme.json et relance sa
+    /// session s'il tournait. Rend une fois la nouvelle session démarrée (ou 25 s au plus).
+    async fn regler_video(&self, t: &Telephone, mode: &str) -> Result<()> {
+        let mode = mode.trim();
+        if !mode.is_empty() && !MODES_VIDEO.contains(&mode) {
+            anyhow::bail!("mode vidéo inconnu : {mode} (wda, quicktime, coredevice ou captures)");
+        }
+        {
+            let _verrou = self.verrou_config.lock().await;
+            let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+            let ligne = config
+                .get_mut("telephones")
+                .and_then(|l| l.as_array_mut())
+                .and_then(|l| l.iter_mut().find(|l| l.get("udid").and_then(|u| u.as_str()).map(cle_de) == Some(t.cle.clone())))
+                .and_then(|l| l.as_object_mut())
+                .ok_or_else(|| anyhow::anyhow!("absent de ferme.json"))?;
+            if mode.is_empty() { ligne.remove("video"); } else { ligne.insert("video".into(), json!(mode)); }
+            let provisoire = self.reglages.config.with_extension("json.nouveau");
+            std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+            std::fs::rename(&provisoire, &self.reglages.config)?;
+        }
+        *t.video.lock().unwrap() = (!mode.is_empty()).then(|| mode.to_owned());
+        let effectif = if mode.is_empty() { self.video_defaut() } else { mode.to_owned() };
+        self.noter(&t.nom(), &format!("vidéo : {effectif}"), "");
+        if t.voulu() {
+            t.fermer();
+            let fin = Instant::now() + Duration::from_secs(25);
+            while Instant::now() < fin && t.etat.lock().unwrap().pid.is_some() {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            t.prioritaire.store(true, std::sync::atomic::Ordering::SeqCst);
+            t.ouvrir();
+        }
+        Ok(())
+    }
+
+    /// Même mode vidéo pour tous les téléphones de la machine : ferme.json écrit une fois, sessions arrêtées
+    /// ensemble puis relancées (prioritaires, une à la fois comme toujours).
+    async fn regler_video_tous(&self, mode: &str) -> Result<usize> {
+        let mode = mode.trim();
+        if !mode.is_empty() && !MODES_VIDEO.contains(&mode) {
+            anyhow::bail!("mode vidéo inconnu : {mode} (wda, quicktime, coredevice ou captures)");
+        }
+        let tels: Vec<Arc<Telephone>> = self.telephones.lock().unwrap().clone();
+        {
+            let _verrou = self.verrou_config.lock().await;
+            let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+            if let Some(lignes) = config.get_mut("telephones").and_then(|l| l.as_array_mut()) {
+                for ligne in lignes.iter_mut().filter_map(|l| l.as_object_mut()) {
+                    if mode.is_empty() { ligne.remove("video"); } else { ligne.insert("video".into(), json!(mode)); }
+                }
+            }
+            let provisoire = self.reglages.config.with_extension("json.nouveau");
+            std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+            std::fs::rename(&provisoire, &self.reglages.config)?;
+        }
+        let effectif = if mode.is_empty() { self.video_defaut() } else { mode.to_owned() };
+        let mut a_relancer = Vec::new();
+        for t in &tels {
+            let avant = t.video.lock().unwrap().clone().unwrap_or_else(|| self.video_defaut());
+            *t.video.lock().unwrap() = (!mode.is_empty()).then(|| mode.to_owned());
+            if avant != effectif && t.voulu() {
+                self.noter(&t.nom(), &format!("vidéo : {effectif} (toute la machine)"), "");
+                t.fermer();
+                a_relancer.push(t.clone());
+            }
+        }
+        let fin = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < fin && a_relancer.iter().any(|t| t.etat.lock().unwrap().pid.is_some()) {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        for t in &a_relancer {
+            t.prioritaire.store(true, std::sync::atomic::Ordering::SeqCst);
+            t.ouvrir();
+        }
+        Ok(a_relancer.len())
+    }
+
+    /// Réglages du flux vidéo pris dans les options de la ferme (« --ips-cache 1 »…), null si absents.
+    fn reglages_video(&self) -> Value {
+        let o = self.options.lock().unwrap();
+        let val = |nom: &str| o.iter().position(|x| x == nom).and_then(|i| o.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
+        let mut r = json!({"h264": o.iter().any(|x| x == "--h264")});
+        for (cle, opt) in REGLAGES_VIDEO {
+            r[*cle] = json!(val(opt).or_else(|| if *opt == "--qualite" { val("-q") } else { None }));
+        }
+        r
+    }
+
+    /// Écrit les réglages du flux dans ferme.json (options de la ferme) ; « appliquer » relance les sessions
+    /// ouvertes, une à la fois. Rend le nombre de sessions relancées.
+    async fn regler_reglages_video(&self, reglages: &Value, appliquer: bool) -> Result<usize> {
+        let mut options = self.options.lock().unwrap().clone();
+        // retire les réglages connus (et leur valeur), puis remet ceux demandés
+        let mut i = 0;
+        while i < options.len() {
+            let o = options[i].as_str();
+            if o == "--h264" { options.remove(i); continue; }
+            if o == "-q" || REGLAGES_VIDEO.iter().any(|(_, opt)| *opt == o) { options.remove(i); if i < options.len() { options.remove(i); } continue; }
+            i += 1;
+        }
+        if reglages.get("h264").and_then(|v| v.as_bool()).unwrap_or(false) { options.push("--h264".into()); }
+        for (cle, opt) in REGLAGES_VIDEO {
+            if let Some(v) = reglages.get(*cle).and_then(|v| v.as_f64()) {
+                anyhow::ensure!(v > 0.0 && v <= 1000.0, "valeur hors limites pour {cle}");
+                let texte = if *cle == "debit" || *cle == "debit_cache" { format!("{v}") } else { format!("{}", v.round() as i64) };
+                options.push((*opt).into());
+                options.push(texte);
+            }
+        }
+        {
+            let _verrou = self.verrou_config.lock().await;
+            let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+            config["options"] = json!(options);
+            let provisoire = self.reglages.config.with_extension("json.nouveau");
+            std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+            std::fs::rename(&provisoire, &self.reglages.config)?;
+        }
+        *self.options.lock().unwrap() = options;
+        self.noter("ferme", "réglages de l'image modifiés", "");
+        if !appliquer {
+            return Ok(0);
+        }
+        let tels: Vec<Arc<Telephone>> = self.telephones.lock().unwrap().iter().filter(|t| t.voulu()).cloned().collect();
+        for t in &tels { t.fermer(); }
+        let fin = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < fin && tels.iter().any(|t| t.etat.lock().unwrap().pid.is_some()) {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        for t in &tels {
+            t.prioritaire.store(true, std::sync::atomic::Ordering::SeqCst);
+            t.ouvrir();
+        }
+        Ok(tels.len())
+    }
+
+    pub fn trouver(&self, cle: &str) -> Option<Arc<Telephone>> {
+        let cle = cle.trim();
+        self.telephones.lock().unwrap().iter().find(|t| t.nom() == cle || t.udid == cle || cle_de(cle) == t.cle).cloned()
+    }
+
+    pub fn resume(&self) -> Value {
+        let tels: Vec<Value> = self.telephones.lock().unwrap().iter().map(|t| t.resume(self)).collect();
+        let journal: Vec<Value> = {
+            let ev = self.evenements.lock().unwrap();
+            ev.iter().skip(ev.len().saturating_sub(50)).cloned().collect()
+        };
+        json!({
+            "telephones": tels,
+            "file": *self.en_file.lock().unwrap(),
+            "nouveaux": *self.adoptions.lock().unwrap(),
+            "video_defaut": self.video_defaut(),
+            "repos_s": self.repos.lock().unwrap().as_secs(),
+            "reglages_video": self.reglages_video(),
+            "attente_apple": *self.attente_apple.lock().unwrap(),
+            "arrivees": *self.historique.lock().unwrap(),
+            "machine": charge_machine(),
+            // version web de l'app servie par la ferme (/app/), jeton à ajouter : #jeton=…
+            "site": self.site,
+            "systeme": std::env::consts::OS,
+            // QuickTime demande qvh sous Linux (macOS le fait seul)
+            "quicktime": cfg!(target_os = "macos") || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("qvh").is_file())),
+            // Le code des iPhones est-il enregistré sur cette machine ? (jamais son contenu)
+            "fichier_code": self.fichier_code.as_ref().map(|f| f.display().to_string()),
+            "code": self.fichier_code.as_ref().is_some_and(|f| std::fs::metadata(f).is_ok_and(|m| m.len() > 0)),
+            // Modes vidéo de la session Rust ; les autres demandent la V1 (Python, ios_scrcpy.py) sur la machine
+            "modes_rust": MODES_RUST,
+            "python": self.python_present(),
+            // Tunnels go-ios des sessions Python (null : aucune session Python ne s'en sert)
+            "tunnel_go_ios": self.etat_tunnels_resume(),
+            "journal": journal,
+        })
+    }
+
+    /// Python et ios_scrcpy.py présents (sessions Python possibles).
+    fn python_present(&self) -> bool {
+        self.reglages.python.is_file() && self.reglages.script.is_file()
+    }
+
+    /// Pourquoi une session Python ne peut pas démarrer ici (Python ou ios_scrcpy.py absents), sinon None.
+    fn python_manquant(&self) -> Option<String> {
+        python_manquant(&self.reglages)
+    }
+
+    fn etat_tunnels_resume(&self) -> Value {
+        let e = self.etat_tunnels.lock().unwrap();
+        if e.is_empty() {
+            return Value::Null;
+        }
+        let mut ports: Vec<_> = e.iter().collect();
+        ports.sort_by_key(|(p, _)| **p);
+        json!(ports.into_iter().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+    }
+
+    /// Suit usbmuxd une fois par seconde pour tous les iPhones (une seule question à la fois).
+    async fn suivre_usb(self: Arc<Self>) {
+        while !self.arrete() {
+            self.lire_usb().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Un coup d'œil à usbmuxd : les iPhones branchés (None s'il ne répond pas).
+    async fn lire_usb(&self) {
+        {
+            let vus = match tokio::time::timeout(Duration::from_secs(5), scx_device::lister()).await {
+                Ok(Ok(liste)) => {
+                    let mut ids = self.ids_usb.lock().unwrap();
+                    for i in &liste {
+                        let cle = cle_de(&i.udid);
+                        if ids.insert(cle.clone(), i.id_usb).is_some_and(|avant| avant != i.id_usb) {
+                            // débranché et rebranché si vite qu'on ne l'a pas vu absent : sa session est morte quand même
+                            if let Some(t) = self.telephones.lock().unwrap().iter().find(|t| t.cle == cle) {
+                                t.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
+                            }
+                        }
+                    }
+                    Some(liste.iter().map(|i| cle_de(&i.udid)).collect())
+                }
+                _ => None,
+            };
+            *self.branches.lock().unwrap() = vus;
+        }
+    }
+
+    /// Lance tout et sert l'API jusqu'à Ctrl+C ou SIGTERM ; arrête alors les sessions poliment.
+    pub async fn servir(self: Arc<Self>) -> Result<()> {
+        // Un premier relevé avant tout démarrage : sans lui, chaque iPhone de ferme.json, même débranché, lançait
+        // sa session au démarrage de la ferme (état USB encore inconnu).
+        self.lire_usb().await;
+        tokio::spawn(self.clone().suivre_usb());
+        // Avant tout démarrage : les iPhones absents du profil de WDA attendent Apple au lieu d'échouer.
+        signature::examiner(&self).await;
+        tokio::spawn(signature::boucle(self.clone()));
+        let tels: Vec<_> = self.telephones.lock().unwrap().clone();
+        for t in tels {
+            tokio::spawn(t.boucle(self.clone()));
+        }
+        tokio::spawn(mesures::boucle(self.clone()));
+        tokio::spawn(tunnel::boucle(self.clone()));
+        if self.adopter_nouveaux {
+            tokio::spawn(adoption::boucle(self.clone()));
+        }
+        let ecouteur = http::ecouter(&self.reglages.ecoute_api, self.reglages.port_api).await?;
+        if let Some(ecart) = self.https {
+            let p = self.reglages.port_api;
+            if let Err(e) = https::servir(p + ecart, p).await {
+                self.noter("ferme", &format!("https du site pas ouvert : {e:#}"), "");
+            }
+        }
+        let nombre = self.telephones.lock().unwrap().len();
+        println!(
+            "Ferme : {nombre} iPhone(s), démarrés un à la fois. API : http://{}:{}/api/ferme?jeton=…",
+            if self.reglages.ecoute_api == "0.0.0.0" { "127.0.0.1" } else { &self.reglages.ecoute_api },
+            self.reglages.port_api
+        );
+        let api = {
+            let chef = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut flux, _)) = ecouteur.accept().await else { continue };
+                    let chef = chef.clone();
+                    tokio::spawn(async move { chef.servir_requete(&mut flux).await });
+                }
+            })
+        };
+        let mut terme = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terme.recv() => {}
+        }
+        println!("Arrêt de la ferme : sessions fermées poliment…");
+        self.arret.store(true, Ordering::Relaxed);
+        self.arret_signal.notify_waiters();
+        api.abort();
+        let tels: Vec<_> = self.telephones.lock().unwrap().clone();
+        for t in &tels {
+            t.reveil.notify_one();
+        }
+        // Chaque tâche ferme sa session ; on leur laisse le temps de l'arrêt poli.
+        let fin = Instant::now() + ARRET_MAX + Duration::from_secs(6);
+        while Instant::now() < fin && tels.iter().any(|t| t.etat.lock().unwrap().pid.is_some()) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        // les sessions Python parties, leur tunnel go-ios s'arrête aussi
+        tunnel::tout_arreter(&self).await;
+        Ok(())
+    }
+
+    async fn servir_requete(&self, flux: &mut tokio::net::TcpStream) {
+        let requete = match tokio::time::timeout(Duration::from_secs(10), http::lire_requete(flux)).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => return http::repondre(flux, 400, &json!({"erreur": e.to_string()})).await,
+            Err(_) => return,
+        };
+        // Version web de l'app : pages sans secret, servies sans jeton (la page le demande, puis le joint à l'API)
+        if requete.methode == "GET"
+            && let Some(reponse) = site::reponse(&requete.chemin)
+        {
+            use tokio::io::AsyncWriteExt;
+            let _ = flux.write_all(&reponse).await;
+            return;
+        }
+        if !self.reglages.jeton_api.is_empty() && !http::egaux(&requete.jeton, &self.reglages.jeton_api) {
+            return http::repondre(flux, 403, &json!({"erreur": "jeton"})).await;
+        }
+        match (requete.methode.as_str(), requete.chemin.as_str()) {
+            ("GET", "/api/ferme") => http::repondre(flux, 200, &self.resume()).await,
+            ("POST", chemin @ ("/api/adopter" | "/api/ignorer")) => {
+                let udid = requete.corps.get("udid").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
+                let cle = cle_de(&udid);
+                if !self.adoptions.lock().unwrap().contains_key(&cle) {
+                    return http::repondre(flux, 404, &json!({"erreur": "cet iPhone n'attend pas d'accord"})).await;
+                }
+                if chemin == "/api/adopter" {
+                    self.acceptes.lock().unwrap().insert(cle.clone());
+                    self.adoptions.lock().unwrap().remove(&cle); // repris au prochain passage, cette fois accepté
+                    self.noter(&udid, "ajout à la ferme accepté depuis l'app", "");
+                    http::repondre(flux, 200, &json!({"ok": true})).await
+                } else {
+                    match self.ignorer_pour_toujours(&udid).await {
+                        Ok(()) => http::repondre(flux, 200, &json!({"ok": true})).await,
+                        Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
+                    }
+                }
+            }
+            ("GET", "/") => http::repondre(flux, 200, &json!({"ferme": "scx", "api": ["/api/ferme", "/api/ouvrir",
+                "/api/fermer", "/api/deverrouiller", "/api/verrouiller"]})).await,
+            ("POST", chemin @ ("/api/ouvrir" | "/api/fermer" | "/api/deverrouiller" | "/api/verrouiller")) => {
+                let cible = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
+                let tels: Vec<Arc<Telephone>> = if cible == "*" {
+                    self.telephones.lock().unwrap().clone()
+                } else {
+                    self.trouver(&cible).into_iter().collect()
+                };
+                if tels.is_empty() {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {cible}")})).await;
+                }
+                match chemin {
+                    "/api/deverrouiller" | "/api/verrouiller" => {
+                        for t in &tels {
+                            if t.etat.lock().unwrap().etat != "prêt" {
+                                continue;
+                            }
+                            if chemin == "/api/deverrouiller" {
+                                // gardé déverrouillé « duree » s (300 par défaut, une heure au plus)
+                                let duree = requete.corps.get("duree").and_then(|d| d.as_f64()).unwrap_or(300.0).clamp(0.0, 3600.0);
+                                t.etat.lock().unwrap().garder_jusqua = Some(Instant::now() + Duration::from_secs_f64(duree));
+                                t.deverrouiller(true).await;
+                            } else {
+                                t.etat.lock().unwrap().garder_jusqua = None;
+                                t.verrouiller().await;
+                            }
+                        }
+                    }
+                    _ => {
+                        for t in &tels {
+                            if chemin == "/api/ouvrir" { t.ouvrir() } else { t.fermer() }
+                        }
+                        let attendre = requete.corps.get("attendre");
+                        if chemin == "/api/ouvrir" && tels.len() == 1 && attendre.is_some_and(|a| a.as_bool() != Some(false)) {
+                            let secondes = attendre.and_then(|a| a.as_f64()).unwrap_or(120.0).clamp(0.0, 300.0);
+                            let fin = Instant::now() + Duration::from_secs_f64(secondes);
+                            let t = &tels[0];
+                            while Instant::now() < fin {
+                                let fini = {
+                                    let e = t.etat.lock().unwrap();
+                                    e.etat == "prêt" || !e.voulu
+                                };
+                                if fini {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                        }
+                    }
+                }
+                let resumes: Vec<Value> = tels.iter().map(|t| t.resume(self)).collect();
+                http::repondre(flux, 200, &json!({"telephones": resumes})).await
+            }
+            // Relancer la session d'un iPhone (arrêt propre puis redémarrage) ou sa prise USB (comme un rebranchement)
+            ("POST", chemin @ ("/api/relancer_session" | "/api/relancer_usb")) => {
+                let cible = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
+                let Some(t) = self.trouver(&cible) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {cible}")})).await;
+                };
+                if chemin == "/api/relancer_session" {
+                    t.fermer();
+                    let fin = Instant::now() + Duration::from_secs(20);
+                    while Instant::now() < fin && t.etat.lock().unwrap().pid.is_some() {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    t.ouvrir();
+                    self.noter(&t.nom(), "session relancée depuis l'app", "");
+                    return http::repondre(flux, 200, &json!({"ok": true, "message": "Session relancée"})).await;
+                }
+                // Comme un débranchement-rebranchement (sysfs sous Linux, usb-reset sous macOS), sans Python
+                let (ok, texte) = match tokio::time::timeout(Duration::from_secs(40), usb::relancer_prise(&t.udid, &self.reglages.script)).await {
+                    Ok(Ok(m)) => (true, m),
+                    Ok(Err(e)) => (false, format!("{e:#}")),
+                    Err(_) => (false, "pas de réponse en 40 s".into()),
+                };
+                self.noter(&t.nom(), "prise USB relancée depuis l'app", &texte);
+                return http::repondre(flux, if ok { 200 } else { 500 }, &json!({"ok": ok, "message": if ok { "Prise USB relancée : l'iPhone se reconnecte".to_owned() } else { texte }})).await;
+            }
+            ("POST", "/api/repos") => {
+                let Some(sec) = requete.corps.get("secondes").and_then(|v| v.as_f64()).filter(|v| (0.0..=86400.0).contains(v)) else {
+                    return http::repondre(flux, 400, &json!({"erreur": "délai invalide (0 à 86400 s)"})).await;
+                };
+                let ecrit: Result<()> = async {
+                    let _verrou = self.verrou_config.lock().await;
+                    let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+                    config["repos"] = json!(sec);
+                    let provisoire = self.reglages.config.with_extension("json.nouveau");
+                    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+                    std::fs::rename(&provisoire, &self.reglages.config)?;
+                    Ok(())
+                }
+                .await;
+                match ecrit {
+                    Ok(()) => {
+                        *self.repos.lock().unwrap() = Duration::from_secs_f64(sec);
+                        self.noter("ferme", &format!("verrouillage au repos : {}", if sec == 0.0 { "jamais".into() } else { format!("{sec} s") }), "");
+                        http::repondre(flux, 200, &json!({"repos_s": sec})).await
+                    }
+                    Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/reglages_video") => {
+                let appliquer = requete.corps.get("appliquer").and_then(|v| v.as_bool()).unwrap_or(false);
+                let reglages = requete.corps.get("reglages").cloned().unwrap_or_default();
+                match self.regler_reglages_video(&reglages, appliquer).await {
+                    Ok(n) => http::repondre(flux, 200, &json!({"relances": n, "reglages_video": self.reglages_video()})).await,
+                    Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/video_defaut") => {
+                let mode = requete.corps.get("mode").and_then(|t| t.as_str()).unwrap_or_default().trim().to_owned();
+                if !MODES_VIDEO.contains(&mode.as_str()) {
+                    return http::repondre(flux, 400, &json!({"erreur": "mode vidéo inconnu"})).await;
+                }
+                let ecrit: Result<()> = async {
+                    let _verrou = self.verrou_config.lock().await;
+                    let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+                    config["video"] = json!(mode);
+                    let provisoire = self.reglages.config.with_extension("json.nouveau");
+                    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+                    std::fs::rename(&provisoire, &self.reglages.config)?;
+                    Ok(())
+                }
+                .await;
+                match ecrit {
+                    Ok(()) => {
+                        *self.video_ferme.lock().unwrap() = Some(mode.clone());
+                        self.noter("ferme", &format!("image par défaut : {mode}"), "");
+                        http::repondre(flux, 200, &json!({"video_defaut": mode})).await
+                    }
+                    Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/video_tous") => {
+                let mode = requete.corps.get("mode").and_then(|t| t.as_str()).unwrap_or_default();
+                match self.regler_video_tous(mode).await {
+                    Ok(n) => http::repondre(flux, 200, &json!({"relances": n})).await,
+                    Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/video") => {
+                let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
+                let mode = requete.corps.get("mode").and_then(|t| t.as_str()).unwrap_or_default();
+                let Some(t) = self.trouver(tel) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
+                };
+                match self.regler_video(&t, mode).await {
+                    Ok(()) => http::repondre(flux, 200, &t.resume(self)).await,
+                    Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/retirer") => {
+                let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
+                let Some(t) = self.trouver(tel) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
+                };
+                match self.retirer(&t).await {
+                    Ok(()) => http::repondre(flux, 200, &json!({"ok": true})).await,
+                    Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/renommer") => {
+                let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
+                let nom = requete.corps.get("nom").and_then(|t| t.as_str()).unwrap_or_default();
+                let Some(t) = self.trouver(tel) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
+                };
+                match self.renommer(&t, nom).await {
+                    Ok(()) => http::repondre(flux, 200, &t.resume(self)).await,
+                    Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("GET", chemin @ ("/api/vignette" | "/api/infos" | "/api/capture"))
+            | ("POST", chemin @ ("/api/relancer" | "/api/tester" | "/api/bouton" | "/api/outil" | "/api/redemarrer_tel" | "/api/preparer")) => {
+                let nom = if requete.tel.is_empty() {
+                    requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default().to_owned()
+                } else {
+                    requete.tel.clone()
+                };
+                let Some(t) = self.trouver(&nom) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {nom}")})).await;
+                };
+                if t.etat.lock().unwrap().etat != "prêt" {
+                    return http::repondre(flux, 409, &json!({"erreur": "pas prêt"})).await;
+                }
+                match chemin {
+                    // Image de l'écran (PNG de WDA), pour les vignettes et la fiche
+                    "/api/vignette" => match http::appel_session_brut(t.port(), &t.jeton, "/vignette.jpg", Duration::from_secs(8)).await {
+                        Ok((200, type_, octets)) => http::repondre_octets(flux, &type_, &octets).await,
+                        Ok((code, _, _)) => http::repondre(flux, 502, &json!({"erreur": format!("capture : HTTP {code}")})).await,
+                        Err(e) => http::repondre(flux, 502, &json!({"erreur": format!("{e:#}")})).await,
+                    },
+                    // Capture d'écran en pleine résolution (PNG), pour l'enregistrer sur l'ordinateur
+                    "/api/capture" => match http::appel_session_brut(t.port(), &t.jeton, "/capture.png", Duration::from_secs(30)).await {
+                        Ok((200, type_, octets)) => http::repondre_octets(flux, &type_, &octets).await,
+                        Ok((code, _, _)) => http::repondre(flux, 502, &json!({"erreur": format!("capture : HTTP {code}")})).await,
+                        Err(e) => http::repondre(flux, 502, &json!({"erreur": format!("{e:#}")})).await,
+                    },
+                    // Boîte à outils (apps, presse-papiers, rotation, position), redémarrage, préparation
+                    "/api/outil" | "/api/redemarrer_tel" | "/api/preparer" => {
+                        let (route, delai) = match chemin {
+                            "/api/outil" => ("/outil", 60),
+                            "/api/redemarrer_tel" => ("/redemarrer", 40),
+                            _ => ("/preparer", 300),
+                        };
+                        if route != "/outil" {
+                            self.noter(&t.nom(), if route == "/redemarrer" { "redémarrage demandé depuis l'app" } else { "préparation demandée depuis l'app" }, "");
+                        }
+                        t.etat.lock().unwrap().dernier_usage = Instant::now();
+                        let mut corps = requete.corps.clone();
+                        if let Some(o) = corps.as_object_mut() {
+                            o.remove("tel");
+                        }
+                        match http::appel_session_code(t.port(), &t.jeton, route, &corps, Duration::from_secs(delai)).await {
+                            Ok((code, v)) => http::repondre(flux, if code == 200 { 200 } else { 502 }, &v).await,
+                            Err(e) => http::repondre(flux, 502, &json!({"erreur": format!("{e:#}")})).await,
+                        }
+                    }
+                    "/api/infos" => match http::appel_session(t.port(), &t.jeton, "/infos", None, Duration::from_secs(8)).await {
+                        Ok(v) => http::repondre(flux, 200, &v).await,
+                        Err(e) => http::repondre(flux, 502, &json!({"erreur": format!("{e:#}")})).await,
+                    },
+                    "/api/relancer" => {
+                        self.noter(&t.nom(), "WDA relancé à la demande", "");
+                        match http::appel_session(t.port(), &t.jeton, "/relancer", Some(&json!({})), Duration::from_secs(60)).await {
+                            Ok(v) => http::repondre(flux, 200, &v).await,
+                            Err(e) => http::repondre(flux, 502, &json!({"erreur": format!("{e:#}")})).await,
+                        }
+                    }
+                    "/api/bouton" => {
+                        let nom = requete.corps.get("nom").and_then(|n| n.as_str()).unwrap_or_default();
+                        if !["accueil", "apps", "volumeUp", "volumeDown"].contains(&nom) {
+                            return http::repondre(flux, 400, &json!({"erreur": "bouton inconnu"})).await;
+                        }
+                        t.etat.lock().unwrap().dernier_usage = Instant::now();
+                        let ok = t.bouton(nom, 10).await;
+                        http::repondre(flux, if ok { 200 } else { 502 }, &json!({"ok": ok})).await
+                    }
+                    _ => http::repondre(flux, 200, &t.tester(self).await).await,
+                }
+            }
+            _ => http::repondre(flux, 404, &json!({"erreur": "inconnu"})).await,
+        }
+    }
+}
+
+impl Telephone {
+    pub fn nom(&self) -> String {
+        self.nom.lock().unwrap().clone()
+    }
+
+    /// Où en est le démarrage, d'après le journal de la session depuis son dernier lancement : (étape sur 4, texte).
+    fn etape_demarrage(&self) -> (u8, &'static str) {
+        let Ok(contenu) = std::fs::read(&self.journal) else { return (1, "lance la session") };
+        let fin = String::from_utf8_lossy(&contenu[contenu.len().saturating_sub(6000)..]).into_owned();
+        let session = fin.rsplit("===== ").next().unwrap_or("");
+        if session.contains("Ouvert au réseau") {
+            (4, "attend la première image")
+        } else if session.contains("iPhone : vidéo") {
+            (4, "ouvre l'image de l'écran")
+        } else if session.contains("Lancement de WDA") || session.contains("lancement de WDA") {
+            (3, "lance WDA sur l'iPhone")
+        } else if session.contains("doigt HID") {
+            (2, "branche le doigt (HID)")
+        } else {
+            (1, "se connecte à l'iPhone")
+        }
+    }
+
+    fn regler(&self, etat: &'static str, message: impl Into<String>) {
+        let message = message.into();
+        let mut e = self.etat.lock().unwrap();
+        e.etape = 0;
+        if e.etat != etat || e.message != message {
+            e.etat = etat;
+            e.message = message;
+            e.depuis = Instant::now();
+        }
+    }
+
+    fn voulu(&self) -> bool {
+        self.etat.lock().unwrap().voulu
+    }
+
+    pub fn ouvrir(&self) {
+        let mut e = self.etat.lock().unwrap();
+        e.voulu = true;
+        e.parti_ferme = false;
+        e.echecs = 0;
+        e.attendre_jusqua = None;
+        drop(e);
+        self.reveil.notify_one();
+    }
+
+    pub fn fermer(&self) {
+        self.etat.lock().unwrap().voulu = false;
+        self.reveil.notify_one();
+    }
+
+    fn url(&self, chef: &Chef) -> String {
+        let mut url = chef.modele_url.clone();
+        if let Some(objet) = self.config.as_object() {
+            // « nom » : celui du moment (renommer ne relit pas la ligne), remplacé plus bas
+            for (cle, valeur) in objet.iter().filter(|(cle, _)| *cle != "nom") {
+                if let Some(t) = valeur.as_str() {
+                    url = url.replace(&format!("{{{cle}}}"), t);
+                } else if let Some(n) = valeur.as_i64() {
+                    url = url.replace(&format!("{{{cle}}}"), &n.to_string());
+                }
+            }
+        }
+        url.replace("{hote}", &chef.hote_public)
+            .replace("{port_https}", &(self.port_voulu + chef.https.unwrap_or(0)).to_string())
+            .replace("{port}", &self.port().to_string())
+            .replace("{jeton}", &self.jeton)
+            .replace("{nom}", &self.nom())
+            .replace("{udid}", &self.udid)
+    }
+
+    fn resume(&self, chef: &Chef) -> Value {
+        let e = self.etat.lock().unwrap();
+        json!({
+            "nom": self.nom(), "udid": self.udid, "etat": e.etat, "message": e.message, "etape": e.etape,
+            "depuis": e.depuis.elapsed().as_secs(), "voulu": e.voulu, "relances": e.relances,
+            "verrouille": !e.deverrouille,
+            "regardee": e.regardee && e.etat == "prêt",
+            "url": if e.etat == "prêt" { Some(self.url(chef)) } else { None },
+            // port où la session écoute sur la machine (l'adresse peut passer par un autre port : Tailscale Serve…)
+            "port": self.port(),
+            "port_voulu": self.port_voulu,
+            "pid": e.pid,
+            "mesures": *self.mesures.lock().unwrap(),
+            "dernier_test": *self.dernier_test.lock().unwrap(),
+            "video": self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut()),
+            "video_choisie": self.video.lock().unwrap().is_some(),
+            "moteur": self.moteur(chef).nom(),
+        })
+    }
+
+    /// Attend `duree`, ou moins si on le réveille (ouverture, fermeture, arrêt).
+    async fn pause(&self, duree: Duration) {
+        tokio::select! {
+            _ = tokio::time::sleep(duree) => {}
+            _ = self.reveil.notified() => {}
+        }
+    }
+
+    /// Tests à distance : WDA et doigt (santé de la session), déverrouillage par code (chronométré),
+    /// image de l'écran (temps d'une capture).
+    async fn tester(&self, chef: &Chef) -> Value {
+        let sante = self.sante().await;
+        let vrai = |cle: &str| sante.as_ref().and_then(|s| s.get(cle)).and_then(|v| v.as_bool()).unwrap_or(false);
+        let (wda, doigt) = (vrai("wda"), vrai("doigt"));
+        let debut = Instant::now();
+        let deja = self.etat.lock().unwrap().deverrouille;
+        if deja {
+            self.verrouiller().await;
+        }
+        self.etat.lock().unwrap().garder_jusqua = Some(Instant::now() + Duration::from_secs(60));
+        self.deverrouiller(true).await;
+        let deverrouille = self.etat.lock().unwrap().deverrouille;
+        let ms_code = debut.elapsed().as_millis() as u64;
+        let debut = Instant::now();
+        let image = http::appel_session_brut(self.port(), &self.jeton, "/capture.png", Duration::from_secs(8)).await;
+        let ms_image = debut.elapsed().as_millis() as u64;
+        let image_ok = matches!(image, Ok((200, _, ref o)) if o.len() > 1000);
+        chef.noter(
+            &self.nom(),
+            &format!(
+                "tests : WDA {}, doigt {}, déverrouillage {} ({:.1} s), image {} ({ms_image} ms)",
+                if wda { "ok" } else { "ÉCHEC" },
+                if doigt { "ok" } else { "ÉCHEC" },
+                if deverrouille { "ok" } else { "ÉCHEC" },
+                ms_code as f64 / 1000.0,
+                if image_ok { "ok" } else { "ÉCHEC" }
+            ),
+            "",
+        );
+        let resultat = json!({
+            "wda": {"ok": wda}, "doigt": {"ok": doigt},
+            "deverrouillage": {"ok": deverrouille, "ms": ms_code}, "image": {"ok": image_ok, "ms": ms_image},
+            "heure": maintenant_texte(),
+        });
+        *self.dernier_test.lock().unwrap() = resultat.clone();
+        resultat
+    }
+
+    async fn sante(&self) -> Option<Value> {
+        http::appel_session(self.port(), &self.jeton, "/sante", None, Duration::from_secs(2)).await.ok()
+    }
+
+    async fn bouton(&self, nom: &str, delai: u64) -> bool {
+        http::appel_session(self.port(), &self.jeton, "/bouton", Some(&json!({"nom": nom})), Duration::from_secs(delai))
+            .await
+            .is_ok()
+    }
+
+    // ---- écran : verrouillé au repos, déverrouillé quand on s'en sert ; WDA reste lancé
+    async fn verrouiller(&self) {
+        let _ecran = self.ecran.lock().await;
+        let _ = self.bouton("verrouiller", 30).await;
+        self.etat.lock().unwrap().deverrouille = false;
+    }
+
+    /// `force` : demandé par quelqu'un (app, API, test). L'état gardé ici peut être faux (iOS reverrouille seul,
+    /// bouton latéral pressé à la main) : l'ordre part quand même, sans risque pour un iPhone déjà ouvert.
+    async fn deverrouiller(&self, force: bool) {
+        let _ecran = self.ecran.lock().await;
+        self.etat.lock().unwrap().dernier_usage = Instant::now();
+        if self.etat.lock().unwrap().deverrouille && !force {
+            return;
+        }
+        if self.bouton("deverrouiller", 15).await {
+            self.etat.lock().unwrap().deverrouille = true;
+        }
+    }
+
+    /// Déverrouille quand quelqu'un regarde l'écran ou l'a demandé ; reverrouille après « repos » sans personne.
+    async fn suivre_usage(&self, chef: &Chef, s: &Value) {
+        let maintenant = Instant::now();
+        let (deverrouille, garder) = {
+            let e = self.etat.lock().unwrap();
+            (e.deverrouille, e.garder_jusqua.is_some_and(|g| maintenant < g))
+        };
+        let regardee = s.get("regardee").and_then(|v| v.as_bool()).unwrap_or(false)
+            || s.get("suiveurs").and_then(|v| v.as_u64()).unwrap_or(0) > 0;
+        self.etat.lock().unwrap().regardee = regardee;
+        // Ouvrir un iPhone (fiche, page de la session) ne le déverrouille pas : seulement le bouton, ou « garder
+        // déverrouillé » demandé depuis l'app. Regardé, il reste ouvert s'il l'est déjà.
+        let demande = regardee || garder;
+        if garder && !deverrouille {
+            self.deverrouiller(false).await;
+        }
+        // une carte en direct dans l'app (aperçu) ne déverrouille rien, mais garde ouvert un iPhone déjà ouvert
+        let en_carte = s.get("apercus").and_then(|v| v.as_u64()).unwrap_or(0) > 0;
+        let inactif = s.get("inactif").and_then(|v| v.as_f64());
+        let repos = *chef.repos.lock().unwrap();
+        if demande || en_carte || inactif.is_some_and(|i| i < repos.as_secs_f64()) {
+            self.etat.lock().unwrap().dernier_usage = maintenant;
+        } else {
+            let (dev, usage) = {
+                let e = self.etat.lock().unwrap();
+                (e.deverrouille, e.dernier_usage)
+            };
+            if dev && !repos.is_zero() && maintenant - usage >= repos {
+                self.verrouiller().await;
+            }
+        }
+    }
+
+    /// Mode vidéo retenu : celui du téléphone, sinon celui de la ferme.
+    fn video_effective(&self, chef: &Chef) -> String {
+        self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut())
+    }
+
+    /// Moteur de la session : voir moteur_pour.
+    pub(crate) fn moteur(&self, chef: &Chef) -> Moteur {
+        moteur_pour(self.config.get("moteur").and_then(|m| m.as_str()), chef.moteur.as_deref(), &self.video_effective(chef))
+    }
+
+    /// Port du tunnel go-ios partagé que la session Python attend (dernier « --tunnel-port » de ses arguments,
+    /// sinon IOS_TUNNEL_PORT, qu'elle reçoit aussi) ; None pour une session Rust ou une session sans tunnel partagé.
+    pub(crate) fn port_tunnel(&self, chef: &Chef) -> Option<u16> {
+        if self.moteur(chef) != Moteur::Python {
+            return None;
+        }
+        let a = self.arguments(chef);
+        let port = match a.iter().rposition(|x| x == "--tunnel-port") {
+            Some(i) => a.get(i + 1).and_then(|p| p.parse::<u16>().ok()),
+            None => std::env::var("IOS_TUNNEL_PORT").ok().and_then(|p| p.trim().parse::<u16>().ok()),
+        };
+        port.filter(|p| *p > 0)
+    }
+
+    /// Port où la session écoute (celui de ferme.json, ou un autre libre s'il était pris au lancement).
+    pub fn port(&self) -> u16 {
+        self.port_actuel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Avant chaque lancement : le port voulu s'il est libre (on laisse 2 s à une session qui s'arrête de le
+    /// rendre), sinon le premier libre au-dessus, hors des ports des autres iPhones et de la ferme. Rendu :
+    /// le message à noter quand le port change.
+    async fn choisir_port(&self, chef: &Chef) -> Option<String> {
+        let libre = |p: u16| {
+            ["0.0.0.0", "127.0.0.1", chef.ecoute_sessions.as_str()]
+                .iter()
+                .all(|a| std::net::TcpListener::bind((*a, p)).is_ok())
+        };
+        let mut voulu_libre = libre(self.port_voulu);
+        for _ in 0..10 {
+            if voulu_libre {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            voulu_libre = libre(self.port_voulu);
+        }
+        // tenu par une session ios-scrcpy qui connaît notre jeton (la nôtre, restée en vie) : on ne s'en écarte pas
+        let a_nous = !voulu_libre
+            && http::appel_session(self.port_voulu, &self.jeton, "/sante", None, Duration::from_secs(2)).await.is_ok();
+        let avant = self.port();
+        let port = if voulu_libre || a_nous {
+            self.port_voulu
+        } else {
+            let pris: std::collections::HashSet<u16> = chef
+                .telephones
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| t.cle != self.cle)
+                .flat_map(|t| [t.port_voulu, t.port()])
+                .chain([chef.reglages.port_api])
+                .collect();
+            match (self.port_voulu.saturating_add(1)..u16::MAX).find(|p| !pris.contains(p) && libre(*p)) {
+                Some(p) => p,
+                None => self.port_voulu,
+            }
+        };
+        self.port_actuel.store(port, std::sync::atomic::Ordering::Relaxed);
+        if port != self.port_voulu {
+            Some(format!("port {} déjà pris par un autre programme : session sur le port {port}", self.port_voulu))
+        } else if avant != port {
+            Some(format!("port {port} de nouveau libre : session dessus"))
+        } else {
+            None
+        }
+    }
+
+    /// Arguments de la session ios-scrcpy (après le script) : options de la ferme, puis celles du téléphone,
+    /// puis le mode vidéo.
+    fn arguments(&self, chef: &Chef) -> Vec<String> {
+        // calculé avant : video_defaut reprend le verrou des options
+        let video = self.video.lock().unwrap().clone().unwrap_or_else(|| chef.video_defaut());
+        let mut a: Vec<String> = ["-u", &self.udid, "--sans-fenetre", "--ecoute", &chef.ecoute_sessions].map(str::to_owned).into();
+        a.extend(["--port".to_owned(), self.port().to_string(), "--jeton".to_owned(), self.jeton.clone()]);
+        a.extend(chef.options.lock().unwrap().iter().cloned());
+        a.extend(self.options.iter().cloned());
+        // le dernier --video l'emporte : le choix fait pour ce téléphone passe devant celui de la ferme
+        // toujours un --video : sans lui, ios-scrcpy prend son propre défaut (QuickTime sur Mac) et l'app affichait WDA
+        a.extend(["--video".to_owned(), video]);
+        a
+    }
+
+    fn lancer(&self, chef: &Chef) -> Result<Child> {
+        if std::fs::metadata(&self.journal).map(|m| m.len() > 4_000_000).unwrap_or(false) {
+            let _ = std::fs::rename(&self.journal, self.journal.with_extension("log.1"));
+        }
+        use std::io::Write;
+        let mut sortie = std::fs::OpenOptions::new().create(true).append(true).open(&self.journal)?;
+        let relances = self.etat.lock().unwrap().relances;
+        writeln!(sortie, "\n===== {} démarrage (relance {relances}) =====", maintenant_texte())?;
+        // Session Rust pour les modes qu'elle sait faire (MODES_RUST), sinon le script Python (V1).
+        let mut commande = match self.moteur(chef) {
+            Moteur::Rust => {
+                writeln!(sortie, "session Rust (scx session)")?;
+                let mut c = tokio::process::Command::new(&chef.programme_rust);
+                c.arg("session");
+                c
+            }
+            Moteur::Python => {
+                if let Some(manque) = chef.python_manquant() {
+                    writeln!(sortie, "{manque}")?;
+                    anyhow::bail!(
+                        "{manque} : le mode vidéo « {} » passe par la session Python (V1) ; installe-la ou choisis {}",
+                        self.video_effective(chef),
+                        MODES_RUST.join(", ")
+                    );
+                }
+                writeln!(sortie, "session Python (ios_scrcpy.py)")?;
+                let mut c = tokio::process::Command::new(&chef.reglages.python);
+                c.arg(&chef.reglages.script);
+                c
+            }
+        };
+        commande
+            .args(self.arguments(chef))
+            .stdin(std::process::Stdio::null())
+            .stdout(sortie.try_clone()?)
+            .stderr(sortie)
+            // Groupe à part : la relance à froid tue tout ce que la session a lancé (redirections, runwda…).
+            .process_group(0);
+        let code = chef.code(self.config.get("fichier_code").and_then(|f| f.as_str()));
+        if !code.is_empty() {
+            commande.env("IPHONE_CODE", code);
+        }
+        // le fichier aussi : un code enregistré après le lancement est lu quand la session en a besoin
+        if let Some(f) = self.config.get("fichier_code").and_then(|f| f.as_str()).map(chemin_maison).or_else(|| chef.fichier_code.clone()) {
+            commande.env("IPHONE_CODE_FICHIER", f);
+        }
+        let enfant = commande.spawn().context("session ios-scrcpy pas lancée")?;
+        let mut e = self.etat.lock().unwrap();
+        e.lance_a = Instant::now();
+        e.pid = enfant.id();
+        Ok(enfant)
+    }
+
+    /// Pourquoi la session s'est arrêtée : tuée par un signal, sinon sa dernière ligne qui dit quelque chose.
+    fn derniere_ligne(&self, statut: Option<std::process::ExitStatus>) -> String {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = statut.and_then(|s| s.signal()) {
+            return format!("tuée (signal {signal})");
+        }
+        let code = statut.and_then(|s| s.code()).map_or("?".into(), |c| c.to_string());
+        let Ok(contenu) = std::fs::read(&self.journal) else { return format!("code {code}") };
+        let fin = String::from_utf8_lossy(&contenu[contenu.len().saturating_sub(4000)..]).into_owned();
+        // erreur anyhow d'une session Rust : « Error: … » puis « Caused by: » et les causes en retrait → la dernière
+        // cause (la plus précise) suit le message principal
+        let lignes: Vec<&str> = fin.lines().map(str::trim_end).collect();
+        if let Some(i) = lignes.iter().rposition(|l| *l == "Caused by:") {
+            let cause = lignes[i + 1..].iter().take_while(|l| l.starts_with(' ')).map(|l| l.trim()).filter(|l| !l.is_empty()).last();
+            let principal = lignes[..i].iter().rev().find(|l| l.starts_with("Error: ")).map(|l| l.trim_start_matches("Error: "));
+            if let Some(cause) = cause {
+                let cause = cause.split_once(": ").filter(|(n, _)| n.chars().all(|c| c.is_ascii_digit())).map_or(cause, |(_, r)| r);
+                let mut texte = match principal {
+                    Some(p) => format!("{p} : {cause}"),
+                    None => cause.to_owned(),
+                };
+                if let Some(i) = texte.find("jeton") {
+                    texte.truncate(i);
+                    texte.push_str("jeton …");
+                }
+                return texte.chars().take(400).collect();
+            }
+        }
+        let derniere = fin
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| {
+                !l.trim().is_empty()
+                    && !l.starts_with(' ')
+                    && !["http", "Ouvert au réseau", "iPhone :", "====="].iter().any(|p| l.starts_with(p))
+            })
+            .last();
+        match derniere {
+            Some(l) => {
+                let mut ligne = l.to_owned();
+                if let Some(i) = ligne.find("jeton") {
+                    ligne.truncate(i);
+                    ligne.push_str("jeton …");
+                }
+                ligne.chars().take(200).collect()
+            }
+            None => format!("code {code}"),
+        }
+    }
+
+    async fn tuer(&self, enfant: &mut Child, poli: bool) {
+        if let Some(pid) = enfant.id() {
+            let pid = pid as i32;
+            // poli : arrêt demandé à la session (elle ferme WDA, verrouille si demandé), le groupe ensuite.
+            if poli {
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+                if tokio::time::timeout(ARRET_MAX, enfant.wait()).await.is_ok() {
+                    self.etat.lock().unwrap().pid = None;
+                    return;
+                }
+            } else {
+                unsafe { libc::killpg(pid, libc::SIGTERM) };
+                if tokio::time::timeout(Duration::from_secs(2), enfant.wait()).await.is_ok() {
+                    self.etat.lock().unwrap().pid = None;
+                    return;
+                }
+            }
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
+            let _ = tokio::time::timeout(Duration::from_secs(5), enfant.wait()).await;
+        }
+        self.etat.lock().unwrap().pid = None;
+    }
+
+    /// Note un échec et fixe l'attente avant la prochaine tentative.
+    fn echec(&self, chef: &Chef, cause: &str) {
+        let attente = self.etat.lock().unwrap().compter_echec(cause, Instant::now());
+        let suite = if attente > 0 { format!("nouvel essai dans {attente} s") } else { "nouvel essai tout de suite".into() };
+        chef.noter(&self.nom(), cause, &suite);
+    }
+
+    async fn boucle(self: Arc<Self>, chef: Arc<Chef>) {
+        while !chef.arrete() {
+            if !chef.telephones.lock().unwrap().iter().any(|x| Arc::ptr_eq(x, &self)) {
+                return; // retiré de la ferme
+            }
+            if !self.voulu() {
+                // « Débrancher proprement » puis débranché : rebranché, il repart sans clic
+                let branche = chef.branche(&self.cle);
+                let reprendre = {
+                    let mut e = self.etat.lock().unwrap();
+                    match branche {
+                        Some(false) => { e.parti_ferme = true; false }
+                        Some(true) if e.parti_ferme => { e.parti_ferme = false; true }
+                        _ => false,
+                    }
+                };
+                if reprendre && !self.config.get("desactive").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    chef.noter(&self.nom(), "rebranché", "démarrage de la session");
+                    self.ouvrir();
+                    continue;
+                }
+                self.regler("fermé", "");
+                self.pause(Duration::from_secs(5)).await;
+                continue;
+            }
+            if chef.branche(&self.cle) == Some(false) {
+                let absent = *self.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
+                if absent.elapsed() >= GRACE_USB {
+                    self.regler("débranché", "absent de l'USB : s'il vient de redémarrer, déverrouille-le une fois avec le code (iOS coupe l'USB avant) ; sinon rebranche-le (câble, hub)");
+                } else if self.etat.lock().unwrap().etat != "débranché" {
+                    self.regler("recherche", "pas vu sur l'USB, on attend quelques secondes");
+                }
+                self.pause(Duration::from_secs(2)).await;
+                continue;
+            }
+            self.etat.lock().unwrap().absent_depuis = None;
+            let apple = chef.attente_apple.lock().unwrap().get(&self.cle).cloned();
+            if let Some(suivi) = apple {
+                self.regler("attend Apple", suivi.get("texte").and_then(|t| t.as_str()).unwrap_or_default().to_owned());
+                self.pause(Duration::from_secs(5)).await;
+                continue;
+            }
+            let (attente, panne) = {
+                let e = self.etat.lock().unwrap();
+                (e.attendre_jusqua.map(|a| a.saturating_duration_since(Instant::now())), e.panne.clone())
+            };
+            if let Some(reste) = attente.filter(|r| !r.is_zero()) {
+                self.regler("en panne", format!("{panne} · nouvel essai dans {} s", reste.as_secs_f64().round()));
+                self.pause(reste.min(Duration::from_secs(2))).await;
+                continue;
+            }
+            self.demarrer_puis_surveiller(&chef).await;
+        }
+    }
+
+    async fn demarrer_puis_surveiller(&self, chef: &Chef) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let prioritaire = self.prioritaire.swap(false, SeqCst);
+        let relance = self.etat.lock().unwrap().echecs > 0;
+        if prioritaire {
+            // Une relance après panne qui démarre en ce moment abandonne : la demande de la personne passe.
+            chef.prioritaires.fetch_add(1, SeqCst);
+            for autre in chef.telephones.lock().unwrap().iter() {
+                if autre.cle != self.cle && autre.en_relance.load(SeqCst) {
+                    autre.ceder.store(true, SeqCst);
+                }
+            }
+        } else if relance {
+            while chef.prioritaires.load(SeqCst) > 0 && self.voulu() && !chef.arrete() {
+                self.regler("en panne", "laisse passer un démarrage demandé");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }
+        self.regler("en file", "attend son tour (un démarrage à la fois)");
+        chef.en_file.lock().unwrap().push(self.nom());
+        let place = loop {
+            tokio::select! {
+                garde = chef.file.lock() => break Some(garde),
+                _ = self.reveil.notified() => {
+                    if !self.voulu() || chef.arrete() { break None; }
+                }
+            }
+        };
+        chef.en_file.lock().unwrap().retain(|n| n != &self.nom());
+        if prioritaire {
+            chef.prioritaires.fetch_sub(1, SeqCst);
+        }
+        let Some(mut place) = place else { return };
+        self.en_relance.store(relance, SeqCst);
+        self.ceder.store(false, SeqCst);
+        if let Some(liberee) = (*place).filter(|_| !prioritaire) {
+            let reste = (liberee + chef.ecart).saturating_duration_since(Instant::now());
+            tokio::time::sleep(reste).await;
+        }
+        // port choisi avant d'annoncer le démarrage : l'état « démarrage » a toujours un pid juste après
+        if let Some(m) = self.choisir_port(chef).await {
+            chef.noter(&self.nom(), &m, "");
+        }
+        if let Some(ecart) = chef.https
+            && let Err(e) = https::servir(self.port_voulu + ecart, self.port()).await
+        {
+            chef.noter(&self.nom(), &format!("adresse https pas ouverte : {e:#}"), "");
+        }
+        self.regler("démarrage", "");
+        // Session Python avec un tunnel go-ios partagé (--tunnel-port) : il doit répondre avant le lancement.
+        if let Some(port) = self.port_tunnel(chef)
+            && let Err(e) = tunnel::assurer(chef, port).await
+        {
+            *place = Some(Instant::now());
+            drop(place);
+            self.echec(chef, &format!("{e:#}"));
+            return;
+        }
+        let mut enfant = match self.lancer(chef) {
+            Ok(e) => e,
+            Err(e) => {
+                *place = Some(Instant::now());
+                drop(place);
+                self.echec(chef, &format!("{e:#}"));
+                return;
+            }
+        };
+        let debut = Instant::now();
+        let mut pret = false;
+        while debut.elapsed() < PRET_MAX && self.voulu() && !chef.arrete() && !self.ceder.load(SeqCst) {
+            if enfant.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            if self.sante().await.is_some_and(|s| s.get("etat").and_then(|e| e.as_str()) == Some("ok")) {
+                pret = true;
+                break;
+            }
+            let (n, texte) = self.etape_demarrage();
+            {
+                let mut e = self.etat.lock().unwrap();
+                e.etape = n;
+                e.message = texte.into();
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        *place = Some(Instant::now());
+        drop(place);
+        self.en_relance.store(false, SeqCst);
+        if !pret && self.ceder.swap(false, SeqCst) {
+            self.tuer(&mut enfant, false).await;
+            self.regler("en panne", "a laissé passer un démarrage demandé");
+            return;
+        }
+        if !self.voulu() || chef.arrete() {
+            self.regler("arrêt", "");
+            self.tuer(&mut enfant, true).await;
+            chef.noter(&self.nom(), "fermé à la demande", "");
+            return;
+        }
+        if !pret {
+            let statut = enfant.try_wait().ok().flatten();
+            let cause = match statut {
+                None => format!("pas prête après {} s", PRET_MAX.as_secs()),
+                Some(_) => format!("arrêtée au démarrage : {}", self.derniere_ligne(statut)),
+            };
+            self.tuer(&mut enfant, false).await;
+            self.echec(chef, &cause);
+            return;
+        }
+        self.regler("prêt", "");
+        if self.etat.lock().unwrap().echecs > 0 {
+            chef.noter(&self.nom(), "repartie", &format!("prête en {} s", debut.elapsed().as_secs()));
+        } else {
+            chef.noter(&self.nom(), "prêt", &format!("en {} s", debut.elapsed().as_secs()));
+        }
+        chef.finir_arrivee(self);
+        if chef.verrouiller_au_repos {
+            // WDA est lancé (il a fallu le code pour XCTest) : l'iPhone retourne au repos, verrouillé.
+            self.verrouiller().await;
+        } else if chef.deverrouiller {
+            let _ = self.bouton("deverrouiller", 10).await;
+        }
+        self.surveiller(chef, &mut enfant).await;
+    }
+
+    async fn surveiller(&self, chef: &Chef, enfant: &mut Child) {
+        let mut mauvais_depuis: Option<Instant> = None;
+        let mut stable = false;
+        loop {
+            self.pause(Duration::from_secs(3)).await;
+            if !self.voulu() || chef.arrete() {
+                self.regler("arrêt", "");
+                self.tuer(enfant, true).await;
+                chef.noter(&self.nom(), if chef.arrete() { "ferme arrêtée" } else { "fermé à la demande" }, "");
+                return;
+            }
+            if let Some(statut) = enfant.try_wait().ok().flatten() {
+                self.etat.lock().unwrap().pid = None;
+                let cause = format!("session arrêtée : {}", self.derniere_ligne(Some(statut)));
+                self.echec(chef, &cause);
+                return;
+            }
+            if chef.branche(&self.cle) == Some(false) {
+                let absent = *self.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
+                // dit tout de suite (l'app l'affiche), sans attendre que la session se taise
+                self.regler("débranché", "plus sur l'USB : rebranche-le, ou déverrouille-le avec le code s'il redémarre ; il repart seul");
+                if absent.elapsed() >= GRACE_USB {
+                    self.tuer(enfant, false).await;
+                    chef.noter(&self.nom(), "débranché de l'USB", "session arrêtée, reprise au retour");
+                    return;
+                }
+                continue;
+            }
+            // revenu après une absence (changement de port…) : ses liaisons USB sont mortes, la session repart
+            // tout de suite au lieu d'attendre 45 s de silence
+            if self.etat.lock().unwrap().absent_depuis.take().is_some() {
+                self.tuer(enfant, false).await;
+                chef.noter(&self.nom(), "rebranché", "session relancée");
+                return;
+            }
+            let s = self.sante().await;
+            if let Some(s) = s.as_ref().filter(|s| s.get("etat").and_then(|e| e.as_str()) == Some("ok")) {
+                mauvais_depuis = None;
+                self.regler("prêt", "");
+                if chef.verrouiller_au_repos {
+                    self.suivre_usage(chef, s).await;
+                }
+                let lance_a = self.etat.lock().unwrap().lance_a;
+                if !stable && lance_a.elapsed() >= STABLE {
+                    stable = true;
+                    let mut e = self.etat.lock().unwrap();
+                    e.echecs = 0;
+                    e.niveau_clignote = 0;
+                    e.rapides.clear();
+                }
+                continue;
+            }
+            let debut_panne = *mauvais_depuis.get_or_insert_with(Instant::now);
+            let raison = match &s {
+                Some(s) => s
+                    .get("raisons")
+                    .and_then(|r| r.as_array())
+                    .map(|r| r.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "))
+                    .unwrap_or_default(),
+                None => "session injoignable".into(),
+            };
+            self.regler("prêt", format!("attention : {raison}"));
+            if debut_panne.elapsed() >= MUET_MAX {
+                self.tuer(enfant, false).await;
+                self.echec(chef, &format!("{raison} depuis {} s", MUET_MAX.as_secs()));
+                return;
+            }
+        }
+    }
+}
+
+/// Python ou ios_scrcpy.py absents : la phrase à montrer, sinon None.
+fn python_manquant(reglages: &Reglages) -> Option<String> {
+    [("python", &reglages.python), ("ios_scrcpy.py", &reglages.script)]
+        .into_iter()
+        .find(|(_, chemin)| !chemin.is_file())
+        .map(|(quoi, chemin)| format!("{quoi} introuvable : {}", chemin.display()))
+}
+
+/// Avant de démarrer : Python et ios_scrcpy.py ne sont exigés que si des iPhones de ferme.json passent par la
+/// session Python (moteur « python » ou mode vidéo hors de MODES_RUST). Refusé seulement si tous en ont besoin
+/// (la ferme ne servirait à rien) ; sinon un avertissement, et ces iPhones-là disent pourquoi ils ne démarrent pas.
+/// Un ferme.json illisible n'est pas jugé ici : Chef::nouveau le dit.
+pub fn verifier(reglages: &Reglages) -> Result<()> {
+    let Some(config) = std::fs::read(&reglages.config).ok().and_then(|o| serde_json::from_slice::<Value>(&o).ok()) else {
+        return Ok(());
+    };
+    let besoins = besoins_python(&config);
+    let Some(manque) = (!besoins.is_empty()).then(|| python_manquant(reglages)).flatten() else {
+        return Ok(());
+    };
+    let total = config.get("telephones").and_then(|t| t.as_array()).map_or(0, |t| t.len());
+    let qui = besoins.join(", ");
+    if besoins.len() == total {
+        return Err(anyhow!("{manque} (session Python demandée par : {qui} ; moteur « python » ou mode vidéo hors de {})", MODES_RUST.join(", ")));
+    }
+    eprintln!("attention : {manque} : session Python impossible pour {qui} ; les autres iPhones passent par la session Rust");
+    Ok(())
+}
+
+pub use chemin_maison as chemin;

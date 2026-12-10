@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+idevice = { version = "0.1.68", default-features = false, features = [
+    "ring", "usbmuxd", "pair", "amfi", "mobile_image_mounter", "tss", "installation_proxy",
+    "diagnostics_relay", "device_info", "afc", "house_arrest", "syslog_relay", "core_device_proxy", "rsd", "tunnel_tcp_stack", "xctest", "wda", "core_device", "display_stream",
+] }
+plist = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "signal", "process", "fs", "sync", "io-util"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+libc = "0.2"
+base64 = "0.22"
+ring = "0.17"
+rcgen = "0.14"
+rsa = "0.9"
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "http2", "rustls-no-provider"] }
+getrandom = "0.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
+
+# Pour les essais : recompile en quelques secondes (la version finale garde lto + strip).
+[profile.essai]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+strip = false
+
+# Copie locale d'idevice 0.1.68 (MIT) : délai de prise de contact XCTest ramené de 30 à 5 s ; démarrage des
+# flux du DisplayService avec l'identifiant d'action d'Xcode (start_media_stream_action,
+# get_media_support_info_action), sans lequel l'iPhone refuse l'offre.
+[patch.crates-io]
+idevice = { path = "vendor/idevice" }
