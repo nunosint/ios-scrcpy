@@ -1183,7 +1183,9 @@ nav { scrollbar-width: none; }
 .maj-srv svg { width: 12px; height: 12px; }
 .maj-srv:hover { background: var(--accent); color: #fff; }
 .maj-srv[data-etat="encours"] { background: none; }
-.maj-srv .anneau { width: 16px; height: 16px; rotate: -90deg; }
+.maj-srv .anneau { width: 16px; height: 16px; }
+.maj-srv .anneau.fini circle { fill: var(--accent); stroke: none; }
+.maj-srv .anneau.fini path { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .maj-srv .anneau circle { fill: none; stroke: color-mix(in srgb, var(--accent) 25%, transparent); stroke-width: 2.6; }
 .maj-srv .anneau circle.plein { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .4s ease; }
 .coche.main { border-style: dashed; border-color: var(--warn, #e0a030); }
