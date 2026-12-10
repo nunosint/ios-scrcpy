@@ -271,7 +271,10 @@ function rendreNav() {
     if (majServeurDispo(m) || etat.majSrv[m.machine]) {
       const enCours = etat.majSrv[m.machine];
       // en cours : un cercle qui se remplit avec l'avancement (téléchargement, compilation, redémarrage)
-      const cercle = (p) => `<svg viewBox="0 0 20 20" class="anneau"><circle cx="10" cy="10" r="8" pathLength="100"/><circle cx="10" cy="10" r="8" pathLength="100" class="plein" style="stroke-dasharray:${Math.max(3, p)} 100"/></svg>`;
+      // part du haut (rotation -90°), tourne dans le sens des aiguilles d'une montre ; à 100 % : disque bleu plein
+      const C = 2 * Math.PI * 8;
+      const cercle = (p) => p >= 100 ? `<svg viewBox="0 0 20 20" class="anneau fini"><circle cx="10" cy="10" r="9"/><path d="m6.2 10.2 2.6 2.6 5-5.4"/></svg>`
+        : `<svg viewBox="0 0 20 20" class="anneau"><circle cx="10" cy="10" r="8"/><circle cx="10" cy="10" r="8" class="plein" transform="rotate(-90 10 10)" stroke-dasharray="${(C * Math.max(2, p) / 100).toFixed(2)} ${C.toFixed(2)}"/></svg>`;
       ligne = ligne.replace(`<span>${esc(m.machine)}</span>`, `<span>${esc(m.machine)}</span><button type="button" class="maj-srv" data-maj-serveur="${esc(m.machine)}" data-etat="${enCours ? "encours" : ""}" title="${esc(enCours ? `Mise à jour ${enCours.pct} % : ${enCours.texte}` : "Pas à jour : clique pour mettre " + m.machine + " à jour")}">${enCours ? cercle(enCours.pct) : ic("fleche-bas")}</button>`);
     }
     h += `<div class="ligne-nav">${ligne}${m.ok ? fleche(k) : ""}</div>`;
@@ -3085,8 +3088,12 @@ document.addEventListener("click", async (ev) => {
   etat.majSrv[machine] = { texte: "téléchargement du code", pct: 0 };
   toast(`Mise à jour de ${machine} : quelques minutes (compilation sur le serveur)`);
   rendre();
-  try { toast(await invoke("mettre_a_jour_serveur", { machine }), 6000); }
-  catch (e) { toast(`${machine} : ${e}`, 9000); }
+  try {
+    toast(await invoke("mettre_a_jour_serveur", { machine }), 6000);
+    etat.majSrv[machine] = { texte: "à jour", pct: 100 };
+    rendre();
+    await new Promise((r) => setTimeout(r, 2500));
+  } catch (e) { toast(`${machine} : ${e}`, 9000); }
   delete etat.majSrv[machine];
   lireFlotte();
 }, true);
