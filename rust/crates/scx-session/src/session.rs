@@ -481,51 +481,72 @@ impl Session {
                "suiveurs": self.maitre.suiveurs().len(), "inactif": inactif, "moteur": "rust"})
     }
 
+    /// Installe WDA s'il manque, puis le lance (gardien ou runner de la session).
+    async fn lancer_wda_une_fois(&self) -> Result<()> {
+        crate::installation::verifier_wda_installe(&self.iphone, &*self.provider, self.o.bundle.as_deref(), self.o.ipa_wda.as_deref(), |m| {
+            journal(m);
+            self.diffuseur.annoncer(m, 0);
+        })
+        .await?;
+        let bundle = match &self.o.bundle {
+            Some(b) => b.clone(),
+            None => self.iphone.runners_wda().await?.into_iter().next().ok_or_else(|| anyhow!("aucun WDA installé sur l'iPhone"))?,
+        };
+        journal(&format!("lancement de WDA : {bundle}"));
+        // L'iPhone peut attendre son code pour autoriser XCTest : tapé au clavier HID si WDA reste muet.
+        let code = !code_iphone().is_empty();
+        let doigt = self.doigt();
+        let surveille = tokio::spawn({
+            let doigt = doigt.clone();
+            async move {
+                if !code {
+                    return;
+                }
+                for attente in [4u64, 12] {
+                    tokio::time::sleep(Duration::from_secs(attente)).await;
+                    if let Some(d) = &doigt {
+                        journal("l'iPhone attend peut-être son code pour XCTest : saisie au clavier HID");
+                        let _ = d.envoyer(Ordre::Code(code_iphone()));
+                    }
+                }
+            }
+        });
+        if self.o.garder_wda {
+            // tenu par un gardien à part : WDA survit à la session (relance de la ferme sans attendre WDA)
+            let r = crate::garde::lancer(&self.o.udid, &bundle, &self.wda, Duration::from_secs(90)).await;
+            surveille.abort();
+            r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?;
+        } else {
+            let r = self.iphone.lancer_wda(&bundle, Duration::from_secs(90)).await;
+            surveille.abort();
+            let r = r.map_err(|e| {
+                let texte = format!("{e:#}");
+                anyhow!("{texte}{}", crate::garde::explication_refus(&texte))
+            });
+            *self.runner.lock().await = Some(r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?);
+        }
+        Ok(())
+    }
+
     /// Lance WDA (ou se rebranche sur celui qui tourne) et ouvre sa session.
     async fn demarrer_wda(&self) -> Result<()> {
         if !self.wda.pret(Duration::from_secs(3)).await {
-            // WDA absent : installé depuis le WDA signé, après lecture de son profil (sinon un message clair)
-            crate::installation::verifier_wda_installe(&self.iphone, &*self.provider, self.o.bundle.as_deref(), self.o.ipa_wda.as_deref(), |m| {
-                journal(m);
-                self.diffuseur.annoncer(m, 0);
-            })
-            .await?;
-            let bundle = match &self.o.bundle {
-                Some(b) => b.clone(),
-                None => self.iphone.runners_wda().await?.into_iter().next().ok_or_else(|| anyhow!("aucun WDA installé sur l'iPhone"))?,
-            };
-            journal(&format!("lancement de WDA : {bundle}"));
-            // L'iPhone peut attendre son code pour autoriser XCTest : tapé au clavier HID si WDA reste muet.
-            let code = !code_iphone().is_empty();
-            let doigt = self.doigt();
-            let surveille = tokio::spawn({
-                let doigt = doigt.clone();
-                async move {
-                    if !code {
-                        return;
-                    }
-                    for attente in [4u64, 12] {
-                        tokio::time::sleep(Duration::from_secs(attente)).await;
-                        if let Some(d) = &doigt {
-                            journal("l'iPhone attend peut-être son code pour XCTest : saisie au clavier HID");
-                            let _ = d.envoyer(Ordre::Code(code_iphone()));
+            match self.lancer_wda_une_fois().await {
+                // iOS refuse de lancer le WDA installé (NSError 2) : souvent un ancien WDA signé par un certificat
+                // révoqué depuis, qui tournait encore. On le remplace par le WDA signé de la ferme, une fois.
+                Err(e) if format!("{e:#}").contains("NSError 2") && crate::installation::ipa_wda(self.o.ipa_wda.as_deref()).is_some() => {
+                    journal(&format!("{e:#}"));
+                    journal("WDA refusé par iOS : réinstallation du WDA signé de la ferme, puis nouvel essai");
+                    self.diffuseur.annoncer("WDA refusé par iOS : réinstallation…", 0);
+                    for b in self.iphone.runners_wda().await.unwrap_or_default() {
+                        if self.o.bundle.as_deref().is_none_or(|x| x == b) {
+                            let mut proxy = <idevice::installation_proxy::InstallationProxyClient as idevice::IdeviceService>::connect(&*self.provider).await?;
+                            proxy.uninstall(&b, None).await.with_context(|| format!("désinstallation de {b}"))?;
                         }
                     }
+                    self.lancer_wda_une_fois().await?;
                 }
-            });
-            if self.o.garder_wda {
-                // tenu par un gardien à part : WDA survit à la session (relance de la ferme sans attendre WDA)
-                let r = crate::garde::lancer(&self.o.udid, &bundle, &self.wda, Duration::from_secs(90)).await;
-                surveille.abort();
-                r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?;
-            } else {
-                let r = self.iphone.lancer_wda(&bundle, Duration::from_secs(90)).await;
-                surveille.abort();
-                let r = r.map_err(|e| {
-                    let texte = format!("{e:#}");
-                    anyhow!("{texte}{}", crate::garde::explication_refus(&texte))
-                });
-                *self.runner.lock().await = Some(r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?);
+                r => r?,
             }
         } else {
             journal("WDA tournait déjà sur l'iPhone : on s'y rebranche");
