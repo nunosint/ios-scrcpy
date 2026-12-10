@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 const RECHERCHE: Duration = Duration::from_secs(5);
 const SE_FIER_MAX: Duration = Duration::from_secs(1800);
 const MODE_DEV_MAX: Duration = Duration::from_secs(1800);
+/// Absent de l'USB plus longtemps que ça : débranché. Vu de l'ordinateur, un redémarrage et un débranchement se
+/// ressemblent (l'iPhone disparaît de l'USB dans les deux cas) ; seul le temps les sépare : un iPhone qui redémarre
+/// (mode développeur) revient en moins d'une minute.
+const ABSENT_MAX: Duration = Duration::from_secs(90);
+/// Absent depuis ça : l'app l'affiche (« redémarrage ou débranché ? »).
+const ABSENT_SIGNALE: Duration = Duration::from_secs(10);
+const DEBRANCHE: &str = "débranché";
 
 pub async fn boucle(chef: Arc<Chef>) {
     while !chef.arrete() {
@@ -48,8 +55,18 @@ pub async fn boucle(chef: Arc<Chef>) {
             let chef = chef.clone();
             tokio::spawn(async move {
                 let udid = iphone.udid.clone();
-                match adopter(&chef, iphone).await {
+                // L'adoption s'arrête dès que l'iPhone est débranché, à n'importe quelle étape (avant : l'attente du
+                // mode développeur durait 30 min, iPhone branché ou non).
+                let r = tokio::select! {
+                    r = adopter(&chef, iphone) => r,
+                    e = surveiller_branche(&chef, &cle, &udid) => Err(e),
+                };
+                match r {
                     Ok(()) => {
+                        chef.adoptions.lock().unwrap().remove(&cle);
+                    }
+                    Err(e) if e.to_string() == DEBRANCHE => {
+                        chef.noter(&udid, "iPhone débranché : arrivée arrêtée", "rebranche-le pour reprendre");
                         chef.adoptions.lock().unwrap().remove(&cle);
                     }
                     Err(e) => {
@@ -60,6 +77,36 @@ pub async fn boucle(chef: Arc<Chef>) {
                     }
                 }
             });
+        }
+    }
+}
+
+/// Rend une erreur « débranché » quand l'iPhone est absent de l'USB depuis ABSENT_MAX ; marque « absent » (secondes)
+/// dans le suivi tant qu'il manque, pour l'app. Une liste USB illisible ne compte pas comme une absence.
+async fn surveiller_branche(chef: &Chef, cle: &str, udid: &str) -> anyhow::Error {
+    let mut absent_depuis: Option<Instant> = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let present = match tokio::time::timeout(Duration::from_secs(5), scx_device::lister()).await {
+            Ok(Ok(l)) => l.iter().any(|i| i.udid == udid),
+            _ => continue,
+        };
+        let absent = if present {
+            absent_depuis = None;
+            0
+        } else {
+            let d = absent_depuis.get_or_insert_with(Instant::now).elapsed();
+            if d > ABSENT_MAX {
+                return anyhow!(DEBRANCHE);
+            }
+            if d >= ABSENT_SIGNALE { d.as_secs() } else { 0 }
+        };
+        if let Some(s) = chef.adoptions.lock().unwrap().get_mut(cle) {
+            if absent > 0 {
+                s["absent"] = json!(absent);
+            } else if let Some(o) = s.as_object_mut() {
+                o.remove("absent");
+            }
         }
     }
 }
