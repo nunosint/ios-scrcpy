@@ -1910,7 +1910,10 @@ impl Telephone {
                 continue;
             }
             self.etat.lock().unwrap().absent_depuis = None;
-            self.vu_usb.store(true, std::sync::atomic::Ordering::Relaxed);
+            // seulement vu pour de vrai (au démarrage, la liste USB n'est pas encore lue : None)
+            if chef.branche(&self.cle) == Some(true) {
+                self.vu_usb.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             // En attente d'Apple, l'iPhone tourne quand même : sans WDA signé, video_effective prend CoreDevice ou
             // des captures.
             let (attente, panne) = {
