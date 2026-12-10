@@ -6079,6 +6079,7 @@ name = "scx-device"
 version = "2.0.1"
 dependencies = [
  "anyhow",
+ "cc",
  "idevice",
  "plist",
  "serde",

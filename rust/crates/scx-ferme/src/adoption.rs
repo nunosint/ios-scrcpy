@@ -28,6 +28,8 @@ const ABSENT_MAX: Duration = Duration::from_secs(90);
 /// Absent depuis ça : l'app l'affiche (« redémarrage ou débranché ? »).
 const ABSENT_SIGNALE: Duration = Duration::from_secs(10);
 const DEBRANCHE: &str = "débranché";
+/// « Redemander » : l'iPhone vient d'être recoupé puis rétabli sur l'USB ; l'arrivée repart dès qu'il réapparaît.
+const REBRANCHE: &str = "rebranché par logiciel";
 
 pub async fn boucle(chef: Arc<Chef>) {
     while !chef.arrete() {
@@ -73,6 +75,9 @@ pub async fn boucle(chef: Arc<Chef>) {
                 match r {
                     Ok(()) => {
                         chef.adoptions.lock().unwrap().remove(&cle);
+                    }
+                    Err(e) if e.to_string() == REBRANCHE => {
+                        chef.adoptions.lock().unwrap().remove(&cle); // repris au prochain passage, « Se fier » reposé
                     }
                     Err(e) if e.to_string() == DEBRANCHE => {
                         chef.noter(&udid, "iPhone débranché : arrivée arrêtée", "rebranche-le pour reprendre");
@@ -161,7 +166,13 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
     if !(iphone.dossier_jumelage().await && iphone.infos().await.is_ok()) {
         etape(chef, &cle, "attend « Se fier »");
         chef.noter(&udid, "touche « Se fier » sur l'iPhone (déverrouille-le d'abord), puis tape le code", "");
-        let annoncer = |m: &str| chef.noter(&udid, m, "");
+        // le refus gardé par l'iPhone remonte dans l'arrivée : l'app montre la seule consigne qui marche (rebrancher)
+        let annoncer = |m: &str| {
+            chef.noter(&udid, m, "");
+            if let Some(a) = chef.adoptions.lock().unwrap().get_mut(&cle) {
+                a["refus"] = json!(m.contains("Ne pas se fier"));
+            }
+        };
         // « Redemander » depuis l'app : la demande en cours est abandonnée et une neuve refait apparaître la question
         let renvoi = Arc::new(tokio::sync::Notify::new());
         RENVOIS.lock().unwrap().insert(cle.clone(), renvoi.clone());
@@ -169,7 +180,19 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
         let r = loop {
             tokio::select! {
                 r = tokio::time::timeout_at(fin, iphone.jumeler(&annoncer)) => break r,
-                _ = renvoi.notified() => chef.noter(&udid, "« Se fier » redemandé depuis l'app", ""),
+                _ = renvoi.notified() => {
+                    // iOS ne repose la question qu'à un nouveau branchement : on « rebranche » l'USB par logiciel
+                    let u = udid.clone();
+                    match tokio::task::spawn_blocking(move || scx_device::usb::rebrancher(&u)).await? {
+                        Ok(()) => {
+                            chef.noter(&udid, "« Se fier » redemandé : USB coupé puis rétabli, la question va réapparaître", "");
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                            RENVOIS.lock().unwrap().remove(&cle);
+                            return Err(anyhow!(REBRANCHE));
+                        }
+                        Err(e) => chef.noter(&udid, &format!("« Se fier » redemandé (USB pas recoupé : {e:#})"), ""),
+                    }
+                }
             }
         };
         RENVOIS.lock().unwrap().remove(&cle);

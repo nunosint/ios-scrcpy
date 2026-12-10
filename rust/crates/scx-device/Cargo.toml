@@ -11,3 +11,6 @@ idevice.workspace = true
 plist.workspace = true
 serde.workspace = true
 tokio.workspace = true
+
+[build-dependencies]
+cc = "1"
