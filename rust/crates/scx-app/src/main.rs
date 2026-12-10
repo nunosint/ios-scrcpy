@@ -856,6 +856,10 @@ echo "TOTAL $(cargo tree -p scx -e normal,build --prefix none 2>/dev/null | sed 
 CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=60 nice cargo build --profile essai -p scx -j"$(nproc)"
 [ -x target/essai/scx ] || {{ echo "ERREUR compilation ratée"; exit 3; }}
 echo "ETAPE redémarrage de la ferme"
+# iPhones prêts déverrouillés avant l'arrêt : verrouillés sans session, ils refusent tout et la ferme relancée
+# ne les reprenait pas (« déverrouille-le à la main »). Les nouvelles sessions les reverrouillent.
+J=$(cat "$HOME/ios-ferme/jeton-chef" 2>/dev/null || true)
+curl -s -m 60 -X POST -H 'Content-Type: application/json' -d '{{"tel":"*","duree":120}}' "http://127.0.0.1:8700/api/deverrouiller?jeton=$J" >/dev/null 2>&1 || true
 sudo -n systemctl stop scx-ferme
 cp "$B" "$B.avant-maj"; cp target/essai/scx "$B"
 sudo -n systemctl start scx-ferme
