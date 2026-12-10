@@ -1182,12 +1182,6 @@ nav { scrollbar-width: none; }
 .maj-srv { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 6px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); cursor: pointer; vertical-align: -3px; flex: none; }
 .maj-srv svg { width: 12px; height: 12px; }
 .maj-srv:hover { background: var(--accent); color: #fff; }
-.maj-srv[data-etat="encours"] { background: none; }
-.maj-srv .anneau { width: 16px; height: 16px; }
-.maj-srv .anneau.fini circle { fill: var(--accent); stroke: none; }
-.maj-srv .anneau.fini path { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.maj-srv .anneau circle { fill: none; stroke: color-mix(in srgb, var(--accent) 25%, transparent); stroke-width: 2.6; }
-.maj-srv .anneau circle.plein { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .4s ease; }
 .chrono .titre-e .sous-e { margin: 3px 0 0; font-size: 12.5px; font-weight: 400; line-height: 1.45; color: var(--dim); max-width: 620px; }
 .pastille-couleur { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; box-shadow: 0 0 0 1px rgba(255,255,255,.25); }
 .nouveau-nav { display: flex; align-items: center; gap: 8px; margin: 1px 0 2px 22px; padding: 5px 10px; border-radius: 8px; font-size: 12.5px; color: #f2c14e; background: rgba(242,193,78,.08); cursor: pointer; text-decoration: none; }
@@ -1203,10 +1197,20 @@ nav { scrollbar-width: none; }
 .etincelle { position: fixed; width: 4px; height: 4px; border-radius: 50%; pointer-events: none; z-index: 9999; }
 
 /* Fiche matériel de l'arrivée : pastilles à icône sous le numéro de série */
-.arrivee-tete .fiche-mat { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.arrivee-tete .fiche-mat, .arrivee-fiche .fiche-mat { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .fiche-p { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px 0 9px; border-radius: 9px; background: var(--card-2); border: 1px solid var(--line); font-size: 12.5px; font-weight: 600; color: var(--txt); white-space: nowrap; }
 .fiche-p > svg.i { width: 14px; height: 14px; color: var(--muted); flex: none; }
 .fiche-p .v { display: inline-flex; align-items: center; gap: 6px; }
 .fiche-p .pastille-couleur { width: 11px; height: 11px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(255,255,255,.25); display: inline-block; }
 .fiche-p em { font-style: normal; font-weight: 600; font-size: 11px; color: var(--ok); background: var(--ok-bg); padding: 1px 6px; border-radius: 6px; }
 .fiche-p .mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; letter-spacing: .02em; }
+.arrivee-fiche { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 14px; }
+.arrivee-fiche .fiche-mat { margin-top: 0; }
+.udid-arrivee { font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+/* anneau de mise à jour : --p = pourcentage ; le survol ne change rien pendant qu'il tourne */
+.maj-srv[data-etat="encours"], .maj-srv[data-etat="encours"]:hover { background: none; cursor: default; }
+.maj-srv .anneau-maj { width: 16px; height: 16px; border-radius: 50%; display: block;
+  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1%), color-mix(in srgb, var(--accent) 22%, transparent) 0);
+  -webkit-mask: radial-gradient(circle, transparent 4.6px, #000 5px); mask: radial-gradient(circle, transparent 4.6px, #000 5px); }
+.maj-srv .anneau-maj.fini { background: var(--accent); -webkit-mask: none; mask: none; display: grid; place-items: center; color: #fff; }
+.maj-srv .anneau-maj.fini svg { width: 11px; height: 11px; stroke-width: 3; }

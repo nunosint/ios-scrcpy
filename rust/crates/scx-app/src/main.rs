@@ -850,7 +850,10 @@ rm -rf "$S"; mv "$S.neuf" "$S"
 echo "ETAPE compilation (quelques minutes)"
 . "$HOME/.cargo/env" 2>/dev/null || true
 command -v cargo >/dev/null || {{ echo "ERREUR Rust absent : relance l'installation du serveur"; exit 3; }}
-cd "$S/rust" && CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=60 nice cargo build --profile essai -p scx -j"$(nproc)"
+cd "$S/rust"
+# nombre de paquets à compiler : l'avancement se compte aussi aux lignes « Compiling » (la barre de cargo peut manquer)
+echo "TOTAL $(cargo tree -p scx -e normal,build --prefix none 2>/dev/null | sed 's/ (\*)$//' | sort -u | wc -l)"
+CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=60 nice cargo build --profile essai -p scx -j"$(nproc)"
 [ -x target/essai/scx ] || {{ echo "ERREUR compilation ratée"; exit 3; }}
 echo "ETAPE redémarrage de la ferme"
 sudo -n systemctl stop scx-ferme
@@ -868,7 +871,7 @@ echo "FINI"
     let lire = async {
         use tokio::io::AsyncReadExt;
         let (mut tampon, mut morceau, mut lignes) = (Vec::new(), [0u8; 4096], Vec::<String>::new());
-        let mut dernier = 0u32;
+        let (mut dernier, mut total, mut compiles) = (0u32, 0u32, 0u32);
         loop {
             let n = sortie.read(&mut morceau).await.map_err(|e| e.to_string())?;
             if n == 0 { break; }
@@ -881,11 +884,18 @@ echo "FINI"
                     let pct = if e.starts_with("compilation") { 10 } else if e.starts_with("redémarrage") { 95 } else { 2 };
                     dernier = pct;
                     dire(e, pct);
+                } else if let Some(n) = l.strip_prefix("TOTAL ") {
+                    total = n.trim().parse().unwrap_or(0);
+                    continue;
+                } else if l.starts_with("Compiling ") && total > 0 {
+                    compiles += 1;
+                    let pct = (10 + 85 * compiles.min(total) / total).min(94);
+                    if pct > dernier { dernier = pct; dire(&format!("compilation {compiles}/{total}"), pct); }
                 } else if l.starts_with("Building") {
                     if let Some((f, t)) = l.split(']').nth(1).and_then(|r| r.trim().split(':').next()).and_then(|x| x.split_once('/')) {
                         if let (Ok(f), Ok(t)) = (f.trim().parse::<u32>(), t.trim().parse::<u32>()) {
-                            let pct = 10 + 85 * f / t.max(1);
-                            if pct != dernier { dernier = pct; dire(&format!("compilation {f}/{t}"), pct); }
+                            let pct = (10 + 85 * f / t.max(1)).min(94);
+                            if pct > dernier { dernier = pct; dire(&format!("compilation {f}/{t}"), pct); }
                         }
                     }
                     continue;

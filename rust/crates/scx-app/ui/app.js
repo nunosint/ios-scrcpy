@@ -280,8 +280,7 @@ function morph(vieux, neuf) {
     if (x.outerHTML === y.outerHTML) continue;
     for (const at of [...x.attributes]) if (!y.hasAttribute(at.name)) x.removeAttribute(at.name);
     for (const at of [...y.attributes]) if (x.getAttribute(at.name) !== at.value) x.setAttribute(at.name, at.value);
-    // les icônes : remplacées d'un bloc ; le cercle de mise à jour : seulement ses attributs (sinon il clignote)
-    if (x.tagName === "svg" && !(x.classList.contains("anneau") && y.classList.contains("anneau") && x.classList.contains("fini") === y.classList.contains("fini"))) { if (x.innerHTML !== y.innerHTML) x.innerHTML = y.innerHTML; continue; }
+    if (x.tagName === "svg") { if (x.innerHTML !== y.innerHTML) x.innerHTML = y.innerHTML; continue; }
     morph(x, y);
   }
   for (let i = a.length - 1; i >= b.length; i--) a[i].remove();
@@ -310,10 +309,8 @@ function rendreNav() {
     if (majServeurDispo(m) || etat.majSrv[m.machine]) {
       const enCours = etat.majSrv[m.machine];
       // en cours : un cercle qui se remplit avec l'avancement (téléchargement, compilation, redémarrage)
-      // part du haut (rotation -90°), tourne dans le sens des aiguilles d'une montre ; à 100 % : disque bleu plein
-      const C = 2 * Math.PI * 8;
-      const cercle = (p) => p >= 100 ? `<svg viewBox="0 0 20 20" class="anneau fini"><circle cx="10" cy="10" r="9"/><path d="m6.2 10.2 2.6 2.6 5-5.4"/></svg>`
-        : `<svg viewBox="0 0 20 20" class="anneau"><circle cx="10" cy="10" r="8"/><circle cx="10" cy="10" r="8" class="plein" transform="rotate(-90 10 10)" stroke-dasharray="${(C * Math.max(2, p) / 100).toFixed(2)} ${C.toFixed(2)}"/></svg>`;
+      // anneau en dégradé conique : part de midi, tourne dans le sens des aiguilles d'une montre ; à 100 % disque plein
+      const cercle = (p) => p >= 100 ? `<span class="anneau-maj fini">${ic("coche")}</span>` : `<span class="anneau-maj" style="--p:${Math.max(2, Math.min(99, p))}"></span>`;
       ligne = ligne.replace(`<span>${esc(m.machine)}</span>`, `<span>${esc(m.machine)}</span><button type="button" class="maj-srv" data-maj-serveur="${esc(m.machine)}" data-etat="${enCours ? "encours" : ""}" title="${esc(enCours ? `Mise à jour ${enCours.pct} % : ${enCours.texte}` : "Pas à jour : clique pour mettre " + m.machine + " à jour")}">${enCours ? cercle(enCours.pct) : ic("fleche-bas")}</button>`);
     }
     h += `<div class="ligne-nav">${ligne}${m.ok ? fleche(k) : ""}</div>`;
@@ -689,9 +686,12 @@ function pageArrivee() {
   if (!a) return `<div class="panneau"><div class="vide">${ic("coche", "ok-t")} Cet iPhone a fini son arrivée. <a data-vue="flotte">Voir la flotte</a></div></div>`;
   const n = etapeArrivee(a);
   const sansSignature = !a.apple && !a.installation && etat.flotte.find((m) => m.machine === a.machine)?.ferme?.signer_auto === false;
-  const desc = [a.machine, a.ios && "iOS " + a.ios, a.udid].filter(Boolean).join(" · ");
-  let h = `<a class="retour" data-vue="traiter">‹ Suivi</a><div class="arrivee-tete"><div class="ic">${ic("tel")}</div><div><h1>${esc(modele(a.modele) || a.nom || "iPhone")} · nouveau</h1><div class="s selectionnable">${esc(desc)}</div>${ficheMateriel(a.adoption?.details)}</div>
-    <span class="pastille info">Étape ${n + 1} sur ${sansSignature ? 6 : ETAPES.length}</span></div><div class="panneau" style="padding:22px 24px 10px"><div class="chrono">`;
+  // même en-tête que les autres pages : le nom de l'iPhone, sa machine, et la cloche à droite
+  const sous = `<a class="lien-machine" data-vue="flotte" data-machine="${esc(a.machine)}">${esc(a.machine)}</a>` + esc([modele(a.modele), a.ios && "iOS " + a.ios, "nouveau"].filter(Boolean).map((x) => " · " + x).join(""));
+  let h = `<div class="entete entete-tel" data-tauri-drag-region><div class="titre-tel" data-tauri-drag-region><h1 data-tauri-drag-region><span class="nom-tel">${esc(a.nom || modele(a.modele) || "Nouvel iPhone")}</span><small class="sous-tel" data-tauri-drag-region>${sous}</small></h1></div>
+    <div class="actions-flotte"><span class="pastille info">Étape ${n + 1} sur ${sansSignature ? 6 : ETAPES.length}</span>${pastilleEnCours(a.machine)}</div></div>
+    <div class="arrivee-fiche">${ficheMateriel(a.adoption?.details)}<span class="udid-arrivee selectionnable">${esc(a.udid || "")}</span></div>
+    <div class="panneau" style="padding:22px 24px 10px"><div class="chrono">`;
   ETAPES.forEach(([titre], i) => {
     // signature coupée sur cette ferme : il s'arrête prêt en CoreDevice, la signature se fait à la demande
     if (sansSignature && i > 4) return;
@@ -2788,21 +2788,21 @@ document.addEventListener("click", async (ev) => {
   if (d.oublierDebranches) {
     const actif = !el.classList.contains("on");
     el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
-    try { await invoke("oublier_debranches", { machine: d.oublierDebranches, actif }); toast(actif ? "Les iPhones débranchés plus de 10 min seront retirés" : "Les iPhones débranchés restent dans la ferme"); }
+    try { await invoke("oublier_debranches", { machine: d.oublierDebranches, actif }); toast(actif ? "Les iPhones débranchés plus de 10 min seront retirés" : "Les iPhones débranchés restent dans la ferme"); eclat(el, 0.5); }
     catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
     return lireFlotte();
   }
   if (d.modeDevAuto) {
     const actif = !el.classList.contains("on");
     el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
-    try { await invoke("mode_dev_auto", { machine: d.modeDevAuto, actif }); toast(actif ? "Mode développeur activé à distance quand iOS le permet" : "Mode développeur activé à la main"); }
+    try { await invoke("mode_dev_auto", { machine: d.modeDevAuto, actif }); toast(actif ? "Mode développeur activé à distance quand iOS le permet" : "Mode développeur activé à la main"); eclat(el, 0.5); }
     catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
     return lireFlotte();
   }
   if (d.signerAuto) {
     const actif = !el.classList.contains("on");
     el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
-    try { await invoke("signer_auto", { machine: d.signerAuto, actif }); toast(actif ? "Nouveaux iPhones signés d'office" : "Nouveaux iPhones signés à la demande"); }
+    try { await invoke("signer_auto", { machine: d.signerAuto, actif }); toast(actif ? "Nouveaux iPhones signés d'office" : "Nouveaux iPhones signés à la demande"); eclat(el, 0.5); }
     catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
     return lireFlotte();
   }
@@ -3197,6 +3197,8 @@ document.addEventListener("click", async (ev) => {
     toast(await invoke("mettre_a_jour_serveur", { machine }), 6000);
     etat.majSrv[machine] = { texte: "à jour", pct: 100 };
     rendre();
+    // l'éclat de pixels de la Mise en route, sur le disque plein
+    requestAnimationFrame(() => { const el = document.querySelector(`[data-maj-serveur="${CSS.escape(machine)}"]`); if (el) eclat(el, 0.9); });
     await new Promise((r) => setTimeout(r, 2500));
   } catch (e) { toast(`${machine} : ${e}`, 9000); }
   delete etat.majSrv[machine];
