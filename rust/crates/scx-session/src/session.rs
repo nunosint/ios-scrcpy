@@ -793,7 +793,13 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         Ok(true) => journal("image développeur montée"),
         Ok(false) => {}
         // avant le premier déverrouillage (redémarré), rien ne marchera par USB : on le dit tout de suite
-        Err(e) if crate::developpeur::signe_bfu(&format!("{e:#} {e:?}")) => bail!(crate::developpeur::MESSAGE_BFU),
+        // verrouillé : sur certains iOS la liste des images se refuse même hors redémarrage. Vrai redémarrage
+        // (avant le premier déverrouillage) seulement si le tunnel CoreDevice se refuse aussi ; sinon on continue.
+        Err(e) if crate::developpeur::signe_bfu(&format!("{e:#} {e:?}")) => match crate::doigt::tunnel(&*provider).await {
+            Ok(_) => journal("image développeur : vérification refusée (iPhone verrouillé), elle reste montée depuis la dernière fois"),
+            Err(t) if crate::developpeur::signe_bfu(&format!("{t:#} {t:?}")) => bail!(crate::developpeur::MESSAGE_BFU),
+            Err(t) => journal(&format!("image développeur : {e:#} ; tunnel : {t:#}")),
+        },
         Err(e) => journal(&format!("image développeur : {e:#}")),
     }
     let (diffuseur, demandes) = Diffuseur::nouveau();
