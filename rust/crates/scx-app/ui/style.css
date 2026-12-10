@@ -1257,3 +1257,7 @@ nav { scrollbar-width: none; }
 .modale-machine .fermer-modale:hover { background: var(--hover); color: var(--text); }
 .modale-machine .titre-section:first-of-type { margin-top: 8px; }
 .modale-machine .panneau { margin-bottom: 0; }
+/* arrivée : « Redemander « Se fier » » au pied de l'étape en cours */
+.encours .pied { align-items: center; gap: 12px; }
+.encours .pied [data-redemander-confiance] { margin-left: auto; flex: none; }
+.encours .pied [data-redemander-confiance] svg { width: 13px; height: 13px; margin-right: 6px; }

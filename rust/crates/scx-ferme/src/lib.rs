@@ -1184,6 +1184,14 @@ impl Chef {
         }
         match (requete.methode.as_str(), requete.chemin.as_str()) {
             ("GET", "/api/ferme") => http::repondre(flux, 200, &self.resume()).await,
+            ("POST", "/api/redemander_confiance") => {
+                let udid = requete.corps.get("udid").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
+                if adoption::redemander_confiance(&cle_de(&udid)) {
+                    http::repondre(flux, 200, &json!({"ok": true})).await
+                } else {
+                    http::repondre(flux, 404, &json!({"erreur": "cet iPhone n'attend pas « Se fier »"})).await
+                }
+            }
             ("POST", chemin @ ("/api/adopter" | "/api/ignorer")) => {
                 let udid = requete.corps.get("udid").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
                 let cle = cle_de(&udid);

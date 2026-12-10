@@ -750,7 +750,9 @@ function carteEnCours(a, i) {
     // absent de l'USB : redémarrage (il revient en moins d'une minute) ou débranché (arrivée arrêtée à 90 s)
     const abs = a.adoption.absent;
     const pied = abs ? `<span class="warn-t">plus sur l'USB depuis ${abs} s : redémarrage en cours ou débranché ? Arrêt à 90 s s'il ne revient pas</span>` : `<span>${esc(t)}</span>`;
-    return `<div class="encours"><b>${esc(ETAPES[i][0])}</b><p>${esc(aide)}</p><div class="defile"></div><div class="pied">${pied}</div></div>`;
+    // « Se fier » fermé ou parti avec le verrouillage : le bouton refait apparaître la question sur l'iPhone
+    const renvoi = /Se fier/.test(t) && !/touché/.test(t) && !abs ? `<button class="btn petit" data-redemander-confiance="${esc(a.cle)}">${ic("relance")}Redemander « Se fier »</button>` : "";
+    return `<div class="encours"><b>${esc(ETAPES[i][0])}</b><p>${esc(aide)}</p><div class="defile"></div><div class="pied">${pied}${renvoi}</div></div>`;
   }
   const ap = a.apple;
   if (ap.erreur) return `<div class="encours" style="border-color:var(--bad)"><b>${esc(ETAPES[i][0])}</b><p class="bad-t">${esc(ap.texte)}</p><div class="pied"><span>nouvel essai dans 1 min</span></div></div>`;
@@ -3463,6 +3465,22 @@ document.addEventListener("click", async (e) => {
     toast(ajouter ? `${a.nom || "L'iPhone"} : ajout à la ferme lancé` : `${a.nom || "L'iPhone"} ignoré : il ne sera plus proposé`);
   } catch (err) { toast(String(err), 6000); b.disabled = false; }
   await lireFlotte(); rendre();
+}, true);
+
+// Arrivée : refaire apparaître « Se fier » sur l'iPhone
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-redemander-confiance]");
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const a = arrivees().find((x) => x.cle === b.dataset.redemanderConfiance);
+  if (!a) return;
+  b.disabled = true;
+  try {
+    await invoke("redemander_confiance", { machine: a.machine, udid: a.udid || a.adoption?.udid });
+    toast("« Se fier » redemandé : regarde l'écran de l'iPhone (déverrouillé)");
+    eclat(b, 0.5);
+  } catch (err) { toast(String(err), 6000); }
+  setTimeout(() => { b.disabled = false; }, 3000);
 }, true);
 
 // Œil du mot de passe : afficher / masquer
