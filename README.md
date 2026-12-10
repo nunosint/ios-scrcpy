@@ -20,7 +20,7 @@ Documentation and code are in French; the V2 app has an English interface.*
    s'affiche : clique et tape comme sur l'iPhone.
 
 **Le compte Apple est facultatif.** Sans lui, l'iPhone se pilote déjà : l'image passe par CoreDevice (vidéo à
-partir d'iOS 26 ; avant iOS 26, des captures d'écran, environ une par seconde). Un compte
+partir d'iOS 27 ; avant iOS 27, des captures d'écran, environ une par seconde). Un compte
 développeur Apple (étape 2 de la Mise en route) permet d'installer WebDriverAgent (WDA) : il voit aussi l'écran
 des apps qui le masquent pendant une recopie (banques, vidéos protégées, écran noir en CoreDevice) et capture plus
 vite. L'app signe et installe WDA toute seule une fois le compte connecté.

@@ -59,7 +59,7 @@ pub struct Options {
     /// app dont on ouvre le dossier pour les fichiers déposés sur la page (sinon l'espace média partagé)
     #[arg(long, value_name = "BUNDLE")]
     pub vers: Option<String>,
-    /// wda (H.264 de WDA), coredevice (HEVC du service d'affichage, iOS 26+) ou captures (PNG, ~1 i/s) ;
+    /// wda (H.264 de WDA), coredevice (HEVC du service d'affichage, iOS 27+) ou captures (PNG, ~1 i/s) ;
     /// quicktime reste dans ios_scrcpy.py
     #[arg(long, default_value = "wda")]
     pub video: String,

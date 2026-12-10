@@ -1449,15 +1449,21 @@ async fn adresses_https() {
 }
 
 #[test]
-fn coredevice_remplace_avant_ios_26() {
+fn coredevice_remplace_avant_ios_27() {
     let banc = Banc::nouveau("coredevice-ios");
     let chef = banc.chef(json!({"video": "coredevice", "telephones": [{"udid": "A", "nom": "01"}, {"udid": "B", "nom": "02"}, {"udid": "C", "nom": "03"}]}));
     *tel(&chef, 0).mesures.lock().unwrap() = json!({"ios": "18.7.12"});
-    *tel(&chef, 1).mesures.lock().unwrap() = json!({"ios": "26.1"});
+    *tel(&chef, 1).mesures.lock().unwrap() = json!({"ios": "27.2.1"});
     assert_eq!(video_retenue(&tel(&chef, 0).arguments(&chef)), "captures", "iOS 18 sans WDA signé : captures");
     assert_eq!(tel(&chef, 0).resume(&chef)["video"], "captures", "l'app voit le mode vraiment lancé");
     assert_eq!(video_retenue(&tel(&chef, 1).arguments(&chef)), "coredevice");
     assert_eq!(video_retenue(&tel(&chef, 2).arguments(&chef)), "coredevice", "version pas encore relevée : on essaie");
+    // iOS 26 : le service d'affichage existe, sans vidéo (iPhone 12 mini en 26.6)
+    *tel(&chef, 2).mesures.lock().unwrap() = json!({"ios": "26.6.1"});
+    assert_eq!(video_retenue(&tel(&chef, 2).arguments(&chef)), "captures");
+    // essayé sans flux : captures, jusqu'à ce qu'il soit débranché (mise à jour d'iOS)
+    tel(&chef, 1).sans_flux_coredevice.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(video_retenue(&tel(&chef, 1).arguments(&chef)), "captures");
 }
 
 /// Un jeton passé à `scx session` ne commence jamais par « - » : clap le prendrait pour une option (vu le 10/12/2026 :

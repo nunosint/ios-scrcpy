@@ -707,7 +707,7 @@ function teteTel(t) {
     ? `<button class="btn" data-g="verrouiller" ${pret && !etat.occupe[cle + "verrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "verrouiller"] ? ic("relance", "tourne") : ic("cadenas")}Verrouiller</button>`
     : `<button class="btn bleu" data-g="deverrouiller" ${pret && !etat.occupe[cle + "deverrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "deverrouiller"] ? ic("relance", "tourne") : ic("ouvert")}Déverrouiller</button>`;
   return `<div class="entete entete-tel" data-tauri-drag-region><div class="titre-tel" data-tauri-drag-region>${titre}</div>
-    <div class="actions-flotte"><div class="groupe-affichage">${selecteurTel(t)}</div>${verrou}${pastilleEnCours(t.machine)}</div></div>`;
+    <div class="actions-flotte"><div class="groupe-affichage">${selecteurTel(t)}</div>${boutonSigner(t)}${verrou}${pastilleEnCours(t.machine)}</div></div>`;
 }
 function gaucheTel(t) {
   const cle = t.machine + "/" + t.nom;
@@ -729,7 +729,7 @@ function gaucheTel(t) {
 const MODES_VIDEO = [
   ["wda", "WDA", "Vidéo H.264 encodée par l'iPhone. Le pilotage passe par WDA."],
   ["quicktime", "QuickTime", "Recopie USB façon QuickTime : nette et fluide. Passe l'iPhone en mode recopie."],
-  ["coredevice", "CoreDevice", "Service d'affichage d'iOS 26 et plus, sans WDA pour l'image."],
+  ["coredevice", "CoreDevice", "Service d'affichage d'iOS 27 et plus, sans WDA pour l'image."],
   ["captures", "Captures", "Une capture d'écran par image, environ 1 par seconde. Le plus sobre."],
 ];
 const machineDe = (t) => machinesOk().find((m) => m.machine === t.machine);
@@ -749,9 +749,9 @@ function blocVideo(t) {
       return `<button data-video="${v}" class="${v === t.video ? "actif" : ""}" ${occupe || absent ? "disabled" : ""} ${absent ? `title="${esc(raison || CD_IOS)}"` : ""}>${occupe === v ? ic("relance", "tourne") : ""}${l}</button>`; }).join("")}</div>
     <p class="aide-video">${esc(actuel[2])}</p></div>`;
 }
-// Flux vidéo CoreDevice (service d'affichage) : seulement à partir d'iOS 26 (version inconnue : laissé possible)
-const CD_IOS = "CoreDevice demande iOS 26 ou plus";
-const cdImpossible = (ios) => ios > 0 && ios < 26;
+// Flux vidéo CoreDevice (service d'affichage) : seulement à partir d'iOS 27 : en iOS 26 le service existe mais sans vidéo (version inconnue : laissé possible)
+const CD_IOS = "CoreDevice demande iOS 27 ou plus";
+const cdImpossible = (ios) => ios > 0 && ios < 27;
 async function choisirVideo(mode, t = trouverTel(etat.machine, etat.tel)) {
   if (!t || t.video === mode) return;
   const cle = t.machine + "/" + t.nom;
@@ -1127,7 +1127,7 @@ function etapeApple(o) {
   const bascule = `<div class="bascule-apple"><button data-mode-apple="identifiant" class="${mode === "identifiant" ? "actif" : ""}">Identifiant Apple</button><button data-mode-apple="cle" class="${mode === "cle" ? "actif" : ""}">Clé d'API</button></div>`;
   const note = applePassee() ? `<div class="note-passee">${ic("info")}<span>Étape passée : sans compte développeur, pas de WDA ; l'image passe par CoreDevice. Connecte-toi quand tu veux pour l'ajouter.</span></div>`
     : "";
-  const facultatif = appleOk() ? "" : `<div class="note-passee">${ic("info")}<span><b>Facultatif.</b> Sans compte, l'iPhone s'affiche et se pilote déjà par CoreDevice (vidéo à partir d'iOS 26, sinon une capture par seconde). Un compte développeur Apple permet d'installer WDA, qui voit aussi l'écran des apps qui le masquent pendant une recopie (banques, vidéos protégées : écran noir en CoreDevice), avec des captures plus rapides. Tu peux le connecter plus tard.</span></div>`;
+  const facultatif = appleOk() ? "" : `<div class="note-passee">${ic("info")}<span><b>Facultatif.</b> Sans compte, l'iPhone s'affiche et se pilote déjà par CoreDevice (vidéo à partir d'iOS 27, sinon une capture par seconde). Un compte développeur Apple permet d'installer WDA, qui voit aussi l'écran des apps qui le masquent pendant une recopie (banques, vidéos protégées : écran noir en CoreDevice), avec des captures plus rapides. Tu peux le connecter plus tard.</span></div>`;
   if (mode === "identifiant") {
     return `<div class="titre-apple"><h2>Ton compte Apple</h2>${bascule}</div>${note}` + (connecte ? blocAidAssistant()
       : `<p>Connecte-toi comme dans Xcode.</p>${applePassee() ? "" : facultatif}${blocIdentifiantApple(true)}`);
@@ -1890,9 +1890,11 @@ document.addEventListener("contextmenu", (e) => {
 // Signer un iPhone pas encore couvert par WDA : inscription chez Apple (jusqu'à 72 h), puis re-signature de WDA ;
 // il tourne en CoreDevice ou en captures en attendant, puis repart tout seul en WDA
 async function signerTel(t) {
-  if (!(await confirmer({ titre: `Signer ${t.nom} ?`, texte: "L'iPhone est inscrit au compte Apple, puis WDA est re-signé pour lui. Apple peut mettre jusqu'à 72 h ; en attendant il reste utilisable en CoreDevice (ou en captures avant iOS 26), puis il passe tout seul en WDA.", bouton: "Signer" }))) return;
+  if (!(await confirmer({ titre: `Signer ${t.nom} ?`, texte: "L'iPhone est inscrit au compte Apple, puis WDA est re-signé pour lui. Apple peut mettre jusqu'à 72 h ; en attendant il reste utilisable en CoreDevice (ou en captures avant iOS 27), puis il passe tout seul en WDA.", bouton: "Signer" }))) return;
+  const cle = t.machine + "/" + t.nom + "signer";
+  etat.occupe[cle] = true; rendre();
   try { const r = await invoke("signer_tel", { machine: t.machine, tel: t.nom }); toast(r.message || "Signature lancée"); }
-  catch (e) { toast(String(e), 7000); }
+  catch (e) { etat.occupe[cle] = false; rendre(); toast(String(e), 7000); }
   relireApres(t.machine, t.nom);
 }
 // Clic droit sur un serveur du menu de gauche : la ferme, l'USB, le serveur lui-même
@@ -1973,6 +1975,14 @@ async function toutDeverrouiller(action = "deverrouiller") {
   }, i * 250))));
   etat.occupe[cle] = false; rendre();
 }
+// iPhone pas signé (WDA impossible) : « Signer » à côté du choix de l'image ; « En cours » pendant qu'Apple traite
+function boutonSigner(t) {
+  if (t.signe !== false) return "";
+  const enCours = t.signature_en_cours || etat.occupe[t.machine + "/" + t.nom + "signer"];
+  return enCours
+    ? `<button class="btn" disabled title="Signature en cours chez Apple (jusqu'à 72 h) : l'iPhone passera tout seul en WDA">En cours</button>`
+    : `<button class="btn" data-signer-tel title="Inscrire l'iPhone au compte Apple et signer WDA pour lui">Signer</button>`;
+}
 // Image de l'écran d'un iPhone : la même liste déroulante que celle de la flotte, en haut de la fiche
 function selecteurTel(t) {
   const occupe = etat.occupe[t.machine + "/" + t.nom + "video"];
@@ -1986,13 +1996,18 @@ function segmentsFlotte(tels) {
   const libelle = occupe || commun ? MODES_VIDEO.find((m) => m[0] === (occupe || commun))[1] : "Mixte";
   return `<button class="liste" data-deroulant="flotte" title="Image de l'écran pour toute la ${etat.machine ? "machine" : "flotte"}" ${occupe ? "disabled" : ""}>${occupe ? ic("relance", "tourne") : ic(occupe || commun ? "m_" + (occupe || commun) : "tel")}<span>${libelle}</span>${ic("chevron")}</button>`;
 }
-// Menu d'une liste déroulante : choix = [[valeur, libellé, aide, désactivé]]
+// Menu d'une liste déroulante : choix = [[valeur, libellé, aide, désactivé, à droite]] ; « à droite » (HTML) :
+// une pastille d'action (Signer…) sur une ligne désactivée, qui n'est alors plus un bouton
 function ouvrirDeroulant(bouton, choix, actuel, quand, logo = null) {
   fermerMenu();
   const r = bouton.getBoundingClientRect();
   let h = `<div class="menu-ctx deroulant" role="listbox">`;
-  for (const [v, l, aide, off] of choix)
-    h += `<button data-choix="${esc(v)}" class="${v === actuel ? "coche" : ""}" ${off ? "disabled" : ""}><span class="logo-choix">${ic(logo || "m_" + v)}</span><span class="txt-choix"><b>${esc(l)}</b>${aide ? `<small>${esc(aide)}</small>` : ""}</span><span class="marque-choix">${v === actuel ? ic("coche") : ""}</span></button>`;
+  for (const [v, l, aide, off, droite] of choix) {
+    const corps = `<span class="logo-choix">${ic(logo || "m_" + v)}</span><span class="txt-choix"><b>${esc(l)}</b>${aide ? `<small>${esc(aide)}</small>` : ""}</span>`;
+    h += droite
+      ? `<div class="ligne-choix ${off ? "off" : ""}">${corps}${droite}</div>`
+      : `<button data-choix="${esc(v)}" class="${v === actuel ? "coche" : ""}" ${off ? "disabled" : ""}>${corps}<span class="marque-choix">${v === actuel ? ic("coche") : ""}</span></button>`;
+  }
   document.body.insertAdjacentHTML("beforeend", h + `</div>`);
   const menu = document.querySelector(".menu-ctx:not(.sortie)");
   menu.style.minWidth = Math.max(r.width, 240) + "px";
@@ -2002,7 +2017,7 @@ function ouvrirDeroulant(bouton, choix, actuel, quand, logo = null) {
 }
 function choixVideo(machines) {
   const qt = machines.every((m) => m.ferme.quicktime === false || m.ferme.systeme === "linux");
-  const aides = { wda: "H.264 par WDA", quicktime: qt ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", coredevice: "Service d'affichage d'iOS 26+", captures: "Environ 1 image par seconde" };
+  const aides = { wda: "H.264 par WDA", quicktime: qt ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", coredevice: "Service d'affichage d'iOS 27+", captures: "Environ 1 image par seconde" };
   return MODES_VIDEO.map(([v, l]) => [v, l, aides[v], v === "quicktime" && qt]);
 }
 function menuImageFlotte(x, y) {
@@ -2086,7 +2101,14 @@ document.addEventListener("click", async (e) => {
       const t = trouverTel(etat.machine, etat.tel);
       if (!t) return;
       const ios = parseInt((t.mesures || {}).ios || "0", 10), f = machineDe(t)?.ferme || {};
-      const choix = choixVideo([machineDe(t)].filter(Boolean)).map(([v, l, a, off]) => v === "quicktime" ? [v, l, f.quicktime === false ? "qvh pas installé sur " + t.machine : f.systeme === "linux" && ios >= 27 ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", f.quicktime === false || (f.systeme === "linux" && ios >= 27)] : v === "coredevice" && cdImpossible(ios) ? [v, l, CD_IOS, true] : [v, l, a, off]);
+      const choix = choixVideo([machineDe(t)].filter(Boolean)).map(([v, l, a, off]) => {
+        if (v === "quicktime") return [v, l, f.quicktime === false ? "qvh pas installé sur " + t.machine : f.systeme === "linux" && ios >= 27 ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", f.quicktime === false || (f.systeme === "linux" && ios >= 27)];
+        if (v === "coredevice" && cdImpossible(ios)) return [v, l, CD_IOS, true];
+        if (v === "coredevice" && t.sans_flux_coredevice) return [v, l, "Pas de vidéo CoreDevice sur cet iPhone", true];
+        // WDA demande un iPhone signé : sinon une pastille « Signer », ou l'attente d'Apple
+        if (v === "wda" && t.signe === false) return [v, l, t.signature_en_cours ? "Indisponible : signature en cours chez Apple" : "Indisponible : iPhone pas signé", true];
+        return [v, l, a, off];
+      });
       return ouvrirDeroulant(der, choix, t.video, (v) => choisirVideo(v, t));
     }
     if (der.dataset.deroulant === "flotte") {
@@ -2106,6 +2128,8 @@ document.addEventListener("click", async (e) => {
       await lireFlotte(); rendre();
     });
   }
+  const signer = e.target.closest("[data-signer-tel]");
+  if (signer && !signer.disabled) { e.stopPropagation(); const t = trouverTel(etat.machine, etat.tel); return t && signerTel(t); }
   const choix = e.target.closest(".deroulant [data-choix]");
   if (choix) { e.stopPropagation(); const menu = choix.closest(".deroulant"), v = choix.dataset.choix; fermerMenu(); return menu.quand?.(v); }
   const cloche = e.target.closest("[data-cloche]");
