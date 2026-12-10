@@ -1122,10 +1122,10 @@ function etapeApple(o) {
   const bascule = `<div class="bascule-apple"><button data-mode-apple="identifiant" class="${mode === "identifiant" ? "actif" : ""}">Identifiant Apple</button><button data-mode-apple="cle" class="${mode === "cle" ? "actif" : ""}">Clé d'API</button></div>`;
   const note = applePassee() ? `<div class="note-passee">${ic("info")}<span>Étape passée : sans compte développeur, pas de WDA ; l'image passe par CoreDevice. Connecte-toi quand tu veux pour l'ajouter.</span></div>`
     : "";
-  const facultatif = appleOk() ? "" : `</p><div class="note-passee">${ic("info")}<span><b>Facultatif.</b> Sans compte, l'image passe par CoreDevice : l'iPhone s'affiche et se pilote déjà. Un compte développeur Apple permet d'installer WDA, qui voit aussi l'écran des apps qui le masquent pendant une recopie (banques, vidéos protégées : écran noir en CoreDevice), avec des captures plus rapides. Tu peux le connecter plus tard.</span></div><p>`;
+  const facultatif = appleOk() ? "" : `<div class="note-passee">${ic("info")}<span><b>Facultatif.</b> Sans compte, l'image passe par CoreDevice : l'iPhone s'affiche et se pilote déjà. Un compte développeur Apple permet d'installer WDA, qui voit aussi l'écran des apps qui le masquent pendant une recopie (banques, vidéos protégées : écran noir en CoreDevice), avec des captures plus rapides. Tu peux le connecter plus tard.</span></div>`;
   if (mode === "identifiant") {
     return `<div class="titre-apple"><h2>Ton compte Apple</h2>${bascule}</div>${note}` + (connecte ? blocAidAssistant()
-      : `<p>Connecte-toi comme dans Xcode.${applePassee() ? "" : facultatif}</p>${blocIdentifiantApple(true)}`);
+      : `<p>Connecte-toi comme dans Xcode.</p>${applePassee() ? "" : facultatif}${blocIdentifiantApple(true)}`);
   }
   let h = `<div class="titre-apple"><h2>Ton compte Apple</h2>${bascule}</div>${note}<p>Avec une clé d'API App Store Connect (compte payant), même les serveurs inscrivent et signent seuls.</p><div class="voie-cle-bloc">
     <p class="voie-cle">Crée une clé « Admin » dans App Store Connect › Utilisateurs et accès › Intégrations, puis dépose le fichier .p8 téléchargé. <a data-lien="https://appstoreconnect.apple.com/access/integrations/api">Ouvrir la page</a></p>
