@@ -685,7 +685,13 @@ function pageArrivee() {
   const a = arrivees().find((x) => x.cle === etat.arrivee);
   // après Cmd+R, les fermes ne sont pas encore relues : ne pas conclure trop tôt
   if (!a && !etat.lu) return `<div class="vide">Connexion aux machines…</div>`;
-  if (!a) return `<div class="panneau"><div class="vide">${ic("coche", "ok-t")} Cet iPhone a fini son arrivée. <a data-vue="flotte">Voir la flotte</a></div></div>`;
+  if (!a) {
+    // arrivée finie : on passe directement à la page de l'iPhone, entré dans la ferme
+    const t = telephones().find((x) => x.udid && cleDe(x.udid) === etat.arrivee);
+    if (t) { setTimeout(() => aller("tel", { machine: t.machine, tel: t.nom })); return `<div class="vide">Ouverture de ${esc(t.nom)}…</div>`; }
+    return `<div class="arrivee-finie"><span class="arrivee-finie-coche">${ic("coche")}</span><h2>Arrivée terminée</h2>
+      <p>Cet iPhone n'est plus en cours d'arrivée.</p><button class="btn bleu" data-vue="flotte">Voir la flotte</button></div>`;
+  }
   const n = etapeArrivee(a);
   const sansSignature = !a.apple && !a.installation && etat.flotte.find((m) => m.machine === a.machine)?.ferme?.signer_auto === false;
   // même en-tête que les autres pages : le nom de l'iPhone, sa machine, et la cloche à droite
