@@ -1580,6 +1580,7 @@ function majGrille(grille, neuve, anime) {
 }
 function rendre() {
   rendreNav();
+  majReglagesMachine();
   const page = document.getElementById("page");
   const actif = document.activeElement;
   if (actif && page.contains(actif) && (["INPUT", "SELECT"].includes(actif.tagName) || actif.isContentEditable)) return; // saisie en cours
@@ -2284,7 +2285,7 @@ async function actionServeur(nom, action) {
   if (action === "allumer") return allumerMachine(nom);
   if (action === "reveil") return activerReveil(nom);
   if (action === "tailscale") return configurerTailscale(nom);
-  if (action === "reglages") { etat.reglagesMachine = nom; etat.onglet = "machine"; return aller("parametres"); }
+  if (action === "reglages") return ouvrirReglagesMachine(nom);
   if (action === "retirer_debranches") {
     const liste = (m.ferme.telephones || []).filter((t) => t.etat === "débranché");
     const ok = await confirmer({ titre: `Retirer ${liste.length} iPhone${liste.length > 1 ? "s" : ""} débranché${liste.length > 1 ? "s" : ""} de ${nom} ?`,
@@ -2691,6 +2692,40 @@ async function retirerTel(t) {
     if (etat.vue === "tel" && etat.machine === t.machine && etat.tel === t.nom) aller("flotte", { machine: t.machine });
   } catch (e) { toast(`${t.nom} : ${e}`, 6000); }
   await lireFlotte(); rendre();
+}
+// Clic droit sur une machine › « Réglages de la machine… » : ses réglages dans une petite fenêtre, par-dessus la page.
+// Redessinée à chaque rendre() (les interrupteurs passent par les mêmes gestionnaires que dans Paramètres).
+function contenuReglagesMachine(nom) {
+  const m = machinesOk().find((x) => x.machine === nom);
+  if (!m) return `<div class="tete-modale"><h3>${esc(nom)}</h3><button class="btn petit" data-fermer-machine>Fermer</button></div><p class="sous">Machine injoignable pour l'instant.</p>`;
+  const s = m.ferme.repos_s ?? 60;
+  return `<div class="tete-modale"><h3>${ic("reglages")}Réglages · ${esc(nom)}</h3><button class="fermer-modale" data-fermer-machine title="Fermer">✕</button></div>
+    ${panneauNouveaux(nom)}
+    <div class="titre-section">Écran</div><div class="panneau prefs"><div class="pref"><div><b>Verrouillage sans activité</b><p>Un iPhone que personne ne regarde ni ne touche se reverrouille après ce délai.</p></div>
+      <button class="liste" data-deroulant="repos" data-m="${esc(nom)}">${ic("horloge")}<span>${dureeRepos(s)}</span>${ic("chevron")}</button></div></div>`;
+}
+function ouvrirReglagesMachine(nom) {
+  fermerMenu();
+  document.getElementById("modale-machine")?.remove();
+  etat.modaleMachine = nom;
+  const fond = document.createElement("div");
+  fond.className = "modale-fond"; fond.id = "modale-machine";
+  fond.innerHTML = `<div class="modale modale-machine">${contenuReglagesMachine(nom)}</div>`;
+  const fermer = () => {
+    etat.modaleMachine = null; removeEventListener("keydown", echap);
+    if (!pref("animations")) return fond.remove();
+    fond.classList.add("part"); setTimeout(() => fond.remove(), 160);
+  };
+  const echap = (e) => { if (e.key === "Escape" && !document.querySelector(".menu-ctx")) fermer(); };
+  addEventListener("keydown", echap);
+  fond.addEventListener("click", (e) => { if (e.target === fond || e.target.closest("[data-fermer-machine]")) fermer(); });
+  document.body.appendChild(fond);
+}
+function majReglagesMachine() {
+  const boite = document.querySelector("#modale-machine .modale");
+  if (!boite || !etat.modaleMachine) return;
+  const tmp = document.createElement("div"); tmp.innerHTML = contenuReglagesMachine(etat.modaleMachine);
+  morph(boite, tmp);
 }
 function confirmer({ titre, texte, bouton, danger }) {
   return new Promise((repondre) => {
