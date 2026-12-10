@@ -1080,3 +1080,13 @@ nav::before { content: ""; position: sticky; top: 0; flex: none; height: 46px; m
 .vitre:has(> .cliche) .voile { place-content: start end; padding: 12px; background: none; backdrop-filter: none; }
 .vitre:has(> .cliche) .voile .texte { display: none; }
 .vitre:has(> .cliche) .voile .rond-attente { width: 16px; height: 16px; border-width: 2px; filter: drop-shadow(0 1px 2px rgb(0 0 0 / 60%)); }
+
+/* ---- en-tête d'un iPhone : les boutons restent sur une ligne (la cloche ne passe plus dessous) ; le nom se
+   coupe d'abord, puis, fenêtre étroite, Verrouiller / Déverrouiller ne gardent que leur icône */
+.entete-tel { flex-wrap: nowrap; }
+.entete-tel .titre-tel { min-width: 0; flex: 1 1 auto; }
+.entete-tel .actions-flotte { flex-wrap: nowrap; flex: none; }
+@media (max-width: 1180px) {
+  .entete-tel .actions-flotte .btn[data-g] { font-size: 0; gap: 0; padding: 0 11px; }
+  .entete-tel .actions-flotte .btn[data-g] svg { margin: 0; }
+}
