@@ -397,10 +397,40 @@ function rognageMesure(frame, utileL, utileH) {
 
 
   let decodeur = null, reglage = null, attenteClef = true, horloge = 0, imageEnCours = false, imageSuivante = null;
-  function afficherFrame(frame) {
-    // La vidéo CoreDevice arrive complétée de bandes noires à droite et en bas : on ne garde que l'écran.
+  // Le recadrage (bandes noires, image réduite d'un mouvement) se mesure en relisant des pixels, ce qui oblige
+  // WebKit à attendre la carte graphique : fait à chaque image, ~25 ms par image (mesuré dans l'app), plus que le
+  // rythme de la vidéo, et tout prenait du retard. Comme octo, chaque image est seulement dessinée ; la mesure est
+  // refaite au plus toutes les 250 ms, et une dernière fois 150 ms après la dernière image (écran qui se fige :
+  // CoreDevice n'envoie plus rien, l'image finale doit être bien cadrée).
+  let cadrage = null, cadrageA = 0, minuteCadrage = null, enAttente = null;
+  function cadrer(frame) {
     const [utileL, utileH] = contenu(frame);
     const r = codec.startsWith('h') ? rognage(frame, utileL, utileH) : null;
+    return { L: frame.displayWidth, H: frame.displayHeight, utileL, utileH, r };
+  }
+  const memeCadrage = (a, b) => a && b && a.utileL === b.utileL && a.utileH === b.utileH && JSON.stringify(a.r) === JSON.stringify(b.r);
+  function afficherFrame(frame) {
+    const t = performance.now();
+    clearTimeout(minuteCadrage);
+    if (enAttente) { try { enAttente.close(); } catch (e) {} enAttente = null; }
+    if (!cadrage || cadrage.L !== frame.displayWidth || cadrage.H !== frame.displayHeight || t - cadrageA >= 250) {
+      cadrage = cadrer(frame); cadrageA = t;
+    } else {
+      try { enAttente = frame.clone(); } catch (e) { enAttente = null; }
+      minuteCadrage = setTimeout(() => {
+        const f = enAttente; enAttente = null;
+        if (!f) return;
+        try {
+          const c = cadrer(f); cadrageA = performance.now();
+          if (!memeCadrage(c, cadrage)) { cadrage = c; peindre(f); }
+        } finally { f.close(); }
+      }, 150);
+    }
+    peindre(frame);
+  }
+  function peindre(frame) {
+    // La vidéo CoreDevice arrive complétée de bandes noires à droite et en bas : on ne garde que l'écran.
+    const { utileL, utileH, r } = cadrage;
     if (r || utileL < frame.displayWidth || utileH < frame.displayHeight) {
       if (ecran.width !== utileL || ecran.height !== utileH) { ecran.width = utileL; ecran.height = utileH; }
       // Dessiné agrandi puis coupé par le bord du canevas : la fenêtre native ignore le rectangle source
@@ -552,7 +582,49 @@ function rognageMesure(frame, utileL, utileH) {
 
 // Dans le worker : reçoit le canevas, puis les paquets (transférés, sans copie)
 function travailleurVideo() {
-  let m = null;
+  let m = null, codec = '';
+  // Le flux est lu ici, comme le WebSocket des tuiles d'octo : dans l'app, la page de la carte partage le fil
+  // de la fenêtre, et chaque fois que l'app travaillait (une fois par minute), la lecture s'arrêtait quelques
+  // secondes puis tout arrivait d'un coup (vu au journal : 100 à 190 images en une seconde, décodeur à 1 s).
+  function aiguiller(type, corps) {
+    if (type === 16) {
+      const c = JSON.parse(new TextDecoder().decode(corps));
+      codec = c.codec; m.config(c); postMessage({ codecFlux: c.codec });
+    } else if (type === 0 || type === 1 || type === 2) {
+      if (codec === 'jpeg' || codec === 'png') m.image(corps.slice()); else m.video(type, corps);
+    } else { const b = corps.slice().buffer; postMessage({ message: type, b }, [b]); }
+  }
+  async function lireFlux(url) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) { let erreur = ''; try { erreur = (await r.json()).erreur || ''; } catch (e) {} postMessage({ fluxFin: { status: r.status, erreur } }); return; }
+      postMessage({ fluxOuvert: true });
+      m.fluxOuvert();
+      const lecteur = r.body.getReader();
+      let morceaux = [], dedans = 0;
+      const prendre = (n) => {
+        if (morceaux.length > 1) { const t = new Uint8Array(dedans); let o = 0; for (const x of morceaux) { t.set(x, o); o += x.length; } morceaux = [t]; }
+        const t = morceaux[0], bloc = t.subarray(0, n);
+        morceaux = [t.subarray(n)]; dedans -= n;
+        return bloc;
+      };
+      const lire4 = () => { const t = morceaux[0]; return ((t[0] << 24) >>> 0) + (t[1] << 16) + (t[2] << 8) + t[3]; };
+      for (;;) {
+        const { value, done } = await lecteur.read();
+        if (done) break;
+        morceaux.push(value); dedans += value.length;
+        for (;;) {
+          if (dedans < 5) break;
+          if (morceaux[0].length < 5) prendre(0);
+          const n = lire4();
+          if (dedans < 4 + n) break;
+          const message = prendre(4 + n);
+          aiguiller(message[4], message.subarray(5));
+        }
+      }
+    } catch (e) {}
+    postMessage({ fluxFin: { status: 0 } });
+  }
   let ok = false;
   try { ok = typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function' && !!new OffscreenCanvas(1, 1).getContext('2d'); } catch (e) {}
   postMessage({ pret: ok });
@@ -569,6 +641,7 @@ function travailleurVideo() {
     else if (d.t === 'flux') m.fluxOuvert();
     else if (d.t === 'cliche') m.cliche().then(b => postMessage({ cliche: b, id: d.id })).catch(() => postMessage({ cliche: null, id: d.id }));
     else if (d.t === 'fermer') m.fermer();
+    else if (d.t === 'brancher') lireFlux(d.url);
   };
 }
 
@@ -577,11 +650,16 @@ function travailleurVideo() {
 const video = (() => {
   let moteur = null, worker = null, attente = [], cliches = new Map(), n = 0;
   const v = { ou: 'démarrage' };
+  let pretOk; v.pret = new Promise((ok) => { pretOk = ok; });
+  let finFlux = null, ouvertFlux = null;
+  // le worker lit le flux : rendu quand il s'arrête, avec le code HTTP s'il a été refusé
+  v.brancher = (url, ouvert) => new Promise((ok) => { finFlux = ok; ouvertFlux = ouvert; worker.postMessage({ t: 'brancher', url }); });
   const surPage = () => {
     v.ou = 'page';
     moteur = moteurVideo({ ecran, toile: (l, h) => { const c = document.createElement('canvas'); c.width = l; c.height = h; return c; },
       integre: INTEGRE, rogner: CONFIG.rogner, apercu: new URLSearchParams(location.search).has('apercu'), ou: 'page', envoyer: duMoteur });
     const a = attente; attente = []; for (const f of a) f();
+    pretOk();
   };
   const copie = (corps) => corps.slice().buffer;  // un tampon à lui (corps est une vue dans le flux lu)
   const appeler = (dansWorker, surLaPage) => {
@@ -610,9 +688,14 @@ const video = (() => {
         worker.postMessage({ t: 'toile', toile, integre: INTEGRE, rogner: CONFIG.rogner, apercu: new URLSearchParams(location.search).has('apercu') }, [toile]);
         v.ou = 'worker';
         const a = attente; attente = []; for (const f of a) f();
+        pretOk();
         return;
       }
       if (d.cliche !== undefined) { const f = cliches.get(d.id); cliches.delete(d.id); if (f) f(d.cliche); return; }
+      if (d.fluxOuvert) { if (ouvertFlux) ouvertFlux(); return; }
+      if (d.fluxFin) { const f = finFlux; finFlux = null; if (f) f(d.fluxFin); return; }
+      if (d.codecFlux) { codecFlux = d.codecFlux; return; }
+      if (d.message !== undefined) { traiter(d.message, new Uint8Array(d.b)); return; }
       duMoteur(d);
     };
   } catch (e) { worker = null; surPage(); }
@@ -678,9 +761,27 @@ addEventListener('pagehide', () => {
   try { lecteurFlux && lecteurFlux.cancel(); } catch (e) {}
   video.fermer();
 });
+// L'adresse du flux, jeton compris (le worker n'a pas le fetch de la page, qui l'ajoute)
+function adresseFlux() {
+  const u = new URL(new URLSearchParams(location.search).has('apercu') ? '/flux?apercu=1' : '/flux', location.href);
+  if (JETON_ADRESSE) u.searchParams.set('jeton', JETON_ADRESSE);
+  return u.toString();
+}
+function fluxEstOuvert() {
+  echecsFlux = 0;
+  // Flux ouvert : s'il n'en sort aucune image, c'est l'écran de l'iPhone qui est éteint (CoreDevice, QuickTime)
+  if (INTEGRE) { ditAvant = null; try { parent.postMessage({ scx_flux: 'ouvert' }, '*'); } catch (e) {} }
+}
+const problemeHttp = (status, m) => status === 403 ? ['Accès refusé par la session', m === 'jeton requis' ? "La page n'a pas transmis son jeton." : m || 'Code 403.']
+  : status === 503 ? ["L'iPhone n'envoie pas d'image", m || 'WDA ne répond pas pour le moment.']
+  : ['Erreur de la session', (m || 'Code ' + status) + '.'];
 async function brancher() {
+  await video.pret;
   let probleme = null;
-  try {
+  if (video.ou === 'worker') {
+    const fin = await video.brancher(adresseFlux(), fluxEstOuvert);
+    probleme = fin.status ? problemeHttp(fin.status, fin.erreur) : ['Session injoignable', 'La machine ne répond pas (réseau, ou session arrêtée).'];
+  } else try {
     const r = await fetch(new URLSearchParams(location.search).has('apercu') ? '/flux?apercu=1' : '/flux');
     if (!r.ok) {
       let m = ''; try { m = (await r.json()).erreur || ''; } catch (e) {}
