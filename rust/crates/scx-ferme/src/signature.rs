@@ -191,13 +191,19 @@ async fn suivre(chef: &Arc<Chef>, nom: &str, udid: &str, cle: &str) -> Result<()
     if let Some(v) = chef.attente_apple.lock().unwrap().get_mut(cle) {
         v["inscrit"] = json!(appareil.ajoute);
     }
-    let debut = Instant::now();
     while appareil.etat != "ENABLED" {
         if appareil.etat == "DISABLED" {
             bail!("désactivé dans le compte Apple : réactive-le sur developer.apple.com");
         }
-        let minutes = debut.elapsed().as_secs() / 60;
-        attente(format!("Apple traite l'iPhone ({minutes} min ; ça peut prendre jusqu'à 72 h, rien à faire)"), "traitement", &appareil.etat);
+        // compté depuis le début de la signature (inscription chez Apple, même faite depuis une autre machine)
+        let depuis = chef.a_signer.lock().unwrap().get(cle).copied();
+        let maintenant = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let duree = match depuis.map(|d| maintenant.saturating_sub(d) / 60) {
+            Some(m) if m >= 120 => format!("{} h {:02}", m / 60, m % 60),
+            Some(m) => format!("{m} min"),
+            None => "0 min".into(),
+        };
+        attente(format!("Apple traite l'iPhone (depuis {duree} ; ça peut prendre jusqu'à 72 h, rien à faire)"), "traitement", &appareil.etat);
         tokio::time::sleep(PAS_APPLE).await;
         if chef.arrete() {
             return Ok(());
