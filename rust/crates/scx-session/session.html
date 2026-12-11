@@ -954,9 +954,15 @@ if (CONFIG.lectureSeule) {
   document.querySelector('.haut').style.display = 'none';
 } else {
   // Doigt HID en direct : chaque mouvement part aussitôt par WebSocket.
-  let ws = null, pose = false;
+  // La session annonce « HID » : comparé en minuscules, le doigt en direct ne servait jamais (le tap partait
+  // seulement au relâchement du clic, rejoué d'un bloc).
+  const hid = String(CONFIG.controle || '').toLowerCase() === 'hid';
+  let ws = null, pose = false, enDirect = false;
   function ouvrirWs() {
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    const u = new URL('/ws', location.href);
+    u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (JETON_ADRESSE) u.searchParams.set('jeton', JETON_ADRESSE);
+    ws = new WebSocket(u.toString());
     ws.onclose = () => { ws = null; setTimeout(ouvrirWs, 1000); };
   }
   const direct = op => (e) => {
@@ -966,7 +972,7 @@ if (CONFIG.lectureSeule) {
     }
   };
   const poser = direct('d'), bouger = direct('m'), lever = direct('u');
-  if (CONFIG.controle === 'hid') ouvrirWs();
+  if (hid) ouvrirWs();
 
   // Contrôle WDA : le geste est rejoué en entier une fois le doigt levé.
   let chemin = [], t0 = 0, dernier = 0;
@@ -980,13 +986,15 @@ if (CONFIG.lectureSeule) {
     if (e.button !== 0) return;
     // preventDefault empêche WebKit de donner le clavier à la page (intégrée dans l'app) : on le prend
     e.preventDefault(); window.focus(); ecran.setPointerCapture(e.pointerId); pose = true; montrer(e, true);
-    if (CONFIG.controle === 'hid') return poser(e);
+    // direct ouvert : le doigt se pose tout de suite ; sinon le geste est envoyé au relâchement
+    enDirect = !!(ws && ws.readyState === 1);
+    if (enDirect) return poser(e);
     chemin = [frac(e)]; t0 = dernier = performance.now();
   });
   ecran.addEventListener('pointermove', e => {
     if (!pose) return;
     montrer(e, true);
-    if (CONFIG.controle === 'hid') return bouger(e);
+    if (enDirect) return bouger(e);
     const t = performance.now();
     if (t - dernier < 30) return;
     dernier = t; chemin.push(frac(e));
@@ -994,7 +1002,7 @@ if (CONFIG.lectureSeule) {
   const fin = e => {
     if (!pose) return;
     pose = false; montrer(e, false);
-    if (CONFIG.controle === 'hid') return lever(e);
+    if (enDirect) return lever(e);
     chemin.push(frac(e));
     const duree = Math.round(performance.now() - t0), r = ecran.getBoundingClientRect();
     const a = chemin[0], b = chemin[chemin.length - 1];
