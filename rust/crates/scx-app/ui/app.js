@@ -832,7 +832,11 @@ function teteTel(t) {
   // même ligne dans les deux cas : la flèche reste, le champ prend la place exacte du nom (rien ne bouge)
   const titre = `<h1 data-tauri-drag-region><span class="nom-tel" data-m="${esc(t.machine)}" data-tel="${esc(t.nom)}" spellcheck="false" title="Double-clic pour renommer">${esc(t.nom)}</span><small class="sous-tel" data-tauri-drag-region>${sous}</small></h1>`;
   const allume = etat.sombre[cle] === false;
-  const verrou = allume
+  const occupeD = etat.occupe[cle + "deverrouiller"], occupeV = etat.occupe[cle + "verrouiller"];
+  // Écran allumé sans WDA : rien ne dit s'il est verrouillé (iOS 27 ne le dit pas), les deux boutons
+  const verrou = allume && !t.wda
+    ? `<div class="duo-verrou"><button class="btn bleu" data-g="deverrouiller" title="Déverrouiller" ${pret && !occupeD ? "" : "disabled"}>${occupeD ? ic("relance", "tourne") : ic("ouvert")}Déverrouiller</button><button class="btn bleu carre" data-g="verrouiller" title="Verrouiller" aria-label="Verrouiller" ${pret && !occupeV ? "" : "disabled"}>${occupeV ? ic("relance", "tourne") : ic("cadenas")}</button></div>`
+    : allume
     ? `<button class="btn" data-g="verrouiller" title="Verrouiller" ${pret && !etat.occupe[cle + "verrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "verrouiller"] ? ic("relance", "tourne") : ic("cadenas")}Verrouiller</button>`
     : `<button class="btn bleu" data-g="deverrouiller" title="Déverrouiller" ${pret && !etat.occupe[cle + "deverrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "deverrouiller"] ? ic("relance", "tourne") : ic("ouvert")}Déverrouiller</button>`;
   return `<div class="entete entete-tel" data-tauri-drag-region><div class="titre-tel" data-tauri-drag-region>${titre}</div>
@@ -985,7 +989,8 @@ function blocOutils(t) {
       tuile("notifications", "cloche", "Notifications"),
       tuile("controle", "reglages", "Centre de contrôle"),
       tuile("recherche", "loupe", "Recherche"),
-      allume ? tuile("verrouiller", "cadenas", "Verrouiller") : tuile("deverrouiller", "ouvert", "Déverrouiller"),
+      ...(allume && !t.wda ? [tuile("deverrouiller", "ouvert", "Déverrouiller"), tuile("verrouiller", "cadenas", "Verrouiller")]
+        : [allume ? tuile("verrouiller", "cadenas", "Verrouiller") : tuile("deverrouiller", "ouvert", "Déverrouiller")]),
     ])}
     ${groupe("Texte et fichiers", [
       tuile("capture", "appareil", "Capture"),
