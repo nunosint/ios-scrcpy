@@ -369,6 +369,7 @@
     video_tous: (a) => json("video_tous", { mode: a.mode }, undefined, a.machine),
     reglages_video: (a) => json("reglages_video", { reglages: a.reglages, appliquer: a.appliquer }, undefined, a.machine),
     repos: (a) => json("repos", { secondes: a.secondes }, undefined, a.machine),
+    relance_decharge: (a) => json("relance_decharge", { active: a.active, seuil: a.seuil }, undefined, a.machine),
     renommer: (a) => json("renommer", { tel: a.tel, nom: a.nom }, undefined, a.machine),
     infos: (a) => json("infos", undefined, { tel: a.tel }, a.machine),
     vignette: async (a) => lireBlob(await octets("vignette", a.tel, a.machine)),
@@ -394,7 +395,7 @@
         return { ok: true, message: texte ? `Copié dans ce navigateur (${[...texte].length} caractères)` : "Presse-papiers de l'iPhone vide" };
       }
       if (a.op === "presse_vers_tel") { const texte = await navigator.clipboard.readText(); return j("outil", { ...corps, op: "presse_ecrire", texte }); }
-      if (["apps", "lancer", "fermer_app", "tourner", "position", "glisser", "texte"].includes(a.op)) return j("outil", { ...corps, op: a.op });
+      if (["apps", "icones", "journal", "lancer", "fermer_app", "tourner", "position", "glisser", "texte"].includes(a.op)) return j("outil", { ...corps, op: a.op });
       throw "outil inconnu";
     },
     trace_ui: async () => null,

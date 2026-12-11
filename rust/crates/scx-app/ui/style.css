@@ -328,7 +328,8 @@ nav .marque { font-weight: 800; font-size: 15px; letter-spacing: -.01em; padding
 .segments svg { width: 14px; height: 14px; }
 .aide-video { margin: 10px 2px 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 /* ---- vrais coins d'écran : rayon de l'iPhone (12 mini : 44 pt pour 375 de large), cadre concentrique */
-.cadre { --h: min(610px, calc(100vh - 215px)); --l: calc(var(--h) * 1080 / 2340); --rayon: calc(var(--l) * var(--coin, 0.1173));
+/* l'iPhone prend toute la hauteur de la fenêtre (en-tête, boutons et marges retirés) */
+.cadre { --h: min(1100px, calc(100vh - var(--hors-ecran, 170px))); --l: calc(var(--h) * 1080 / 2340); --rayon: calc(var(--l) * var(--coin, 0.1173));
   border-radius: calc(var(--rayon) + 8px); }
 .cadre .vitre { height: var(--h); width: var(--l); border-radius: var(--rayon); }
 .tel .ecran.vitre { border-radius: 11.7% / 5.4%; }
@@ -786,6 +787,8 @@ main[data-rendu="tel"] #droite { display: flex; flex-direction: column; height: 
 .tuile-app:active:not(:disabled) { transform: scale(.98); }
 .tuile-app:disabled { opacity: .45; cursor: default; }
 .tuile-app .pastille-app { flex: none; }
+/* le vrai logo : arrondi comme sur l'iPhone (22,5 % de la largeur) */
+img.pastille-app.logo { object-fit: cover; border-radius: 22.5%; background: none; box-shadow: 0 0 0 .5px rgb(255 255 255 / 10%); }
 .attente-apps { display: flex; align-items: center; gap: 8px; padding: 10px 2px; }
 .attente-apps svg { width: 14px; height: 14px; }
 /* boîte à outils : rangées par thème, boutons d'une ligne */
@@ -1247,17 +1250,18 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 .sig-direct:hover .sig-bulle { opacity: 1; transform: none; }
 .sig-titre { display: block; font-size: 13.5px; margin-bottom: 10px; }
 .sig-etapes { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
-.sig-etapes li { padding-left: 20px; position: relative; color: var(--dim); }
-.sig-etapes li::before { content: ""; position: absolute; left: 3px; top: 4px; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--line-2); }
+.sig-etapes li { display: flex; align-items: center; gap: 10px; color: var(--dim); }
+.sig-etapes li::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--line-2); }
 .sig-etapes li.fait { color: var(--muted); }
 .sig-etapes li.fait::before { background: var(--ok); border-color: var(--ok); }
 .sig-etapes li.ici { color: var(--text); font-weight: 600; }
 .sig-etapes li.ici::before { background: var(--accent); border-color: var(--accent); animation: sig-pouls 1.6s ease-in-out infinite; }
 .sig-bulle p { margin: 0 0 10px; color: var(--muted); line-height: 1.4; }
 .sig-bulle p.sig-err { color: var(--bad); }
-.sig-lignes { display: grid; gap: 5px; margin-bottom: 10px; }
-.sig-lignes div { display: flex; justify-content: space-between; gap: 12px; }
-.sig-lignes span { color: var(--dim); }
+.sig-lignes { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 2px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.sig-lignes div { display: contents; }
+.sig-lignes span { color: var(--dim); white-space: nowrap; }
+.sig-lignes b { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sig-bulle small { color: var(--dim); line-height: 1.4; display: block; }
 
 /* réglages d'une machine (clic droit › Réglages de la machine…) */
@@ -1454,3 +1458,40 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
   .groupe-affichage::-webkit-scrollbar { display: none; }
   .groupe-affichage > * { flex: none; white-space: nowrap; }
 }
+
+/* Caméra avant du modèle, dessinée sur la vitre dès l'ouverture (avant la première image du direct, qui dessine la
+   même au même endroit) : Dynamic Island ou encoche, proportions en points Apple rapportées à la largeur d'écran */
+.vitre, .tel .ecran { container-type: inline-size; }
+.camera-tel { position: absolute; left: 50%; top: 0; z-index: 3; transform: translateX(-50%); pointer-events: none; background: #000; }
+.camera-tel.ile { top: calc(11 / 393 * 100cqw); width: calc(126 / 393 * 100cqw); height: calc(37 / 393 * 100cqw); border-radius: 999px; }
+.camera-tel.encoche { width: calc(162 / 390 * 100cqw); height: calc(33 / 390 * 100cqw); }
+.camera-tel.encoche-large { width: calc(209 / 375 * 100cqw); height: calc(30 / 375 * 100cqw); }
+.camera-tel.encoche, .camera-tel.encoche-large { --hh: calc(33 / 390 * 100cqw); border-radius: 0 0 calc(var(--hh) * .62) calc(var(--hh) * .62); }
+.camera-tel.encoche-large { --hh: calc(30 / 375 * 100cqw); }
+.camera-tel.encoche::before, .camera-tel.encoche::after, .camera-tel.encoche-large::before, .camera-tel.encoche-large::after {
+  content: ""; position: absolute; top: 0; width: calc(var(--hh) * .24); height: calc(var(--hh) * .24); }
+.camera-tel.encoche::before, .camera-tel.encoche-large::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--hh) * .24 - .5px), #000 calc(var(--hh) * .24)); }
+.camera-tel.encoche::after, .camera-tel.encoche-large::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--hh) * .24 - .5px), #000 calc(var(--hh) * .24)); }
+.camera-tel i { position: absolute; top: 50%; transform: translateY(-50%); border-radius: 50%; height: 30%; aspect-ratio: 1;
+  background: radial-gradient(circle at 38% 35%, #2c3a58 0 16%, #0e1118 45%, #000 75%); box-shadow: 0 0 0 1px #15161b; }
+.camera-tel.ile i { height: 32%; right: 9%; }
+.camera-tel.encoche i, .camera-tel.encoche-large i { right: 20%; }
+.camera-tel b { position: absolute; left: 50%; top: 42%; width: 27%; height: 16%; min-height: 2px; transform: translate(-50%, -50%); border-radius: 99px; background: #1a1a1e; }
+
+/* journal de l'iPhone en direct */
+.bascule-journal { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgb(255 255 255 / 5%); }
+.bascule-journal button { font: inherit; font-size: 12px; padding: 3px 10px; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: pointer; }
+.bascule-journal button.actif { background: rgb(255 255 255 / 10%); color: var(--txt, #fff); }
+.journal-iphone { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.barre-journal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.barre-journal input { flex: 1 1 180px; min-width: 0; }
+.puces-journal { display: flex; flex-wrap: wrap; gap: 4px; }
+.puces-journal button { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 10%); background: none; color: var(--dim); cursor: pointer; }
+.puces-journal button.actif { background: var(--bleu, #3478f6); border-color: transparent; color: #fff; }
+.lignes-journal { max-height: none; height: clamp(260px, calc(100vh - 420px), 900px); font-size: 11.5px; line-height: 1.6; }
+.lignes-journal .lj { white-space: pre-wrap; word-break: break-word; }
+.lignes-journal .p { color: #8fb4ff; margin-right: 8px; }
+.lignes-journal .lj.erreur .p, .lignes-journal .lj.faute .p { color: #ff8a80; }
+.lignes-journal .lj.faute { color: #ffb4ab; }
+.lignes-journal .lj.debug { opacity: .7; }
+.pied-journal { font-size: 11.5px; }

@@ -1305,7 +1305,7 @@ async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, o
             corps["op"] = json!("presse_ecrire");
             corps["texte"] = json!(String::from_utf8_lossy(&sortie.stdout));
         }
-        "apps" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
+        "apps" | "icones" | "journal" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
         _ => return Err("outil inconnu".into()),
     }
     etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await
@@ -1440,6 +1440,13 @@ fn montrer_fichier(chemin: String) -> Result<(), String> {
         return Err("chemin refusé".into());
     }
     std::process::Command::new("open").args(["-R", &chemin]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Relance USB automatique d'un iPhone branché qui se vide, sous un seuil de batterie.
+#[tauri::command]
+async fn relance_decharge(etat: tauri::State<'_, Etat>, machine: String, active: bool, seuil: f64) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "relance_decharge", Some(json!({"active": active, "seuil": seuil}))).await
 }
 
 /// Délai sans personne avant de reverrouiller les iPhones d'une machine (0 : jamais).
@@ -1892,7 +1899,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message

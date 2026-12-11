@@ -31,6 +31,7 @@
   },
   "video_defaut": "wda",
   "repos_s": 60,
+  "relance_decharge": { "active": false, "seuil": 30 },
   "reglages_video": {"h264": true, "ips": 60.0, "echelle": null, "debit": 6.0, "qualite": null,
                      "ips_cache": 2.0, "echelle_cache": null, "debit_cache": null},
   "signer_auto": true,

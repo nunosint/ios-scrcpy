@@ -91,6 +91,8 @@ pub struct Chef {
     verrouiller_au_repos: bool,
     /// Délai sans personne avant de reverrouiller (0 : jamais), réglable depuis l'app
     repos: Mutex<Duration>,
+    /// Relance USB automatique d'un iPhone qui se décharge alors qu'il est branché : (active, seuil en %)
+    pub(crate) relance_decharge: Mutex<(bool, f64)>,
     ecart: Duration,
     /// Une seule place pour démarrer ; la valeur est l'heure où elle a été libérée.
     file: tokio::sync::Mutex<Option<Instant>>,
@@ -482,6 +484,10 @@ impl Chef {
             https,
             verrouiller_au_repos: config.get("verrouiller_au_repos").and_then(|v| v.as_bool()).unwrap_or(true),
             repos: Mutex::new(Duration::from_secs_f64(nombre("repos", 60.0))),
+            relance_decharge: Mutex::new((
+                config.pointer("/relance_decharge/active").and_then(|v| v.as_bool()).unwrap_or(false),
+                config.pointer("/relance_decharge/seuil").and_then(|v| v.as_f64()).filter(|v| (1.0..=95.0).contains(v)).unwrap_or(30.0),
+            )),
             ecart: Duration::from_secs_f64(nombre("ecart", 2.0)),
             prioritaires: Default::default(),
             file: tokio::sync::Mutex::new(None),
@@ -1010,6 +1016,7 @@ impl Chef {
             "nouveaux": *self.adoptions.lock().unwrap(),
             "video_defaut": self.video_defaut(),
             "repos_s": self.repos.lock().unwrap().as_secs(),
+            "relance_decharge": json!({"active": self.relance_decharge.lock().unwrap().0, "seuil": self.relance_decharge.lock().unwrap().1}),
             "reglages_video": self.reglages_video(),
             "attente_apple": *self.attente_apple.lock().unwrap(),
             "signer_auto": self.signer_auto(),
@@ -1332,6 +1339,30 @@ impl Chef {
                         *self.repos.lock().unwrap() = Duration::from_secs_f64(sec);
                         self.noter("ferme", &format!("verrouillage au repos : {}", if sec == 0.0 { "jamais".into() } else { format!("{sec} s") }), "");
                         http::repondre(flux, 200, &json!({"repos_s": sec})).await
+                    }
+                    Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/relance_decharge") => {
+                let active = requete.corps.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                let Some(seuil) = requete.corps.get("seuil").and_then(|v| v.as_f64()).filter(|v| (1.0..=95.0).contains(v)) else {
+                    return http::repondre(flux, 400, &json!({"erreur": "seuil invalide (1 à 95 %)"})).await;
+                };
+                let ecrit: Result<()> = async {
+                    let _verrou = self.verrou_config.lock().await;
+                    let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+                    config["relance_decharge"] = json!({"active": active, "seuil": seuil});
+                    let provisoire = self.reglages.config.with_extension("json.nouveau");
+                    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+                    std::fs::rename(&provisoire, &self.reglages.config)?;
+                    Ok(())
+                }
+                .await;
+                match ecrit {
+                    Ok(()) => {
+                        *self.relance_decharge.lock().unwrap() = (active, seuil);
+                        self.noter("ferme", &if active { format!("relance USB automatique d'un iPhone qui se décharge : sous {seuil} %") } else { "relance USB automatique coupée".into() }, "");
+                        http::repondre(flux, 200, &json!({"active": active, "seuil": seuil})).await
                     }
                     Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
                 }

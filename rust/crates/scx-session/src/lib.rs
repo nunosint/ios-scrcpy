@@ -11,6 +11,7 @@ pub mod garde;
 pub mod h264;
 pub mod hevc;
 pub mod installation;
+pub mod journal;
 pub mod maitre;
 pub mod memoire;
 pub mod offre;
