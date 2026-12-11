@@ -1804,6 +1804,11 @@ async fn ecran_placer(
     let position = tauri::LogicalPosition::new(x, y);
     let taille = tauri::LogicalSize::new(l.max(1.0), h.max(1.0));
     if let Some(v) = app.get_webview(VUE_ECRAN) {
+        // la visibilité d'abord : la page de l'iPhone précédent ne doit pas se voir pendant le changement
+        let changer = { let mut a = VISIBLE_ECRAN.lock().unwrap(); let c = *a != voulu; *a = voulu; c };
+        if changer {
+            montrer_vue_ecran(&v, voulu == 2);
+        }
         let changer = { let mut a = URL_ECRAN.lock().unwrap(); let c = *a != url; if c { *a = url.clone(); } c };
         if changer {
             v.navigate(u).map_err(|e| e.to_string())?;
@@ -1815,10 +1820,6 @@ async fn ecran_placer(
             if changer {
                 arrondir_vue_ecran(&v, r);
             }
-        }
-        let changer = { let mut a = VISIBLE_ECRAN.lock().unwrap(); let c = *a != voulu; *a = voulu; c };
-        if changer {
-            montrer_vue_ecran(&v, voulu == 2);
         }
         return Ok(());
     }
