@@ -392,7 +392,7 @@ function nouveauDecodeur() {
   try { decodeur && decodeur.close(); } catch (e) {}
   decodeur = new VideoDecoder({
     output: frame => {
-      compte.sorties++; sortiesTotal++;
+      compte.sorties++; sortiesTotal++; sortiesDecodeur++;
       const envoi = envoiDecodeur.get(frame.timestamp);
       if (envoi !== undefined) {
         envoiDecodeur.delete(frame.timestamp);
@@ -407,7 +407,12 @@ function nouveauDecodeur() {
   });
   decodeur.configure(reglage);
   attenteClef = true;
+  sortiesDecodeur = 0;
 }
+// Images clefs lentes (CoreDevice : l'iPhone n'en donne pas plus d'une toutes les ~1,5 s ; WDA en donne une sur
+// demande, tout de suite) : alors on ne jette plus rien pour en attendre une, chaque attente figeait la carte.
+let delaiClef = 0, sortiesDecodeur = 0;
+const clefsLentes = () => delaiClef > 400;
 function afficherImage(donnees) {
   // Une image à la fois : si la précédente n'est pas encore affichée, on garde seulement la plus récente.
   if (imageEnCours) { imageSuivante = donnees; return; }
@@ -488,13 +493,17 @@ function traiter(type, corps) {
   if (!decodeur) return;
   if (type === 2 || decodeur.state !== 'configured') { nouveauDecodeur(); sortiesTotal = entreesTotal; }
   const clef = type === 0 || type === 2;
+  // le temps que met l'iPhone à répondre à une demande d'image clef (le plus lent des derniers essais compte)
+  if (clef && attenteClef && derniereClef) delaiClef = Math.max(delaiClef * 0.8, performance.now() - derniereClef);
   if (clef) attenteClef = false;
   // En attente d'une image clef (décodeur recréé, erreur…) : WDA n'en envoie que sur demande, on la réclame
   // (sinon la carte restait noire jusqu'à ce qu'un autre spectateur en demande une)
   if (attenteClef) { if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); } return; }
   // Le décodeur n'arrive plus à suivre : tout ce qui est en attente est du passé, qu'il rejouerait
   // en accéléré. On le jette et on redémarre à la prochaine image clef, réclamée à l'iPhone.
-  if (!clef && decodeur.decodeQueueSize > 6) {
+  // Une rafale du réseau (Wi-Fi) dépasse vite 6 : le décodeur la rattrape en quelques ms. Avec des images clefs
+  // lentes, on tolère jusqu'à ~1 s de retard avant de jeter, sinon chaque rafale figeait la carte ~1,5 s.
+  if (!clef && decodeur.decodeQueueSize > (clefsLentes() ? 30 : 6)) {
     compte.sautees++;
     attenteClef = true;
     if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); }
@@ -520,6 +529,9 @@ function vider() {
   const d = decodeur;
   minuteVidage = setTimeout(() => {
     if (d !== decodeur || sortiesTotal >= entreesTotal || !d || d.state !== 'configured' || d.decodeQueueSize > 0) return;
+    // vider oblige à repartir d'une image clef : avec des images clefs lentes, seulement tant que rien n'est sorti
+    // (la carte noire du début), sinon chaque reprise de mouvement attendait ~1,5 s
+    if (clefsLentes() && sortiesDecodeur > 0) return;
     sortiesTotal = entreesTotal;
     d.flush().then(() => {
       attenteClef = true;
