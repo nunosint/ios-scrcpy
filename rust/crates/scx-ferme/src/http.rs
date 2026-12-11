@@ -96,7 +96,7 @@ pub struct Requete {
     pub corps: serde_json::Value,
 }
 
-/// Lit une requête (en-têtes + corps JSON de 10 ko au plus).
+/// Lit une requête (en-têtes + corps JSON de 2 Mo au plus : l'organisation d'un écran d'accueil dépasse 10 ko).
 pub async fn lire_requete(flux: &mut TcpStream) -> Result<Requete> {
     let mut lecteur = BufReader::new(flux);
     let mut ligne = String::new();
@@ -113,7 +113,7 @@ pub async fn lire_requete(flux: &mut TcpStream) -> Result<Requete> {
         if let Some((nom, valeur)) = entete.split_once(':')
             && nom.trim().eq_ignore_ascii_case("content-length")
         {
-            longueur = valeur.trim().parse().unwrap_or(0).min(10_000);
+            longueur = valeur.trim().parse().unwrap_or(0).min(2_000_000);
         }
     }
     let mut corps = vec![0u8; longueur];
