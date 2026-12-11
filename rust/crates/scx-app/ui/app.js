@@ -8,6 +8,13 @@ document.documentElement.classList.toggle("sans-animations", localStorage.getIte
 const WEB = !tauri && !!window.scxWeb;
 // écran de la fiche dans une vue séparée (plus bas : placerVueEcran)
 const VUE_SEPAREE = !!tauri && !WEB;
+// Écran étroit (téléphone, surtout la version web à distance) : barre d'onglets en bas, pages sur une colonne,
+// menus en feuille qui monte du bas
+const ETROIT = matchMedia("(max-width: 760px)");
+const mobile = () => ETROIT.matches;
+// au doigt, le menu d'un iPhone s'ouvre par un appui long : les textes qui disent « clic droit » le disent
+const tactile = matchMedia("(pointer: coarse)").matches;
+
 const vueEcran = { url: "", ouverte: false, cle: "", image: false, coin: -1, attenteCliche: null, depuis: 0, montree: false };
 const ecranFiche = () => document.querySelector(".cadre .place-ecran, .cadre iframe");
 const invoke = (cmd, args) => (tauri ? tauri.core.invoke(cmd, args) : WEB ? window.scxWeb.invoke(cmd, args) : Promise.reject("hors de l'app ios-scrcpy"));
@@ -333,6 +340,7 @@ function rendreNav() {
   if (!WEB) h += lien(`data-vue="assistant" data-etape="${reste ? f.findIndex((x) => !x) : -1}"`, etat.vue === "assistant", ic("fusee"), "Mise en route", reste || undefined, reste > 0);
   h += lien(`data-vue="tutoriels"`, etat.vue === "tutoriels", ic("livre"), "Tutoriels");
   h += lien(`data-vue="parametres" data-onglet-vise="general"`, etat.vue === "parametres" && etat.onglet !== "serveurs", ic("reglages"), "Paramètres");
+  rendreOngletsMobile(aTraiter, pannesNav > 0);
   // Les liens sont redessinés, le fond de l'entrée active est un élément à part qui reste : il glisse sans
   // jamais repartir de zéro, même si la barre est redessinée pendant son mouvement.
   const nav = document.getElementById("nav");
@@ -348,6 +356,27 @@ function rendreNav() {
   Object.assign(fond.style, { top: ou.top + "px", height: ou.height + "px", left: ou.left + "px", width: ou.width + "px", opacity: 1 });
   if (premiere) { fond.offsetHeight; fond.style.transition = ""; }
   navAvant = ou;
+}
+
+// Téléphone : les entrées principales en bas, à portée du pouce (les iPhones sont sur la flotte, les machines
+// en haut de la flotte)
+function rendreOngletsMobile(aTraiter, alerte) {
+  let barre = document.getElementById("onglets-mobile");
+  if (!barre) { barre = document.createElement("div"); barre.id = "onglets-mobile"; barre.setAttribute("role", "navigation"); barre.setAttribute("aria-label", "Pages"); document.body.appendChild(barre); }
+  const o = (attrs, actif, icone, texte, n) =>
+    `<a ${attrs} class="${actif ? "actif" : ""}">${ic(icone)}<span>${esc(texte)}</span>${n ? `<i class="badge ${alerte ? "alerte" : ""}">${n}</i>` : ""}</a>`;
+  const h = o(`data-vue="flotte"`, ["flotte", "tel"].includes(etat.vue), "grille", "Flotte")
+    + o(`data-vue="traiter"`, ["traiter", "arrivee"].includes(etat.vue), "suivi", "Suivi", aTraiter)
+    + o(`data-vue="tutoriels"`, etat.vue === "tutoriels", "livre", "Tutoriels")
+    + o(`data-vue="parametres" data-onglet-vise="general"`, ["parametres", "assistant"].includes(etat.vue), "reglages", "Réglages");
+  if (barre.innerHTML !== h) barre.innerHTML = h;
+}
+// Plusieurs machines : la flotte d'une seule, en puces défilantes sous le titre (la barre de gauche n'est pas là)
+function pucesMachines() {
+  const ms = etat.flotte.filter((m) => m.ok || redemarrage(m) !== null);
+  if (ms.length < 2) return "";
+  const puce = (m, texte, n, actif) => `<a class="puce-machine ${actif ? "actif" : ""}" data-vue="flotte" ${m ? `data-machine="${esc(m)}"` : ""}>${esc(texte)}${n !== undefined ? `<small>${n}</small>` : ""}</a>`;
+  return `<div class="puces-machines">${puce(null, "Toutes", telephones().length, !etat.machine)}${ms.map((m) => puce(m.machine, m.machine, m.ok ? (m.ferme.telephones || []).length : "…", etat.machine === m.machine)).join("")}</div>`;
 }
 
 // ---------------------------------------------------------------- flotte
@@ -518,6 +547,7 @@ function pageFlotte() {
   let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>${esc(machine || "Toute la flotte")}</h1></div><div class="actions-flotte">
     <div class="groupe-affichage"><button class="interrupteur ${etat.directCartes ? "on" : ""}" data-direct-cartes role="switch" aria-checked="${etat.directCartes}" title="L'écran en direct sur chaque carte (ne déverrouille rien)"><i></i>Direct</button><span class="sep"></span>${segmentsFlotte(tels)}${!machine && etat.flotte.filter((m) => m.ok).length > 1 ? `<span class="sep"></span><button class="tri-machines ${grouper() ? "on" : ""}" data-grouper title="${grouper() ? "Mélanger les machines (trié par nom)" : "Ranger par machine"}">${ic("serveur")}Par machine</button>` : ""}</div>
     <div class="duo-verrou"><button class="btn bleu" data-tout-deverrouiller ${prets.length ? "" : "disabled"}>${etat.occupe.tous ? ic("relance", "tourne") : ic("ouvert")}Tout déverrouiller</button><button class="btn bleu carre" data-tout-verrouiller title="Tout verrouiller" aria-label="Tout verrouiller" ${prets.length ? "" : "disabled"}>${etat.occupe.tousV ? ic("relance", "tourne") : ic("cadenas")}</button></div>${pastilleEnCours(machine)}</div></div>`;
+  h += pucesMachines();
   h += bandeaux(machine);
   if (!etat.lu) return h + `<div class="vide">Connexion aux machines…</div>`;
   // fermes en redémarrage : un bloc animé au lieu d'un vide
@@ -595,8 +625,10 @@ function ongletImage() {
 const DELAIS_REPOS = [[30], [60], [120], [300], [600], [1800], [0]];
 const dureeRepos = (s) => (+s === 0 ? "Jamais" : s < 60 ? `${s} s` : `${Math.round(s / 60)} min`);
 function pageParametres() {
-  const onglet = etat.onglet || "general";
-  const onglets = [["general", "Général"], ["image", "Image"], ["serveurs", "Serveurs"], ["apple", "Compte Apple"], ["codes", "Codes"]];
+  // version web : une seule ferme, sans SSH ni trousseau du Mac (serveurs, compte Apple et codes : app du Mac)
+  let onglet = etat.onglet || "general";
+  if (WEB && !["general", "image"].includes(onglet)) onglet = etat.onglet = "general";
+  const onglets = WEB ? [["general", "Général"], ["image", "Image"]] : [["general", "Général"], ["image", "Image"], ["serveurs", "Serveurs"], ["apple", "Compte Apple"], ["codes", "Codes"]];
   // clic droit sur une machine › « Réglages de la machine… » : un onglet de plus, rien que pour elle
   const seule = etat.reglagesMachine && machinesOk().find((m) => m.machine === etat.reglagesMachine);
   if (seule) onglets.push(["machine", seule.machine]);
@@ -712,7 +744,7 @@ function pageArrivee() {
     // signature coupée sur cette ferme : il s'arrête prêt en CoreDevice, la signature se fait à la demande
     if (sansSignature && i > 4) return;
     if (sansSignature && i === 4) {
-      h += `<span class="coche" data-coche="${esc(a.cle)}:${i}"></span><div class="titre-e futur">Prêt en CoreDevice<p class="sous-e">Signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »</p></div><span class="heure"></span>`;
+      h += `<span class="coche" data-coche="${esc(a.cle)}:${i}"></span><div class="titre-e futur">Prêt en CoreDevice<p class="sous-e">${tactile ? "Signature à la demande : appui long sur l'iPhone › « Signer cet iPhone (WDA)… »" : "Signature à la demande : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… »"}</p></div><span class="heure"></span>`;
       return;
     }
     const fait = i < n;
@@ -843,7 +875,8 @@ function teteTel(t) {
     : allume
     ? `<button class="btn" data-g="verrouiller" title="Verrouiller" ${pret && !etat.occupe[cle + "verrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "verrouiller"] ? ic("relance", "tourne") : ic("cadenas")}Verrouiller</button>`
     : `<button class="btn bleu" data-g="deverrouiller" title="Déverrouiller" ${pret && !etat.occupe[cle + "deverrouiller"] ? "" : "disabled"}>${etat.occupe[cle + "deverrouiller"] ? ic("relance", "tourne") : ic("ouvert")}Déverrouiller</button>`;
-  return `<div class="entete entete-tel" data-tauri-drag-region><div class="titre-tel" data-tauri-drag-region>${titre}</div>
+  const retour = `<button class="retour-mobile" data-vue="flotte" ${etat.hautListe?.machine ? `data-machine="${esc(etat.hautListe.machine)}"` : ""} aria-label="Retour à la flotte">${ic("chevron")}</button>`;
+  return `<div class="entete entete-tel" data-tauri-drag-region>${retour}<div class="titre-tel" data-tauri-drag-region>${titre}</div>
     <div class="actions-flotte">${boutonSigner(t)}<div class="groupe-affichage">${selecteurTel(t)}</div>${verrou}${pastilleEnCours(t.machine)}</div></div>`;
 }
 function gaucheTel(t) {
@@ -961,7 +994,7 @@ function droiteTel(t) {
       ${tuile("Santé", m.sante != null ? m.sante + " %" : "—", m.sante != null && m.sante < 80 ? "warn" : "")}
       ${tuile("Stockage libre", inf.stockage_libre_go != null ? Math.round(inf.stockage_libre_go) + " Go" : "—")}
     </div>
-    <div class="onglets-tel">${ONGLETS_TEL.map(([k, icone, texte]) => `<button class="${k === onglet ? "actif" : ""}" data-onglet-tel="${k}">${ic(icone)}${texte}</button>`).join("")}</div>
+    <div class="onglets-tel">${ONGLETS_TEL.map(([k, icone, texte]) => `<button class="${k === onglet ? "actif" : ""}" data-onglet-tel="${k}">${ic(icone)}${texte.replace(" installées", `<span class="sauf-mobile"> installées</span>`)}</button>`).join("")}</div>
     <div class="corps-tel ${["outils", "tests"].includes(onglet) ? "" : "panneau"}" data-onglet="${onglet}">${corps}</div>`;
 }
 
@@ -1216,7 +1249,7 @@ function panneauNouveaux(seule) {
   const ligne = (titre, texte, cle, attr, defaut = true) => `<div class="pref"><div><b>${titre}</b><p>${texte}</p>${fermes.length > 1 ? `<div class="puces-machines">${fermes.map((m) => `<span class="puce-machine">${esc(m.machine)}${interrupteurFerme(m, cle, attr, defaut)}</span>`).join("")}</div>` : ""}</div>${fermes.length === 1 ? interrupteurFerme(fermes[0], cle, attr, defaut) : ""}</div>`;
   return `<div class="titre-section">Quand un nouvel iPhone est branché</div><div class="panneau prefs">
     ${ligne("Activer le mode développeur", "À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». Seulement sur un iPhone sans code ; sinon l'option apparaît dans Réglages.", "mode_dev_auto", "data-mode-dev-auto")}
-    ${ligne("Signer automatiquement", "Inscrit au compte Apple et WDA signé d'office. Coupé : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».", "signer_auto", "data-signer-auto")}</div>
+    ${ligne("Signer automatiquement", tactile ? "Inscrit au compte Apple et WDA signé d'office. Coupé : appui long sur l'iPhone › « Signer cet iPhone (WDA)… »." : "Inscrit au compte Apple et WDA signé d'office. Coupé : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».", "signer_auto", "data-signer-auto")}</div>
     <div class="titre-section">Quand un iPhone est débranché</div><div class="panneau prefs">
     ${ligne("Le retirer automatiquement", "Après 10 min hors de l'USB, la ferme l'oublie (rien n'est effacé sur l'iPhone). Les 10 min laissent passer un redémarrage. Rebranché, il revient comme un nouvel iPhone. Sinon : clic droit sur la machine › « Retirer les iPhones débranchés ».", "oublier_debranches", "data-oublier-debranches", false)}</div>`;
 }
@@ -1788,6 +1821,7 @@ function aller(vue, extra = {}) {
     const ici = pageActuelle(), la = { vue, machine: extra.machine ?? null, tel: extra.tel ?? null };
     if (ici.vue && (ici.vue !== la.vue || ici.machine !== la.machine || ici.tel !== la.tel)) {
       historique.avant.push(ici); if (historique.avant.length > 50) historique.avant.shift();
+      if (WEB) history.pushState({ scx: true }, ""); // retour du navigateur (geste du téléphone) = page précédente
       historique.apres.length = 0;
     }
   }
@@ -2273,7 +2307,31 @@ document.addEventListener("dblclick", (e) => {
 // Clic droit sur la fenêtre pas au premier plan : macOS ne lui envoie pas les mouvements de la souris, le
 // survol du menu restait figé sur sa première ligne. L'app passe au premier plan pour que le menu suive.
 const premierPlan = () => { if (!document.hasFocus()) tauri?.window?.getCurrentWindow?.().setFocus().catch(() => {}); };
+// Version web : le retour du navigateur (bouton ou geste de bord du téléphone) revient à la page d'avant
+if (WEB) addEventListener("popstate", () => { if (historique.avant.length) naviguer(-1); });
+// Écran tactile : un appui long sur une carte (ou une ligne d'iPhone) ouvre son menu, comme le clic droit.
+// iOS ne donne pas de « contextmenu » au doigt ; ailleurs le menu du navigateur est évité (l'image de la carte).
+let appuiLong = null;
+document.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "touch") return;
+  const carte = e.target.closest(".tel[data-tel], nav .tel-nav[data-tel]");
+  if (!carte) return;
+  clearTimeout(appuiLong?.minute);
+  appuiLong = { x: e.clientX, y: e.clientY, fait: false };
+  appuiLong.minute = setTimeout(() => {
+    appuiLong.fait = true;
+    navigator.vibrate?.(10);
+    ouvrirMenu(appuiLong.x, appuiLong.y, trouverTel(carte.dataset.m, carte.dataset.tel));
+  }, 480);
+});
+document.addEventListener("pointermove", (e) => {
+  if (appuiLong && !appuiLong.fait && Math.hypot(e.clientX - appuiLong.x, e.clientY - appuiLong.y) > 10) { clearTimeout(appuiLong.minute); appuiLong = null; }
+});
+for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, () => { if (appuiLong && !appuiLong.fait) { clearTimeout(appuiLong.minute); appuiLong = null; } });
+// le clic qui suit un appui long n'ouvre pas la fiche
+document.addEventListener("click", (e) => { if (appuiLong?.fait) { appuiLong = null; e.stopPropagation(); e.preventDefault(); } }, true);
 document.addEventListener("contextmenu", (e) => {
+  if (appuiLong) { e.preventDefault(); return; }
   if (e.target.closest("input, textarea, .selectionnable")) return;
   e.preventDefault();
   premierPlan();
@@ -2536,6 +2594,17 @@ async function videoFlotte(mode) {
 }
 // Place un menu près du clic : dans la fenêtre, au-dessus du clic s'il n'y a pas la place en dessous
 function placerMenu(menu, x, y) {
+  if (mobile()) {
+    // feuille posée en bas, sur toute la largeur : facile à atteindre au pouce, jamais coupée par l'écran
+    menu.classList.add("feuille");
+    Object.assign(menu.style, { left: "", top: "", maxHeight: "", transformOrigin: "bottom" });
+    if (!document.querySelector(".fond-feuille")) {
+      const f = document.createElement("div"); f.className = "fond-feuille";
+      f.addEventListener("click", () => fermerMenu());
+      document.body.appendChild(f);
+    }
+    return;
+  }
   const marge = 10;
   menu.style.maxHeight = innerHeight - 2 * marge + "px";
   const r = menu.getBoundingClientRect();
@@ -2547,6 +2616,7 @@ function placerMenu(menu, x, y) {
 }
 function fermerMenu() {
   const m = document.querySelector(".menu-ctx:not(.sortie)");
+  document.querySelector(".fond-feuille")?.remove();
   if (!m) return;
   m.classList.add("sortie");
   if (!pref("animations")) return m.remove();
@@ -2561,7 +2631,7 @@ async function copierIcones(t) {
     const r = await invoke("icones_lire", { machine: t.machine, tel: t.nom });
     if (!r?.plist) throw new Error("rien reçu de l'iPhone");
     localStorage.setItem("iconesCopiees", JSON.stringify({ plist: r.plist, de: t.nom, cle: t.machine + "/" + t.nom, quand: Date.now() }));
-    toast(`Écran d'accueil de ${t.nom} copié : clic droit sur un autre iPhone › Coller`);
+    toast(tactile ? `Écran d'accueil de ${t.nom} copié : appui long sur un autre iPhone › Coller` : `Écran d'accueil de ${t.nom} copié : clic droit sur un autre iPhone › Coller`);
   } catch (err) { toast(String(err), 6000); }
 }
 async function collerIcones(t) {

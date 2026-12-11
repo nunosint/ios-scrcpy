@@ -1132,5 +1132,10 @@
  "Écran d'accueil de ${…} copié : clic droit sur un autre iPhone › Coller": "${…}'s home screen copied: right-click another iPhone › Paste",
  "${…} : rangement comme ${…}…": "${…}: arranging like ${…}…",
  "${…} rangé comme ${…}. Les apps qu'il n'a pas sont ignorées.": "${…} arranged like ${…}. Apps it doesn't have are skipped.",
- "rien reçu de l'iPhone": "nothing received from the iPhone"
+ "rien reçu de l'iPhone": "nothing received from the iPhone",
+ "Signature à la demande : appui long sur l'iPhone › « Signer cet iPhone (WDA)… »": "Signing on demand: long-press the iPhone › “Sign this iPhone (WDA)…”",
+ "Inscrit au compte Apple et WDA signé d'office. Coupé : appui long sur l'iPhone › « Signer cet iPhone (WDA)… ».": "Registered with the Apple account and WDA signed automatically. Off: long-press the iPhone › “Sign this iPhone (WDA)…”.",
+ "Écran d'accueil de {0} copié : appui long sur un autre iPhone › Coller": "{0}'s home screen copied: long-press another iPhone › Paste",
+ "Flotte": "Fleet",
+ "Toutes": "All"
 }
