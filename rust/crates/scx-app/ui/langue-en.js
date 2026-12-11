@@ -1123,7 +1123,7 @@ window.TRADUCTION_EN = {
 "cet iPhone n'attend pas « Se fier »": "this iPhone isn't waiting for « Trust »",
 "En attente de l'iPhone": "Waiting for the iPhone",
 "Sa machine ne le liste pas pour l'instant : elle redémarre, ou l'iPhone est débranché. Cette page reprend dès qu'il réapparaît.": "Its machine doesn't list it right now: it's restarting, or the iPhone is unplugged. This page picks up as soon as it reappears.",
-"« Ne pas se fier » a été touché. Clique « Redemander « Se fier » » : la machine coupe et rétablit l'iPhone sur l'USB, et la question réapparaît. Puis touche « Se fier » sur l'iPhone déverrouillé.": "« Don't Trust » was tapped. Click « Ask « Trust » again »: the machine cuts and restores the iPhone's USB, and the question comes back. Then tap « Trust » on the unlocked iPhone.",
-"« Ne pas se fier » touché": "« Don't Trust » tapped",
-"« Se fier » redemandé : l'iPhone quitte l'USB quelques secondes puis la question réapparaît (iPhone déverrouillé)": "« Trust » asked again: the iPhone leaves USB for a few seconds, then the question comes back (iPhone unlocked)"
+"« Se fier » redemandé : l'iPhone quitte l'USB quelques secondes puis la question réapparaît (iPhone déverrouillé)": "« Trust » asked again: the iPhone leaves USB for a few seconds, then the question comes back (iPhone unlocked)",
+"« Ne pas se fier » a été touché. La question revient toute seule dans quelques secondes (la machine coupe et rétablit l'iPhone sur l'USB) : touche alors « Se fier » sur l'iPhone déverrouillé.": "« Don't Trust » was tapped. The question comes back by itself in a few seconds (the machine cuts and restores the iPhone's USB): then tap « Trust » on the unlocked iPhone.",
+"« Ne pas se fier » touché · nouvelle demande automatique": "« Don't Trust » tapped · asking again automatically"
 };

@@ -746,14 +746,14 @@ function carteEnCours(a, i) {
   if (a.adoption) {
     const t = a.adoption.texte || "";
     const refuse = a.adoption.refus === true || /Ne pas se fier/.test(t);
-    const aide = refuse ? "« Ne pas se fier » a été touché. Clique « Redemander « Se fier » » : la machine coupe et rétablit l'iPhone sur l'USB, et la question réapparaît. Puis touche « Se fier » sur l'iPhone déverrouillé."
+    const aide = refuse ? "« Ne pas se fier » a été touché. La question revient toute seule dans quelques secondes (la machine coupe et rétablit l'iPhone sur l'USB) : touche alors « Se fier » sur l'iPhone déverrouillé."
       : /Se fier/.test(t) && !/touché/.test(t) ? "Déverrouille l'iPhone, touche « Se fier » puis tape son code."
       : /mode développeur/.test(t) && /à distance/.test(t) ? "L'iPhone redémarre tout seul. Ensuite : déverrouille-le, confirme « Activer » et tape le code."
       : /mode développeur/.test(t) && !/activé/.test(t) ? "Réglages › Confidentialité et sécurité › Mode développeur. L'iPhone redémarre, puis confirme « Activer »."
       : "Image développeur et réglages : rien à faire.";
     // absent de l'USB : redémarrage (il revient en moins d'une minute) ou débranché (arrivée arrêtée à 90 s)
     const abs = a.adoption.absent;
-    const pied = refuse && !abs ? `<span class="warn-t">« Ne pas se fier » touché</span>` : abs ? `<span class="warn-t">plus sur l'USB depuis ${abs} s : redémarrage en cours ou débranché ? Arrêt à 90 s s'il ne revient pas</span>` : `<span>${esc(t)}</span>`;
+    const pied = refuse && !abs ? `<span class="warn-t">« Ne pas se fier » touché · nouvelle demande automatique</span>` : abs ? `<span class="warn-t">plus sur l'USB depuis ${abs} s : redémarrage en cours ou débranché ? Arrêt à 90 s s'il ne revient pas</span>` : `<span>${esc(t)}</span>`;
     // « Se fier » fermé ou parti avec le verrouillage : le bouton refait apparaître la question sur l'iPhone
     const renvoi = /Se fier/.test(t) && !/touché/.test(t) && !abs ? `<button class="btn petit" data-redemander-confiance="${esc(a.cle)}">${ic("relance")}Redemander « Se fier »</button>` : "";
     return `<div class="encours"><b>${esc(ETAPES[i][0])}</b><p>${esc(aide)}</p><div class="defile"></div><div class="pied">${pied}${renvoi}</div></div>`;

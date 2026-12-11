@@ -116,7 +116,7 @@ impl Iphone {
                 }
                 Err(IdeviceError::PasswordProtected) => "déverrouille l'iPhone : « Se fier » n'apparaît que déverrouillé",
                 // iOS garde ce refus pour cet ordinateur : il ne repose la question qu'au prochain branchement
-                Err(IdeviceError::UserDeniedPairing) => "refus « Ne pas se fier » gardé par l'iPhone : « Redemander « Se fier » » dans l'app (ou rebrancher le câble)",
+                Err(IdeviceError::UserDeniedPairing) => "« Ne pas se fier » touché : la question est reposée toute seule dans 10 s",
                 Err(e) => return Err(e.into()),
             };
             if message != dernier {
