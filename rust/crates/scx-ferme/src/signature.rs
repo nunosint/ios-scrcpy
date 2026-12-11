@@ -14,6 +14,34 @@ const RONDE: Duration = Duration::from_secs(60);
 const PAS_APPLE: Duration = Duration::from_secs(60);
 
 static SUIVIS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// iPhones déjà inscrits au compte Apple (clé → date d'inscription, unix), relus toutes les 5 min : un iPhone
+/// inscrit depuis une autre machine (signé sur le Mac puis branché ici) est « en cours », pas « à signer ».
+static INSCRITS: Mutex<Option<(Instant, std::collections::HashMap<String, u64>)>> = Mutex::new(None);
+
+async fn inscrits_chez_apple() -> std::collections::HashMap<String, u64> {
+    if let Some((quand, l)) = INSCRITS.lock().unwrap().as_ref()
+        && quand.elapsed() < Duration::from_secs(300)
+    {
+        return l.clone();
+    }
+    let lu = async {
+        let apple = scx_apple::Apple::depuis_config()?;
+        anyhow::Ok(apple.appareils().await?)
+    };
+    let Ok(Ok(appareils)) = tokio::time::timeout(Duration::from_secs(20), lu).await else {
+        return INSCRITS.lock().unwrap().as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+    };
+    let l: std::collections::HashMap<String, u64> = appareils
+        .iter()
+        .filter(|a| a.etat != "DISABLED")
+        .map(|a| {
+            let quand = chrono::DateTime::parse_from_str(&a.ajoute, "%Y-%m-%dT%H:%M:%S%.f%z").map(|d| d.timestamp().max(0) as u64).unwrap_or(0);
+            (cle_de(&a.udid), quand)
+        })
+        .collect();
+    *INSCRITS.lock().unwrap() = Some((Instant::now(), l.clone()));
+    l
+}
 
 /// iPhones (clés) que le profil de wda.ipa couvre ; relu seulement quand le fichier change. None : illisible.
 pub(crate) fn couverts(chef: &Chef) -> Option<HashSet<String>> {
@@ -58,11 +86,24 @@ pub async fn examiner(chef: &Arc<Chef>) {
     let tels: Vec<_> = chef.telephones.lock().unwrap().clone();
     let avant_demandes = chef.a_signer.lock().unwrap().len();
     let absents = hors_profil(tels.iter().map(|t| t.cle.as_str()), &couverts);
+    let inscrits = if absents.is_empty() { Default::default() } else { inscrits_chez_apple().await };
     for t in tels {
         if !absents.contains(&t.cle) {
             chef.attente_apple.lock().unwrap().remove(&t.cle);
             chef.a_signer.lock().unwrap().remove(&t.cle);
             continue;
+        }
+        // déjà inscrit chez Apple (signature demandée ici avant, ou depuis une autre machine) : en cours, depuis
+        // la date d'inscription chez Apple, jamais remis à « Signer »
+        if let Some(&quand) = inscrits.get(&t.cle) {
+            let mut a = chef.a_signer.lock().unwrap();
+            let d = a.entry(t.cle.clone()).or_insert(if quand > 0 { quand } else { u64::MAX });
+            if quand > 0 && quand < *d {
+                *d = quand;
+            }
+            if *d == u64::MAX {
+                *d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            }
         }
         // « signer_auto » coupé : seulement ceux qu'on a demandé de signer (ou déjà en cours chez Apple)
         if !chef.signer_auto()
