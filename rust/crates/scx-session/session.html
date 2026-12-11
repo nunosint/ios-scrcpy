@@ -25,6 +25,18 @@
            font: inherit; cursor: pointer; }
   button:hover { background: #3a3a3c; }
   .poignee { padding: 5px 8px; color: #888; cursor: move; }
+  /* Caméra avant dessinée sur l'écran (?camera=ile|encoche|encoche-large) : Dynamic Island ou encoche, à la place
+     et à la taille du vrai modèle ; posée sur l'image, sans gêner les gestes. */
+  #camera { position: fixed; z-index: 1; pointer-events: none; background: #000; transform: translateX(-50%); }
+  #camera.ile { border-radius: 999px; }
+  #camera.encoche, #camera.encoche-large { border-radius: 0 0 var(--r) var(--r); }
+  #camera.encoche::before, #camera.encoche::after, #camera.encoche-large::before, #camera.encoche-large::after {
+    content: ""; position: absolute; top: 0; width: var(--c); height: var(--c); }
+  #camera.encoche::before, #camera.encoche-large::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--c) - .5px), #000 var(--c)); }
+  #camera.encoche::after, #camera.encoche-large::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--c) - .5px), #000 var(--c)); }
+  #camera i { position: absolute; top: 50%; transform: translateY(-50%); border-radius: 50%;
+              background: radial-gradient(circle at 38% 35%, #2c3a58 0 16%, #0e1118 45%, #000 75%); box-shadow: 0 0 0 1px #15161b; }
+  #camera b { position: absolute; left: 50%; transform: translate(-50%, -50%); border-radius: 99px; background: #1a1a1e; }
   html.integre .haut, html.integre #etat, html.integre #stats, html.integre #infos, html.integre #bandeau { display: none !important; }
   #etat { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 90%; z-index: 3;
           background: rgba(20,20,22,.9); padding: 6px 10px; border-radius: 8px; pointer-events: none; }
@@ -107,6 +119,37 @@ if (JETON_ADRESSE) {
 }
 if (INTEGRE) {
   document.documentElement.classList.add('integre');
+  // la caméra avant du modèle, posée sur l'écran : proportions en points Apple, rapportées à la largeur de l'écran
+  const forme = new URLSearchParams(location.search).get('camera');
+  const FORMES = {
+    ile: { l: 126 / 393, h: 37 / 393, haut: 11 / 393 },           // Dynamic Island : 14 Pro et après
+    encoche: { l: 162 / 390, h: 33 / 390, haut: 0 },              // 13, 14, 16e
+    'encoche-large': { l: 209 / 375, h: 30 / 375, haut: 0 },       // X à 12
+  };
+  if (FORMES[forme]) addEventListener('DOMContentLoaded', () => {
+    const f = FORMES[forme], el = document.createElement('div'), toile = document.getElementById('ecran');
+    el.id = 'camera'; el.className = forme;
+    el.innerHTML = forme === 'ile' ? '<i></i>' : '<b></b><i></i>';
+    document.body.appendChild(el);
+    const placer = () => {
+      // la place réelle de l'image dans le canvas (object-fit: contain)
+      const r = toile.getBoundingClientRect(), ratio = (toile.width / toile.height) || (r.width / r.height);
+      const lw = Math.min(r.width, r.height * ratio), lh = lw / ratio, x = r.left + (r.width - lw) / 2, y = r.top + (r.height - lh) / 2;
+      const L = lw * f.l, H = lw * f.h;
+      Object.assign(el.style, { left: `${x + lw / 2}px`, top: `${y + lw * f.haut}px`, width: `${L}px`, height: `${H}px` });
+      el.style.setProperty('--r', `${H * 0.62}px`);  // les variables CSS ne passent pas par Object.assign
+      el.style.setProperty('--c', `${H * 0.24}px`);
+      const lentille = el.querySelector('i'), d = forme === 'ile' ? H * 0.32 : H * 0.3;
+      Object.assign(lentille.style, { width: `${d}px`, height: `${d}px`, right: forme === 'ile' ? `${H * 0.34}px` : `${L * 0.2}px` });
+      const hp = el.querySelector('b');
+      if (hp) Object.assign(hp.style, { width: `${L * 0.27}px`, height: `${Math.max(2, H * 0.16)}px`, top: `${H * 0.42}px` });
+    };
+    placer();
+    new ResizeObserver(placer).observe(toile);
+    addEventListener('resize', placer);
+    // le canvas prend la taille de la vidéo à la première image : la proportion change
+    new MutationObserver(placer).observe(toile, { attributes: true, attributeFilter: ['width', 'height'] });
+  });
   document.addEventListener('contextmenu', (e) => e.preventDefault());
   // Vignette de la flotte : le clic droit ouvre le menu de l'iPhone dans l'app (pas « Accueil » comme sur la fiche)
   if (new URLSearchParams(location.search).has('apercu')) document.addEventListener('contextmenu', (e) => {

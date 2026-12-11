@@ -486,7 +486,7 @@ function carteTel(t) {
   const v = etat.vignettes[cle];
   const pret = t.etat === "prêt";
   // Éteint : d'après la capture de WDA (juste), pas d'après la mesure du direct (se trompait sur un écran figé)
-  const direct = pret && etat.directCartes && etat.directs[cle] ? etat.directs[cle] + "&apercu" : "";
+  const direct = pret && etat.directCartes && etat.directs[cle] ? etat.directs[cle] + "&apercu" + paramCamera(t) : "";
   // Le direct noir dit aussi « éteint » : la capture de WDA peut rendre l'ancienne image (couleurs) écran éteint
   const eteint = !!((v && v.sombre) || (direct && etat.sombreDirect[cle] === true)) && !(Date.now() - (etat.allumeA[cle] || 0) < 8000);
   const voileEteint = `<span class="eteint">${ic("cadenas")}<b>Écran éteint</b><small>${esc(details(t))}</small></span>`;
@@ -887,7 +887,7 @@ function teteTel(t) {
 function gaucheTel(t) {
   const cle = t.machine + "/" + t.nom;
   const pret = t.etat === "prêt";
-  const url = etat.directs[cle];
+  const url = etat.directs[cle] ? etat.directs[cle] + paramCamera(t) : etat.directs[cle];
   // dans l'app : une place vide, la vue séparée de l'écran est posée dessus (placerVueEcran)
   const ecran = pret && url ? (VUE_SEPAREE ? `<div class="place-ecran" data-url="${esc(url)}"></div>` : `<iframe src="${esc(url)}" allow="autoplay" data-url="${esc(url)}"></iframe>`)
     : ["démarrage", "en file"].includes(t.etat) ? `<div class="rien">${suiviDemarrage(t)}</div>`
@@ -903,6 +903,17 @@ function gaucheTel(t) {
   const face = home ? `<i class="ecouteur"></i><button class="home-tel" data-home-tel title="Accueil (double clic : apps ouvertes)" aria-label="Accueil" ${pret ? "" : "disabled"}></button>` : "";
   return `<div class="cadre ${home ? "a-home" : ""}" style="--coin:${coin.toFixed(4)}" data-cle="${esc(cle)}" data-url="${esc(url || "")}">${face}${lat("vol-plus", "bouton", "Volume +", "volumeUp")}${lat("vol-moins", "bouton", "Volume −", "volumeDown")}${lat("lateral", "verrouiller", "Bouton latéral : verrouiller")}<div class="vitre">${ecran}${pret && url && etat.cliches[cle] ? `<img class="cliche" src="${etat.cliches[cle]}" alt="" draggable="false">` : ""}<div class="voile" ${pret && url ? "" : "hidden"}><span class="rond-attente"></span><span class="texte">Connexion à l'écran…</span></div><div class="panne" hidden>${ic("alerte")}<b></b><p></p><button class="btn" data-reessayer>Réessayer</button></div><div class="eteint-direct" hidden>${ic("cadenas")}<b>Écran éteint</b><p>L'iPhone est en veille. Allume-le pour voir son écran.</p><button class="btn" data-g="deverrouiller">${ic("ouvert")}Déverrouiller</button></div></div></div>
     <div class="boutons-tel">${b("bouton", "apps", "Apps (sélecteur)", "apps")}${b("bouton", "maison", "Accueil", "accueil")}${etat.sombre[cle] === false ? b("verrouiller", "cadenas", "Verrouiller") : b("deverrouiller", "ouvert", "Déverrouiller")}</div>`;
+}
+// La caméra avant à dessiner sur l'écran, selon le modèle (le direct la pose sur l'image) : Dynamic Island, encoche
+// étroite (13, 14, 16e) ou large (X à 12) ; rien pour un iPhone à bouton home (l'objectif est sur le cadre)
+function paramCamera(t) {
+  const m = /^iPhone(\d+),(\d+)$/.exec((t.mesures || {}).modele || "");
+  if (!m || aBoutonHome(m[0])) return "";
+  const [maj, min] = [+m[1], +m[2]];
+  const forme = (maj === 15 && min >= 2 && min <= 5) || maj === 16 || (maj === 17 && min !== 5) || maj >= 18 ? "ile"
+    : (maj === 14 && [2, 3, 4, 5, 7, 8].includes(min)) || (maj === 17 && min === 5) ? "encoche"
+    : maj >= 10 && maj <= 13 ? "encoche-large" : "";
+  return forme ? `&camera=${forme}` : "";
 }
 // iPhone à bouton home et Touch ID d'après son modèle : 5s à 8 Plus, SE 1re à 3e génération (iPhone10,3/10,6 : X)
 function aBoutonHome(mod) {
@@ -1642,7 +1653,7 @@ function rendre() {
   if (etat.vue === "tel") {
     const t = trouverTel(etat.machine, etat.tel);
     const cadre = page.querySelector(".cadre");
-    if (t && cadre && cadre.dataset.cle === t.machine + "/" + t.nom && cadre.dataset.url === (etat.directs[t.machine + "/" + t.nom] || "")) {
+    if (t && cadre && cadre.dataset.cle === t.machine + "/" + t.nom && cadre.dataset.url === (etat.directs[t.machine + "/" + t.nom] ? etat.directs[t.machine + "/" + t.nom] + paramCamera(t) : "")) {
       page.querySelector(".boutons-tel").outerHTML = gaucheTel(t).match(/<div class="boutons-tel">[\s\S]*?<\/div>/)[0];
       const tete = document.getElementById("tete-tel");
       if (tete) { const neuf = teteTel(t); if (tete.dataset.html !== neuf) { tete.innerHTML = neuf; tete.dataset.html = neuf; } }
