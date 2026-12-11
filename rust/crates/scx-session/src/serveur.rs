@@ -33,6 +33,12 @@ pub async fn ecouter(ecoute: &str, port: u16) -> Result<(tokio::net::TcpListener
 pub async fn servir(ecouteur: tokio::net::TcpListener, s: Arc<Session>) -> Result<()> {
     let port = ecouteur.local_addr()?.port();
     let app = Router::new().fallback(principal).with_state(Etat { s, port });
+    // TCP_NODELAY, comme octo : chaque image part tout de suite (Nagle retenait les petits paquets jusqu'à
+    // l'accusé de réception du précédent : images en rafales, puis des trous)
+    use axum::serve::ListenerExt;
+    let ecouteur = ecouteur.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     axum::serve(ecouteur, app).await?;
     Ok(())
 }

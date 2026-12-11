@@ -229,26 +229,37 @@ function moteurVideo(api) {
   const compte = { recues: 0, decodees: 0, sorties: 0, dessinees: 0, sautees: 0, clefs: 0 };
   let codec = '', derniereClef = 0, nouvellesImages = 0;
   const envoiDecodeur = new Map();
-  let retardDec = { total: 0, n: 0, max: 0 };
+  let retardDec = { total: 0, n: 0, max: 0 }, dessinMs = { total: 0, n: 0, max: 0 };
   const signaler = (texte) => api.envoyer({ signal: texte });
   // Écran éteint ? Mesuré au plus toutes les 0,7 s sur l'image dessinée, réduite à 8×16. Noir confirmé avant de
   // le dire (une image noire de passage ne suffit pas) ; allumé dit tout de suite.
   const echantillon = api.toile(8, 16);
   const echCtx = echantillon.getContext('2d', { willReadFrequently: true });
-  let sombreAvant = null, mesureT = 0, minuteNoir = null;
+  let sombreAvant = null, mesureT = 0, minuteNoir = null, minuteFlux = null, minuteLecture = null, dessineesTotal = 0, dernierClair = null;
   const direSombre = (sombre) => { if (sombre !== sombreAvant) { sombreAvant = sombre; api.envoyer({ sombre }); } };
   function mesurerSombre(source, l, h) {
-  // Une mesure toutes les 0,7 s, sauf pendant un doute (noir en attente, ou déjà dit noir) : là, chaque image
-  // compte. Sinon, au déverrouillage, la dernière image mesurée était noire, les claires qui suivaient étaient
-  // sautées, l'écran d'accueil figé n'envoyait plus rien et la vignette disait « éteint ».
-  if (!api.integre || (!minuteNoir && sombreAvant !== true && performance.now() - mesureT < 700)) return;
-  mesureT = performance.now();
+  // L'image est copiée en 8×16 à chaque fois (dessin seul, sans relecture) ; la relecture des pixels se fait au plus
+  // toutes les 0,7 s, sauf pendant un doute (noir en attente, ou déjà dit noir), où chaque image compte. Une image
+  // sautée est relue 0,4 s plus tard si rien ne l'a suivie : la dernière image avant que l'écran s'éteigne (CoreDevice
+  // se tait ensuite) est toujours mesurée. Avant, elle pouvait tomber dans les 0,7 s et la carte restait noire sans
+  // jamais dire « éteint ».
+  if (!api.integre) return;
   try {
     echCtx.fillStyle = '#000'; echCtx.fillRect(0, 0, 8, 16);
     echCtx.drawImage(source, 0, 0, l, h);
+  } catch (e) { return; }
+  clearTimeout(minuteLecture);
+  if (!minuteNoir && sombreAvant !== true && performance.now() - mesureT < 700) { minuteLecture = setTimeout(lireSombre, 400); return; }
+  lireSombre();
+}
+function lireSombre() {
+  minuteLecture = null;
+  mesureT = performance.now();
+  try {
     const d = echCtx.getImageData(0, 0, 8, 16).data; let max = 0;
     for (let k = 0; k < d.length; k += 4) max = Math.max(max, d[k], d[k + 1], d[k + 2]);
     // noir : dit seulement si aucune image claire n'arrive dans les 1,5 s (WDA n'envoie rien quand l'écran est figé)
+    dernierClair = max >= 14;
     if (max >= 14) { clearTimeout(minuteNoir); minuteNoir = null; direSombre(false); }
     else if (!minuteNoir && sombreAvant !== true) minuteNoir = setTimeout(() => { minuteNoir = null; direSombre(true); }, 1500);
   } catch (e) {}
@@ -258,7 +269,7 @@ function moteurVideo(api) {
   function premiereImage() { if (!imageDite) { imageDite = true; api.envoyer({ premiere: true }); } }
   function annoncerTaille(l, h) { const k = l + 'x' + h; if (k !== derniereTaille) { derniereTaille = k; api.envoyer({ taille: [l, h] }); } }
   function dessiner(source, l, h) {
-    compte.dessinees++;
+    compte.dessinees++; dessineesTotal++;
     if (ecran.width !== l || ecran.height !== h) { ecran.width = l; ecran.height = h; }
     ctx.drawImage(source, 0, 0, l, h);
     mesurerSombre(source, 8, 16);
@@ -397,7 +408,7 @@ function rognageMesure(frame, utileL, utileH) {
       const sl = r ? r[0] : utileL, sh = r ? r[1] : utileH;
       ctx.drawImage(frame, 0, 0, frame.displayWidth * ecran.width / sl, frame.displayHeight * ecran.height / sh);
       mesurerSombre(frame, frame.displayWidth * 8 / sl, frame.displayHeight * 16 / sh);
-      compte.dessinees++; nouvellesImages++; premiereImage();
+      compte.dessinees++; dessineesTotal++; nouvellesImages++; premiereImage();
       annoncerTaille(ecran.width, ecran.height);
     } else dessiner(frame, frame.displayWidth, frame.displayHeight);
   }
@@ -418,7 +429,9 @@ function rognageMesure(frame, utileL, utileH) {
           retardDec.total += d; retardDec.n++; retardDec.max = Math.max(retardDec.max, d);
         }
         // Jamais de dessin sauté : ne rien dessiner fige l'écran, puis tout est rejoué d'un coup.
+        const t0 = performance.now();
         afficherFrame(frame);
+        const dt = performance.now() - t0; dessinMs.total += dt; dessinMs.n++; dessinMs.max = Math.max(dessinMs.max, dt);
         frame.close();
       },
       error: e => { api.envoyer({ dire: 'Décodage : ' + e.message }); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
@@ -471,7 +484,7 @@ function rognageMesure(frame, utileL, utileH) {
     if (attenteClef) { demanderClef(); return; }
     // Drop-when-behind, comme octo : au-delà de 20 images en file (6 si l'iPhone redonne une image clef tout de
     // suite), tout ce qui attend est du passé ; on repart de la prochaine image clef, réclamée à l'iPhone.
-    if (!clef && decodeur.decodeQueueSize > (clefsLentes() ? 20 : 6)) {
+    if (!clef && decodeur.decodeQueueSize > 20) {
       compte.sautees++;
       attenteClef = true;
       demanderClef();
@@ -506,8 +519,11 @@ function rognageMesure(frame, utileL, utileH) {
   // Flux ouvert : aucune image 3 s après, écran éteint (CoreDevice et QuickTime se taisent iPhone verrouillé)
   function fluxOuvert() {
     if (!api.integre) return;
-    const vues = compte.dessinees;
-    clearTimeout(minuteNoir); minuteNoir = setTimeout(() => { minuteNoir = null; if (compte.dessinees === vues) direSombre(true); }, 3000);
+    // minuterie à part (elle reprenait celle de l'image noire, qui ne repartait plus) et compteur jamais remis à zéro
+    // (celui du suivi l'est chaque seconde) : aucune image, ou la dernière noire (l'image clef gardée par le serveur
+    // d'un écran éteint), c'est éteint
+    const vues = dessineesTotal;
+    clearTimeout(minuteFlux); minuteFlux = setTimeout(() => { minuteFlux = null; if (dessineesTotal === vues || dernierClair === false) direSombre(true); }, 3000);
   }
   function cliche() {
     if (!ecran.width) return Promise.resolve(null);
@@ -522,7 +538,13 @@ function rognageMesure(frame, utileL, utileH) {
     api.envoyer({ stats: { ...compte, file: decodeur ? decodeur.decodeQueueSize : -1, etat: decodeur ? decodeur.state : 'aucun',
       decodeur_ms: (retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-') + '/' + Math.round(retardDec.max),
       retenues: compte.decodees - compte.sorties } });
-    retardDec = { total: 0, n: 0, max: 0 };
+    // Retard vu par la page (dans l'app, sans ?diag) : une ligne au journal de la session, seulement quand ça
+    // coince (images sautées, file du décodeur pleine, ou bien moins d'images dessinées que reçues)
+    if (api.integre && (compte.sautees > 0 || (decodeur && decodeur.decodeQueueSize > 4) || (compte.recues >= 10 && compte.dessinees < compte.recues * 0.7)))
+      signaler(`retard (${api.ou}, ${api.apercu ? 'carte' : 'fiche'}) : reçues ${compte.recues}, dessinées ${compte.dessinees}, sautées ${compte.sautees}, `
+        + `file ${decodeur ? decodeur.decodeQueueSize : -1}, décodeur ${retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-'}/${Math.round(retardDec.max)} ms, `
+        + `dessin ${dessinMs.n ? Math.round(dessinMs.total / dessinMs.n) : '-'}/${Math.round(dessinMs.max)} ms, ${Math.round(performance.now() / 1000)} s`);
+    retardDec = { total: 0, n: 0, max: 0 }; dessinMs = { total: 0, n: 0, max: 0 };
     for (const k in compte) compte[k] = 0;
   }, 1000);
   return { config, video, image, fluxOuvert, cliche, fermer };
@@ -537,7 +559,7 @@ function travailleurVideo() {
   onmessage = (e) => {
     const d = e.data;
     if (d.t === 'toile') {
-      m = moteurVideo({ ecran: d.toile, toile: (l, h) => new OffscreenCanvas(l, h), integre: d.integre, rogner: d.rogner, envoyer: (x) => postMessage(x) });
+      m = moteurVideo({ ecran: d.toile, toile: (l, h) => new OffscreenCanvas(l, h), integre: d.integre, rogner: d.rogner, apercu: d.apercu, ou: 'worker', envoyer: (x) => postMessage(x) });
       return;
     }
     if (!m) return;
@@ -558,7 +580,7 @@ const video = (() => {
   const surPage = () => {
     v.ou = 'page';
     moteur = moteurVideo({ ecran, toile: (l, h) => { const c = document.createElement('canvas'); c.width = l; c.height = h; return c; },
-      integre: INTEGRE, rogner: CONFIG.rogner, envoyer: duMoteur });
+      integre: INTEGRE, rogner: CONFIG.rogner, apercu: new URLSearchParams(location.search).has('apercu'), ou: 'page', envoyer: duMoteur });
     const a = attente; attente = []; for (const f of a) f();
   };
   const copie = (corps) => corps.slice().buffer;  // un tampon à lui (corps est une vue dans le flux lu)
@@ -585,7 +607,7 @@ const video = (() => {
         clearTimeout(repli);
         if (!d.pret || v.ou !== 'démarrage') { if (v.ou === 'démarrage') { try { worker.terminate(); } catch (err) {} worker = null; surPage(); } return; }
         const toile = ecran.transferControlToOffscreen();
-        worker.postMessage({ t: 'toile', toile, integre: INTEGRE, rogner: CONFIG.rogner }, [toile]);
+        worker.postMessage({ t: 'toile', toile, integre: INTEGRE, rogner: CONFIG.rogner, apercu: new URLSearchParams(location.search).has('apercu') }, [toile]);
         v.ou = 'worker';
         const a = attente; attente = []; for (const f of a) f();
         return;
