@@ -53,9 +53,14 @@ impl Abonne {
                 f.messages.push_back((type_, msg));
             }
             _ if !f.attend_clef => {
-                // Vider la file oblige à attendre la prochaine image clef : seulement quand le spectateur a
-                // vraiment décroché (plusieurs secondes), pas au moindre à-coup.
-                if f.messages.len() > 300 {
+                // Spectateur en retard (page ou réseau plus lents que le flux) : au-delà de ~2 s d'images en
+                // attente, on jette et on repart de la prochaine image clef. Avant : 300 (~13 s) ; les images
+                // s'empilaient, la vidéo arrivait en retard et défilait au ralenti (au rythme de la page).
+                if f.messages.len() > 45 {
+                    crate::session::journal(&format!(
+                        "spectateur{} en retard (~2 s d'images en attente) : file vidée, reprise à la prochaine image clef",
+                        if self.apercu { " (carte)" } else { "" }
+                    ));
                     f.messages.retain(|(t, _)| *t == 16 || *t == 17);
                     f.attend_clef = true;
                     diffuseur.demander(Demande::Clef);
