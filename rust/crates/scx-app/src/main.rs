@@ -14,6 +14,9 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
+mod acces_site;
+mod site_mac;
+
 /// Une machine de la flotte : « local » (ce Mac) ou un serveur joint par SSH.
 #[derive(Serialize, Deserialize, Clone)]
 struct Machine {
@@ -233,6 +236,11 @@ fn toutes_machines() -> Vec<Machine> {
 /// État de toutes les fermes, lues en parallèle.
 #[tauri::command]
 async fn flotte(etat: tauri::State<'_, Etat>) -> Result<Value, String> {
+    Ok(flotte_valeur(&etat).await)
+}
+
+/// État de toutes les fermes (l'app, et le site du Mac)
+async fn flotte_valeur(etat: &Etat) -> Value {
     let machines = toutes_machines();
     let lectures = machines.iter().map(|m| etat.appel(m, reqwest::Method::GET, "ferme", None));
     let resultats = futures::future::join_all(lectures).await;
@@ -250,7 +258,7 @@ async fn flotte(etat: tauri::State<'_, Etat>) -> Result<Value, String> {
             }
         }
     });
-    Ok(Value::Array(futures::future::join_all(suites).await))
+    Value::Array(futures::future::join_all(suites).await)
 }
 
 /// Adresse réelle d'un hôte SSH (alias de ~/.ssh/config résolu), gardée 5 min
@@ -1868,6 +1876,8 @@ fn main() {
         .manage(Etat::default())
         .setup(|app| {
             demarrer_ferme_locale();
+            // le site du Mac : cette app en version web, toutes les machines (téléphone, autre ordinateur)
+            tauri::async_runtime::spawn(site_mac::servir(app.handle().clone()));
             // SCX_VUE=apple|traiter|serveurs|tutoriels : ouvre l'app sur cette page (essais, liens).
             let vue = std::env::var("SCX_VUE").unwrap_or_default();
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())

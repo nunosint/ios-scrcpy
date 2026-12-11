@@ -366,6 +366,7 @@ nav .marque { font-weight: 800; font-size: 15px; letter-spacing: -.01em; padding
 .cloche svg { width: 16px; height: 16px; }
 .cloche .badge { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 800; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg); }
 .menu-ctx.notifs { width: 300px; }
+.menu-ctx.notifs.feuille { width: auto; }
 .menu-ctx.notifs button { align-items: flex-start; padding: 8px 10px; }
 .menu-ctx.notifs button span:last-child { display: grid; gap: 2px; min-width: 0; }
 .menu-ctx.notifs b { font-size: 13px; }
@@ -1273,7 +1274,17 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 /* ================================================================ Téléphone (version web à distance)
    Une colonne, la barre d'onglets en bas à portée du pouce, des cibles de 44 px, les menus en feuille qui monte
    du bas. Sur ordinateur, rien de ce bloc ne s'applique. */
-#onglets-mobile, .retour-mobile, .puces-machines { display: none; }
+#onglets-mobile, .retour-mobile, .puces-flotte { display: none; }
+/* version web, site du Mac : appareils connectés, feuille du mot de passe */
+.appareils-web { display: block; }
+.appareils-web ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.appareils-web li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); }
+.appareils-web li span { display: grid; gap: 2px; min-width: 0; }
+.appareils-web li em { font-style: normal; color: var(--accent); font-weight: 700; }
+.appareils-web li small { color: var(--muted); font-size: 12px; }
+.feuille-web { display: grid; gap: 10px; }
+.feuille-web input { height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--bg); color: inherit; font: inherit; }
+.erreur-web { min-height: 18px; margin: 0; color: #ff6b6b; font-size: 13px; font-weight: 600; }
 @media (max-width: 760px) {
   html, body { font-size: 14px; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
   .titre, .titre-haut, nav#nav, .poignee-nav { display: none !important; }
@@ -1305,12 +1316,12 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
   .btn, .onglets button, .onglets-tel button { min-height: 40px; }
 
   /* machines en puces défilantes */
-  .puces-machines { display: flex; gap: 8px; overflow-x: auto; margin: 0 -14px 14px; padding: 0 14px; scrollbar-width: none; }
-  .puces-machines::-webkit-scrollbar { display: none; }
-  .puce-machine { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px; border-radius: 999px;
+  .puces-flotte { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; margin: 0 -14px 14px; padding: 0 14px; scrollbar-width: none; }
+  .puces-flotte::-webkit-scrollbar { display: none; }
+  .puce-flotte { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px; border-radius: 999px;
     border: 1px solid var(--line-2); background: var(--card); color: var(--muted); font-weight: 600; white-space: nowrap; }
-  .puce-machine small { color: var(--dim); font-weight: 700; font-variant-numeric: tabular-nums; }
-  .puce-machine.actif { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent-2) 55%, transparent); color: var(--text); }
+  .puce-flotte small { color: var(--dim); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .puce-flotte.actif { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent-2) 55%, transparent); color: var(--text); }
 
   /* flotte : deux cartes par rangée */
   .grille { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px; }
@@ -1433,3 +1444,9 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
   .toast { left: 12px !important; right: 12px !important; bottom: calc(82px + env(safe-area-inset-bottom)) !important; transform: none !important; max-width: none !important; }
 }
 @keyframes feuille-entre { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (max-width: 760px) {
+  /* réglages d'affichage de la flotte : une seule ligne, défilable si l'écran est étroit */
+  .groupe-affichage { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .groupe-affichage::-webkit-scrollbar { display: none; }
+  .groupe-affichage > * { flex: none; white-space: nowrap; }
+}

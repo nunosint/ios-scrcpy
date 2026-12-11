@@ -1138,5 +1138,10 @@ window.TRADUCTION_EN = {
 "Inscrit au compte Apple et WDA signé d'office. Coupé : appui long sur l'iPhone › « Signer cet iPhone (WDA)… ».": "Registered with the Apple account and WDA signed automatically. Off: long-press the iPhone › “Sign this iPhone (WDA)…”.",
 "Écran d'accueil de {0} copié : appui long sur un autre iPhone › Coller": "{0}'s home screen copied: long-press another iPhone › Paste",
 "Flotte": "Fleet",
-"Toutes": "All"
+"Toutes": "All",
+"Connexion": "Sign-in",
+"Toutes les machines, par le site de ce Mac.": "All machines, through this Mac's site.",
+"Ferme {0}.": "Farm {0}.",
+"Se déconnecter oublie le code d'accès dans ce navigateur.": "Signing out forgets the access code in this browser.",
+"Copier sur cet appareil": "Copy to this device"
 };

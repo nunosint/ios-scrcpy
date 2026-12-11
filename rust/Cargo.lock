@@ -6038,6 +6038,7 @@ dependencies = [
  "futures",
  "objc2",
  "reqwest 0.13.5",
+ "ring",
  "rustls",
  "scx-apple",
  "serde",

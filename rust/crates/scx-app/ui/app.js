@@ -375,8 +375,8 @@ function rendreOngletsMobile(aTraiter, alerte) {
 function pucesMachines() {
   const ms = etat.flotte.filter((m) => m.ok || redemarrage(m) !== null);
   if (ms.length < 2) return "";
-  const puce = (m, texte, n, actif) => `<a class="puce-machine ${actif ? "actif" : ""}" data-vue="flotte" ${m ? `data-machine="${esc(m)}"` : ""}>${esc(texte)}${n !== undefined ? `<small>${n}</small>` : ""}</a>`;
-  return `<div class="puces-machines">${puce(null, "Toutes", telephones().length, !etat.machine)}${ms.map((m) => puce(m.machine, m.machine, m.ok ? (m.ferme.telephones || []).length : "…", etat.machine === m.machine)).join("")}</div>`;
+  const puce = (m, texte, n, actif) => `<a class="puce-flotte ${actif ? "actif" : ""}" data-vue="flotte" ${m ? `data-machine="${esc(m)}"` : ""}>${esc(texte)}${n !== undefined ? `<small>${n}</small>` : ""}</a>`;
+  return `<div class="puces-flotte">${puce(null, "Toutes", telephones().length, !etat.machine)}${ms.map((m) => puce(m.machine, m.machine, m.ok ? (m.ferme.telephones || []).length : "…", etat.machine === m.machine)).join("")}</div>`;
 }
 
 // ---------------------------------------------------------------- flotte
@@ -476,6 +476,7 @@ function ouvrirCloche(bouton, anime = true) {
   document.body.insertAdjacentHTML("beforeend", h + `</div>`);
   if (!anime) document.querySelector(".notifs:not(.sortie)").style.animation = "none";
   const menu = document.querySelector(".menu-ctx:not(.sortie)"), r = bouton.getBoundingClientRect();
+  if (mobile()) return placerMenu(menu, 0, 0); // téléphone : en feuille, comme les autres menus
   menu.style.left = Math.max(8, r.right - menu.offsetWidth) + "px";
   menu.style.top = r.bottom + 6 + "px";
 }
@@ -645,6 +646,10 @@ function pageParametres() {
   h += `<div class="panneau prefs"><div class="pref"><div><b>${ic("globe")} Langue · Language</b><p>Auto suit la langue du système.</p></div>
     <div class="bascule-apple bascule-langue">${[["auto", "Auto"], ["fr", "Français"], ["en", "English"]].map(([k, l]) =>
       `<button data-langue="${k}" class="${k === langue ? "actif" : ""}" data-brut>${l}</button>`).join("")}</div></div></div>`;
+  // version web : le site du Mac a son panneau Sécurité (rempli par web.js) ; le site d'un serveur, la déconnexion
+  if (WEB && window.scxWeb.mac) h += `<div class="panneau prefs" id="securite-web"></div>`;
+  else if (WEB) h += `<div class="panneau prefs"><div class="pref"><div><b>Connexion</b><p>Ferme ${esc(window.scxWeb.machine)}. Se déconnecter oublie le code d'accès dans ce navigateur.</p></div>
+    <button class="btn" data-deconnecter>Se déconnecter</button></div></div>`;
   h += panneauNouveaux();
   h += `<div class="panneau prefs">`;
   for (const [nom, p] of Object.entries(PREFS)) {
@@ -1032,7 +1037,7 @@ function blocOutils(t) {
     ])}
     ${groupe("Texte et fichiers", [
       tuile("capture", "appareil", "Capture"),
-      tuile("presse_vers_mac", "copier", "Copier vers le Mac"),
+      tuile("presse_vers_mac", "copier", WEB ? "Copier sur cet appareil" : "Copier vers le Mac"),
       tuile("presse_vers_tel", "coller", "Coller sur l'iPhone"),
       tuile("taper", "crayon", "Taper un texte", "", o.panneau === "taper" ? "actif" : ""),
     ])}
@@ -2308,6 +2313,7 @@ document.addEventListener("dblclick", (e) => {
 // survol du menu restait figé sur sa première ligne. L'app passe au premier plan pour que le menu suive.
 const premierPlan = () => { if (!document.hasFocus()) tauri?.window?.getCurrentWindow?.().setFocus().catch(() => {}); };
 // Version web : le retour du navigateur (bouton ou geste de bord du téléphone) revient à la page d'avant
+if (WEB) document.addEventListener("click", (e) => { if (e.target.closest("[data-deconnecter]")) window.scxWeb.deconnecter(); });
 if (WEB) addEventListener("popstate", () => { if (historique.avant.length) naviguer(-1); });
 // Écran tactile : un appui long sur une carte (ou une ligne d'iPhone) ouvre son menu, comme le clic droit.
 // iOS ne donne pas de « contextmenu » au doigt ; ailleurs le menu du navigateur est évité (l'image de la carte).
