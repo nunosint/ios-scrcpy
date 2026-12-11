@@ -2450,6 +2450,27 @@ function fermerMenu() {
   if (!pref("animations")) return m.remove();
   m.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(.97) translateY(-4px)" }], { duration: 120, easing: "ease-in" }).onfinish = () => m.remove();
 }
+// Organisation de l'écran d'accueil copiée (pages, dossiers, Dock) : gardée jusqu'à la prochaine copie
+function iconesCopiees() {
+  try { return JSON.parse(localStorage.getItem("iconesCopiees") || "null"); } catch { return null; }
+}
+async function copierIcones(t) {
+  try {
+    const r = await invoke("icones_lire", { machine: t.machine, tel: t.nom });
+    if (!r?.plist) throw new Error("rien reçu de l'iPhone");
+    localStorage.setItem("iconesCopiees", JSON.stringify({ plist: r.plist, de: t.nom, cle: t.machine + "/" + t.nom, quand: Date.now() }));
+    toast(`Écran d'accueil de ${t.nom} copié : clic droit sur un autre iPhone › Coller`);
+  } catch (err) { toast(String(err), 6000); }
+}
+async function collerIcones(t) {
+  const c = iconesCopiees();
+  if (!c) return;
+  toast(`${t.nom} : rangement comme ${c.de}…`);
+  try {
+    await invoke("icones_ecrire", { machine: t.machine, tel: t.nom, plist: c.plist });
+    toast(`${t.nom} rangé comme ${c.de}. Les apps qu'il n'a pas sont ignorées.`);
+  } catch (err) { toast(String(err), 6000); }
+}
 function ouvrirMenu(x, y, t) {
   fermerMenu();
   if (!t) return;
@@ -2471,6 +2492,10 @@ function ouvrirMenu(x, y, t) {
     h += rapide("video", "m_" + mode, l + (t.video === mode ? " (actuel)" : ""), `data-mode="${mode}"`, !impossible, t.video === mode ? "coche" : "");
   }
   h += `</div>` + sep + item("tester", "test", "Tout tester", "", pret) + item("renommer", "crayon", "Renommer…");
+  // Écran d'accueil : copié sur un iPhone, collé sur un autre (même d'une autre machine) ; la copie reste en mémoire
+  const copie = iconesCopiees();
+  h += sep + `<div class="titre-sec">Écran d'accueil</div>` + item("copier_icones", "copier", "Copier l'organisation", "", t.voulu);
+  if (copie) h += item("coller_icones", "coller", copie.cle === cle ? "Coller (copiée ici)" : `Coller celle de ${esc(copie.de)}`, "", t.voulu && copie.cle !== cle);
   // Relancer : trois petits boutons sur une ligne
   const puce = (action, texte, titre, actif) => `<button data-menu="${action}" class="puce-menu" title="${titre}" ${actif ? "" : "disabled"}>${texte}</button>`;
   h += sep + `<div class="titre-sec">Relancer</div><div class="rangee-puces">${puce("relancer", "WDA", "Relancer WDA", pret)}${puce("relancer_session", "Session", "Relancer la session", t.voulu)}${puce("relancer_usb", "USB", "Relancer la prise USB", t.voulu)}</div>`;
@@ -2573,6 +2598,8 @@ document.addEventListener("click", async (e) => {
   if (action === "video") return choisirVideo(b.dataset.mode, t);
   if (action === "retirer_tel") return retirerTel(t);
   if (action === "signer") return signerTel(t);
+  if (action === "copier_icones") return copierIcones(t);
+  if (action === "coller_icones") return collerIcones(t);
   await faireGeste(t.machine, t.nom, action, b.dataset.nom ? { nom: b.dataset.nom } : {});
   relireApres(t.machine, t.nom);
 }, true);
