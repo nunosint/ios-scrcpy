@@ -1085,8 +1085,15 @@ fn demarrer_ferme_locale() {
         return;
     }
     std::thread::spawn(|| {
-        if !agent_local_actif() {
-            let _ = ferme_locale_sync(true);
+        // L'app qu'on vient de quitter arrête sa ferme, qui ferme ses sessions poliment (quelques secondes) : vue
+        // encore active à l'ouverture, elle n'était pas relancée, puis s'arrêtait (plus de « Ce Mac »). On la
+        // surveille 30 s et on la relance si elle s'arrête.
+        for _ in 0..30 {
+            if !agent_local_actif() {
+                let _ = ferme_locale_sync(true);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });
 }
