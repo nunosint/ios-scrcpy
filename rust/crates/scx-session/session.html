@@ -502,8 +502,8 @@ function traiter(type, corps) {
   // Le décodeur n'arrive plus à suivre : tout ce qui est en attente est du passé, qu'il rejouerait
   // en accéléré. On le jette et on redémarre à la prochaine image clef, réclamée à l'iPhone.
   // Une rafale du réseau (Wi-Fi) dépasse vite 6 : le décodeur la rattrape en quelques ms. Avec des images clefs
-  // lentes, on tolère jusqu'à ~1 s de retard avant de jeter, sinon chaque rafale figeait la carte ~1,5 s.
-  if (!clef && decodeur.decodeQueueSize > (clefsLentes() ? 30 : 6)) {
+  // lentes, on tolère 20 images (~1 s ; le seuil d'octo) avant de jeter, sinon chaque rafale figeait la carte ~1,5 s.
+  if (!clef && decodeur.decodeQueueSize > (clefsLentes() ? 20 : 6)) {
     compte.sautees++;
     attenteClef = true;
     if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); }
