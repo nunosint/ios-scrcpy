@@ -1715,7 +1715,9 @@ async function ouvrirTel(machine, nom) {
   const carte = [...document.querySelectorAll(".tel[data-tel]")].find((c) => c.dataset.m === machine && c.dataset.tel === nom);
   const depuis = carte?.querySelector(".ecran")?.getBoundingClientRect();
   const cle = machine + "/" + nom;
-  etat.cliches[cle] = (await clicheCarte(carte)) || etat.cliches[cle] || etat.vignettes[cle]?.src || null;
+  // Seulement l'image du direct de la carte, prise à l'instant : jamais une ancienne vignette (pas à jour, moins
+  // nette, cadrée autrement que le direct). Sans carte en direct (barre de gauche, autre fiche) : écran de chargement.
+  etat.cliches[cle] = carte?.querySelector("iframe.vu") ? await clicheCarte(carte) : null;
   // la liste reprend où elle était au retour (elle remontait tout en haut, la carte hors de vue)
   etat.hautListe = { vue: etat.vue, machine: etat.machine, haut: document.getElementById("page").scrollTop };
   aller("tel", { machine, tel: nom });
