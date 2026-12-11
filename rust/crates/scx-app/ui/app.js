@@ -474,7 +474,7 @@ function carteTel(t) {
     `<button class="btn" title="${titre}" data-carte="${action}" data-nom="${nom}" data-m="${esc(t.machine)}" data-t="${esc(t.nom)}" ${pret && !etat.occupe[cle + action] ? "" : "disabled"}>${etat.occupe[cle + action] ? ic("relance", "tourne") : ic(icone)}</button>`;
   return `<div class="tel ${ton(t)}" data-tel="${esc(t.nom)}" data-m="${esc(t.machine)}" title="${esc(t.message || "")}">
     <div class="nom"><i class="pt ${ton(t)}"></i><span>${esc(t.nom)}</span>${!etat.machine && !grouper() ? `<small class="machine-carte">${esc(t.machine)}</small>` : ""}</div>
-    <div class="ecran vitre">${ecran}</div>
+    <div class="ecran vitre ${aBoutonHome((t.mesures || {}).modele) ? "a-home" : ""}">${ecran}</div>
     <div class="mini-boutons">${b("bouton", "apps", "Apps ouvertes", "apps")}${b("bouton", "maison", "Accueil", "accueil")}${!eteint && (v || etat.sombre[cle] === false) ? b("verrouiller", "cadenas", "Verrouiller") : b("deverrouiller", "ouvert", "Déverrouiller")}</div></div>`;
 }
 
