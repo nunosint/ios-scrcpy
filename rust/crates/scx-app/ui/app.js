@@ -2175,15 +2175,14 @@ function placerVueEcran() {
   const masque = !vueEcran.image || !!vitre.querySelector(".voile:not([hidden]), .panne:not([hidden]), .eteint-direct:not([hidden]), .cliche") || placeCouverte(p, r);
   const x = masque ? -20000 : Math.round(r.left * 2) / 2, y = masque ? 0 : Math.round(r.top * 2) / 2;
   const l = Math.round(r.width * 2) / 2, h = Math.round(r.height * 2) / 2;
-  const cle = [p.dataset.url, x, y, l, h].join("|");
+  // les coins de la vue native suivent ceux de la vitre (sinon ses coins noirs dépassent de l'arrondi)
+  const coin = parseFloat(getComputedStyle(vitre).borderTopLeftRadius) || 0;
+  const cle = [p.dataset.url, x, y, l, h, coin].join("|");
   if (cle !== vueEcran.cle) {
     vueEcran.cle = cle; vueEcran.ouverte = true;
-    invoke("ecran_placer", { url: p.dataset.url, x, y, l, h }).catch((err) => { vueEcran.cle = ""; trace("vue de l'écran : " + err); });
+    invoke("ecran_placer", { url: p.dataset.url, x, y, l, h, coin }).catch((err) => { vueEcran.cle = ""; trace("vue de l'écran : " + err); });
   }
-  if (vueEcran.image) {
-    const rayon = parseFloat(getComputedStyle(vitre).borderTopLeftRadius) || 0;
-    if (rayon !== vueEcran.coin) { vueEcran.coin = rayon; messageVue({ scx_coin: rayon }); }
-  }
+  if (vueEcran.image && vueEcran.coin !== 0) { vueEcran.coin = 0; messageVue({ scx_coin: 0 }); }
 }
 if (VUE_SEPAREE) {
   tauri.event.listen("scx_ecran", (ev) => messageFiche(ev.payload, "vue"));

@@ -1718,6 +1718,31 @@ fn fermer_tunnels_orphelins() {
 // fenêtre à part est fluide (essayé) : la vue séparée a son propre fil.
 const VUE_ECRAN: &str = "ecran";
 static URL_ECRAN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// rayon des coins appliqué à la vue (en points), -1 : pas encore
+static COIN_ECRAN: std::sync::Mutex<f64> = std::sync::Mutex::new(-1.0);
+
+/// Coins de la vue arrondis comme la vitre de la fiche : la vue native est un rectangle, ses coins noirs
+/// cachaient le liseré du téléphone (points noirs aux quatre angles).
+fn arrondir_vue_ecran(v: &tauri::Webview, rayon: f64) {
+    #[cfg(target_os = "macos")]
+    let _ = v.with_webview(move |p| unsafe {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        let vue = p.inner() as *mut AnyObject;
+        if vue.is_null() {
+            return;
+        }
+        let _: () = msg_send![vue, setWantsLayer: true];
+        let couche: *mut AnyObject = msg_send![vue, layer];
+        if couche.is_null() {
+            return;
+        }
+        let _: () = msg_send![couche, setCornerRadius: rayon];
+        let _: () = msg_send![couche, setMasksToBounds: true];
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = (v, rayon);
+}
 /// Dans la vue séparée, `parent` n'existe plus : la page croit toujours parler à l'app par postMessage, ses
 /// messages partent en événement Tauri (« scx_ecran »), et l'app lui répond par `__scx_recevoir`.
 const PONT_ECRAN: &str = r#"(() => {
@@ -1729,7 +1754,7 @@ const PONT_ECRAN: &str = r#"(() => {
     if (data && typeof data.scx_coin === 'number') {
       let st = document.getElementById('scx-coin');
       if (!st) { st = document.createElement('style'); st.id = 'scx-coin'; (document.head || document.documentElement).appendChild(st); }
-      st.textContent = 'html, body { background: #000 !important; } #ecran { border-radius: ' + data.scx_coin + 'px; }';
+      st.textContent = 'html, body { background: #000 !important; }';
       return;
     }
     const ev = new MessageEvent('message', { data });
@@ -1740,7 +1765,7 @@ const PONT_ECRAN: &str = r#"(() => {
 
 /// Ouvre la vue de l'écran (ou la déplace, ou lui change de page) au rectangle donné, en points de la fenêtre.
 #[tauri::command]
-async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64, h: f64) -> Result<(), String> {
+async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64, h: f64, coin: Option<f64>) -> Result<(), String> {
     use tauri::Manager;
     let u: tauri::Url = url.parse().map_err(|e| format!("adresse : {e}"))?;
     if !matches!(u.host_str(), Some("127.0.0.1" | "localhost")) {
@@ -1755,14 +1780,23 @@ async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64
         }
         v.set_position(position).map_err(|e| e.to_string())?;
         v.set_size(taille).map_err(|e| e.to_string())?;
+        if let Some(r) = coin {
+            let changer = { let mut a = COIN_ECRAN.lock().unwrap(); let c = *a != r; *a = r; c };
+            if changer {
+                arrondir_vue_ecran(&v, r);
+            }
+        }
         return Ok(());
     }
     let fenetre = app.get_window("main").ok_or("fenêtre principale absente")?;
     let vue = tauri::webview::WebviewBuilder::new(VUE_ECRAN, tauri::WebviewUrl::External(u))
         .initialization_script(PONT_ECRAN)
         .background_color(tauri::window::Color(0, 0, 0, 255));
-    fenetre.add_child(vue, position, taille).map_err(|e| e.to_string())?;
+    let v = fenetre.add_child(vue, position, taille).map_err(|e| e.to_string())?;
     *URL_ECRAN.lock().unwrap() = url;
+    let r = coin.unwrap_or(0.0);
+    *COIN_ECRAN.lock().unwrap() = r;
+    arrondir_vue_ecran(&v, r);
     Ok(())
 }
 
@@ -1771,6 +1805,7 @@ async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64
 async fn ecran_fermer(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     URL_ECRAN.lock().unwrap().clear();
+    *COIN_ECRAN.lock().unwrap() = -1.0;
     if let Some(v) = app.get_webview(VUE_ECRAN) {
         v.close().map_err(|e| e.to_string())?;
     }

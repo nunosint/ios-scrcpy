@@ -579,9 +579,19 @@ function rognageMesure(frame, utileL, utileH) {
       signaler(`retard (${api.ou}, ${api.apercu ? 'carte' : 'fiche'}) : reçues ${compte.recues}, dessinées ${compte.dessinees}, sautées ${compte.sautees}, `
         + `file ${decodeur ? decodeur.decodeQueueSize : -1}, décodeur ${retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-'}/${Math.round(retardDec.max)} ms, `
         + `dessin ${dessinMs.n ? Math.round(dessinMs.total / dessinMs.n) : '-'}/${Math.round(dessinMs.max)} ms, ${Math.round(performance.now() / 1000)} s`);
+    // Cadence de la fiche (dans l'app) : toutes les 10 s, images reçues et dessinées par seconde, comptées sur les
+    // secondes où l'écran bougeait (immobile, l'iPhone n'envoie rien)
+    if (api.integre && !api.apercu && compte.recues > 0) {
+      cadence.s++; cadence.recues += compte.recues; cadence.dessinees += compte.dessinees; cadence.max = Math.max(cadence.max, compte.dessinees);
+    }
+    if (api.integre && !api.apercu && performance.now() - cadence.depuis >= 10000) {
+      if (cadence.s >= 2) signaler(`cadence (fiche, ${api.ou}) : ${Math.round(cadence.recues / cadence.s)} reçues/s, ${Math.round(cadence.dessinees / cadence.s)} dessinées/s, max ${cadence.max}/s, sur ${cadence.s} s de mouvement`);
+      cadence = { s: 0, recues: 0, dessinees: 0, max: 0, depuis: performance.now() };
+    }
     retardDec = { total: 0, n: 0, max: 0 }; dessinMs = { total: 0, n: 0, max: 0 };
     for (const k in compte) compte[k] = 0;
   }, 1000);
+  let cadence = { s: 0, recues: 0, dessinees: 0, max: 0, depuis: performance.now() };
   return { config, video, image, fluxOuvert, cliche, fermer };
 }
 
