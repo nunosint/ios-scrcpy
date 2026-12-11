@@ -1721,6 +1721,26 @@ static URL_ECRAN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new()
 /// rayon des coins appliqué à la vue (en points), -1 : pas encore
 static COIN_ECRAN: std::sync::Mutex<f64> = std::sync::Mutex::new(-1.0);
 
+/// visibilité appliquée à la vue (0 : pas encore)
+static VISIBLE_ECRAN: std::sync::Mutex<u8> = std::sync::Mutex::new(0);
+
+/// Vue en place mais transparente tant que sa première image n'est pas là (ou qu'un voile de la fiche doit se
+/// voir) : elle est déjà peinte quand elle apparaît, sans l'écran noir d'une vue qui revient dans la fenêtre.
+fn montrer_vue_ecran(v: &tauri::Webview, visible: bool) {
+    #[cfg(target_os = "macos")]
+    let _ = v.with_webview(move |p| unsafe {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        let vue = p.inner() as *mut AnyObject;
+        if !vue.is_null() {
+            let alpha: f64 = if visible { 1.0 } else { 0.0 };
+            let _: () = msg_send![vue, setAlphaValue: alpha];
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = (v, visible);
+}
+
 /// Coins de la vue arrondis comme la vitre de la fiche : la vue native est un rectangle, ses coins noirs
 /// cachaient le liseré du téléphone (points noirs aux quatre angles).
 fn arrondir_vue_ecran(v: &tauri::Webview, rayon: f64) {
@@ -1765,7 +1785,17 @@ const PONT_ECRAN: &str = r#"(() => {
 
 /// Ouvre la vue de l'écran (ou la déplace, ou lui change de page) au rectangle donné, en points de la fenêtre.
 #[tauri::command]
-async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64, h: f64, coin: Option<f64>) -> Result<(), String> {
+async fn ecran_placer(
+    app: tauri::AppHandle,
+    url: String,
+    x: f64,
+    y: f64,
+    l: f64,
+    h: f64,
+    coin: Option<f64>,
+    visible: Option<bool>,
+) -> Result<(), String> {
+    let voulu = if visible.unwrap_or(true) { 2u8 } else { 1u8 };
     use tauri::Manager;
     let u: tauri::Url = url.parse().map_err(|e| format!("adresse : {e}"))?;
     if !matches!(u.host_str(), Some("127.0.0.1" | "localhost")) {
@@ -1786,6 +1816,10 @@ async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64
                 arrondir_vue_ecran(&v, r);
             }
         }
+        let changer = { let mut a = VISIBLE_ECRAN.lock().unwrap(); let c = *a != voulu; *a = voulu; c };
+        if changer {
+            montrer_vue_ecran(&v, voulu == 2);
+        }
         return Ok(());
     }
     let fenetre = app.get_window("main").ok_or("fenêtre principale absente")?;
@@ -1797,6 +1831,8 @@ async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64
     let r = coin.unwrap_or(0.0);
     *COIN_ECRAN.lock().unwrap() = r;
     arrondir_vue_ecran(&v, r);
+    *VISIBLE_ECRAN.lock().unwrap() = voulu;
+    montrer_vue_ecran(&v, voulu == 2);
     Ok(())
 }
 
@@ -1806,6 +1842,7 @@ async fn ecran_fermer(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     URL_ECRAN.lock().unwrap().clear();
     *COIN_ECRAN.lock().unwrap() = -1.0;
+    *VISIBLE_ECRAN.lock().unwrap() = 0;
     if let Some(v) = app.get_webview(VUE_ECRAN) {
         v.close().map_err(|e| e.to_string())?;
     }

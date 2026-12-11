@@ -1704,8 +1704,10 @@ function deplacer(el, depuis, cible = el, sens = 1) {
   // FLIP à échelle unique (jamais déformé) : « cible » (l'écran dans l'élément) part du rectangle « depuis »
   if (!pref("animations")) return;
   const r = el.getBoundingClientRect(), c = cible.getBoundingClientRect();
-  const s = depuis.height / c.height;
-  const tx = depuis.left - r.left - (c.left - r.left) * s, ty = depuis.top - r.top - (c.top - r.top) * s;
+  // l'écran part centré dans « depuis », entier (SE : écran plus large que sa carte, bandes noires)
+  const s = Math.min(depuis.height / c.height, depuis.width / c.width);
+  const dx = depuis.left + (depuis.width - c.width * s) / 2, dy = depuis.top + (depuis.height - c.height * s) / 2;
+  const tx = dx - r.left - (c.left - r.left) * s, ty = dy - r.top - (c.top - r.top) * s;
   el.style.transformOrigin = "0 0";
   el.animate([{ transform: `translate(${tx}px, ${ty}px) scale(${s})` }, { transform: "none" }], ANIM);
 }
@@ -1714,6 +1716,8 @@ async function ouvrirTel(machine, nom) {
   const depuis = carte?.querySelector(".ecran")?.getBoundingClientRect();
   const cle = machine + "/" + nom;
   etat.cliches[cle] = (await clicheCarte(carte)) || etat.cliches[cle] || etat.vignettes[cle]?.src || null;
+  // la liste reprend où elle était au retour (elle remontait tout en haut, la carte hors de vue)
+  etat.hautListe = { vue: etat.vue, machine: etat.machine, haut: document.getElementById("page").scrollTop };
   aller("tel", { machine, tel: nom });
   const cadre = document.querySelector(".cadre"), vitre = cadre?.querySelector(".vitre");
   if (depuis && vitre && pref("animations")) {
@@ -1736,15 +1740,20 @@ async function fermerTel(vue = "flotte", extra = {}) {
   Object.assign(fantome.style, { left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px", borderRadius: rayon });
   if (image) fantome.innerHTML = `<img src="${image}" alt="">`;
   document.body.appendChild(fantome);
+  fermerVueEcran(); // la vue native passerait devant l'animation
   aller(vue, { ...extra, sansAnimation: true });
   const page = document.getElementById("page");
+  const h = etat.hautListe;
+  if (h && h.vue === vue && (h.machine ?? null) === (extra.machine ?? null)) page.scrollTop = h.haut;
   page.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" });
   const carte = [...document.querySelectorAll(".tel[data-tel]")].find((c) => c.dataset.m + "/" + c.dataset.tel === quitte);
   const ecran = carte?.querySelector(".ecran");
   if (!ecran) return fantome.remove(); // carte masquée ou hors de la vue : rien à rejoindre
-  const e = ecran.getBoundingClientRect(), s = e.height / r.height;
+  // l'écran de la fiche tient entier dans la carte, centré (SE : écran plus large que la carte, bandes noires)
+  const e = ecran.getBoundingClientRect(), s = Math.min(e.height / r.height, e.width / r.width);
+  const tx = e.left + (e.width - r.width * s) / 2 - r.left, ty = e.top + (e.height - r.height * s) / 2 - r.top;
   ecran.style.opacity = 0;
-  const anim = fantome.animate([{ transform: "none" }, { transform: `translate(${e.left - r.left}px, ${e.top - r.top}px) scale(${s})` }], { ...ANIM, fill: "forwards" });
+  const anim = fantome.animate([{ transform: "none" }, { transform: `translate(${tx}px, ${ty}px) scale(${s})` }], { ...ANIM, fill: "forwards" });
   anim.onfinish = () => { ecran.style.opacity = ""; fantome.remove(); };
 }
 const historique = { avant: [], apres: [], enCours: false };
@@ -2172,15 +2181,21 @@ function placerVueEcran() {
   if (!p || !p.dataset.url) return fermerVueEcran();
   if (p.dataset.url !== vueEcran.url) Object.assign(vueEcran, { url: p.dataset.url, image: false, coin: -1 });
   const vitre = p.closest(".vitre"), r = p.getBoundingClientRect();
-  const masque = !vueEcran.image || !!vitre.querySelector(".voile:not([hidden]), .panne:not([hidden]), .eteint-direct:not([hidden]), .cliche") || placeCouverte(p, r);
-  const x = masque ? -20000 : Math.round(r.left * 2) / 2, y = masque ? 0 : Math.round(r.top * 2) / 2;
+  // couverte par un menu ou une fenêtre de l'app : hors de la fenêtre (une vue native passe devant tout le HTML,
+  // et elle prendrait les clics). Sinon en place, transparente tant que sa première image n'est pas là ou qu'un
+  // voile de la fiche doit se voir : déjà peinte quand elle apparaît (plus d'écran noir entre cliché et direct).
+  const couverte = placeCouverte(p, r);
+  const visible = vueEcran.image && !vitre.querySelector(".voile:not([hidden]), .panne:not([hidden]), .eteint-direct:not([hidden])");
+  const x = couverte ? -20000 : Math.round(r.left * 2) / 2, y = couverte ? 0 : Math.round(r.top * 2) / 2;
   const l = Math.round(r.width * 2) / 2, h = Math.round(r.height * 2) / 2;
   // les coins de la vue native suivent ceux de la vitre (sinon ses coins noirs dépassent de l'arrondi)
   const coin = parseFloat(getComputedStyle(vitre).borderTopLeftRadius) || 0;
-  const cle = [p.dataset.url, x, y, l, h, coin].join("|");
+  const cle = [p.dataset.url, x, y, l, h, coin, visible].join("|");
   if (cle !== vueEcran.cle) {
     vueEcran.cle = cle; vueEcran.ouverte = true;
-    invoke("ecran_placer", { url: p.dataset.url, x, y, l, h, coin }).catch((err) => { vueEcran.cle = ""; trace("vue de l'écran : " + err); });
+    invoke("ecran_placer", { url: p.dataset.url, x, y, l, h, coin, visible })
+      .then(() => { if (visible && !couverte) setTimeout(retirerCliche, 80); })
+      .catch((err) => { vueEcran.cle = ""; trace("vue de l'écran : " + err); });
   }
   if (vueEcran.image && vueEcran.coin !== 0) { vueEcran.coin = 0; messageVue({ scx_coin: 0 }); }
 }
@@ -2192,8 +2207,9 @@ if (VUE_SEPAREE) {
 function messageFiche(d, source) {
   if (!d) return;
   if (d.scx_image) {
-    if (source === "vue") vueEcran.image = true;
-    else { const f = document.querySelector(".cadre iframe"); if (f && f.contentWindow === source) f.dataset.image = "1"; }
+    // vue séparée : le cliché part quand elle se montre (placerVueEcran)
+    if (source === "vue") { vueEcran.image = true; return; }
+    const f = document.querySelector(".cadre iframe"); if (f && f.contentWindow === source) f.dataset.image = "1";
     return retirerCliche();
   }
   if (d.scx_cliche && source === "vue") { const f = vueEcran.attenteCliche; vueEcran.attenteCliche = null; if (f) f(d.scx_cliche); return; }
