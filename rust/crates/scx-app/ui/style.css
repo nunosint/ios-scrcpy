@@ -191,7 +191,9 @@ nav .marque { font-weight: 800; font-size: 15px; letter-spacing: -.01em; padding
 .vitre { aspect-ratio: 1080 / 2340; border-radius: 12% / 5.6%; overflow: hidden; background: #000; position: relative; display: grid; place-items: center; }
 /* iPhone à bouton home (SE, 8…) : écran 16/9. La carte gardait la forme d'un iPhone récent : la capture la
    remplissait en zoomant, puis le direct (entier) arrivait plus petit, l'image sautait. */
-.vitre.a-home, .tel .ecran.vitre.a-home { aspect-ratio: 750 / 1334; border-radius: 3px; }
+/* iPhone à bouton home (SE) : carte de la même taille que les autres, l'écran 16/9 entier dedans, bandes noires
+   (la capture comme le direct : sinon la capture, rognée pour remplir, paraissait zoomée) */
+.tel .ecran.vitre.a-home img { object-fit: contain; }
 .vitre img, .vitre iframe { width: 100%; height: 100%; object-fit: cover; border: 0; display: block; }
 .cadre { padding: 11px; border-radius: 52px; background: #050506; box-shadow: 0 0 0 2px #3d3d43, 0 0 0 4px #1d1d21, 0 24px 60px rgb(0 0 0 / 45%); }
 .cadre .vitre { height: min(610px, calc(100vh - 215px)); }
