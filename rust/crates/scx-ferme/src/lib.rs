@@ -1265,6 +1265,35 @@ impl Chef {
                 http::repondre(flux, 200, &json!({"telephones": resumes})).await
             }
             // Relancer la session d'un iPhone (arrêt propre puis redémarrage) ou sa prise USB (comme un rebranchement)
+            ("POST", chemin @ ("/api/icones_lire" | "/api/icones_ecrire")) => {
+                // Organisation de l'écran d'accueil : copiée d'un iPhone, collée sur un autre (même d'une autre machine)
+                let cible = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
+                let Some(t) = self.trouver(&cible) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {cible}")})).await;
+                };
+                let travail = async {
+                    let liste = tokio::time::timeout(Duration::from_secs(5), scx_device::lister()).await.map_err(|_| anyhow::anyhow!("liste USB sans réponse"))??;
+                    let iphone = liste.into_iter().find(|i| cle_de(&i.udid) == t.cle).ok_or_else(|| anyhow::anyhow!("{} n'est pas sur l'USB", t.nom()))?;
+                    if chemin == "/api/icones_lire" {
+                        let xml = iphone.icones().await?;
+                        Ok::<Value, anyhow::Error>(json!({"ok": true, "plist": xml}))
+                    } else {
+                        let xml = requete.corps.get("plist").and_then(|p| p.as_str()).unwrap_or_default();
+                        iphone.ranger_icones(xml).await?;
+                        Ok(json!({"ok": true, "message": "Écran d'accueil rangé"}))
+                    }
+                };
+                return match tokio::time::timeout(Duration::from_secs(30), travail).await {
+                    Ok(Ok(v)) => {
+                        if chemin == "/api/icones_ecrire" {
+                            self.noter(&t.nom(), "écran d'accueil rangé depuis l'app", "");
+                        }
+                        http::repondre(flux, 200, &v).await
+                    }
+                    Ok(Err(e)) => http::repondre(flux, 500, &json!({"erreur": format!("Écran d'accueil : {e:#}")})).await,
+                    Err(_) => http::repondre(flux, 500, &json!({"erreur": "Écran d'accueil : pas de réponse de l'iPhone en 30 s"})).await,
+                };
+            }
             ("POST", chemin @ ("/api/relancer_session" | "/api/relancer_usb")) => {
                 let cible = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
                 let Some(t) = self.trouver(&cible) else {

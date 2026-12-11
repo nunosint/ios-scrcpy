@@ -12,7 +12,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 idevice = { version = "0.1.68", default-features = false, features = [
     "ring", "usbmuxd", "pair", "amfi", "mobile_image_mounter", "tss", "installation_proxy",
-    "diagnostics_relay", "device_info", "afc", "house_arrest", "syslog_relay", "core_device_proxy", "rsd", "tunnel_tcp_stack", "xctest", "wda", "core_device", "display_stream",
+    "diagnostics_relay", "device_info", "afc", "house_arrest", "syslog_relay", "core_device_proxy", "rsd", "tunnel_tcp_stack", "xctest", "wda", "core_device", "display_stream", "springboardservices",
 ] }
 plist = "1"
 serde = { version = "1", features = ["derive"] }

@@ -1124,5 +1124,13 @@
  "Sa machine ne le liste pas pour l'instant : elle redémarre, ou l'iPhone est débranché. Cette page reprend dès qu'il réapparaît.": "Its machine doesn't list it right now: it's restarting, or the iPhone is unplugged. This page picks up as soon as it reappears.",
  "« Se fier » redemandé : l'iPhone quitte l'USB quelques secondes puis la question réapparaît (iPhone déverrouillé)": "« Trust » asked again: the iPhone leaves USB for a few seconds, then the question comes back (iPhone unlocked)",
  "« Ne pas se fier » a été touché. La question revient toute seule dans quelques secondes (la machine coupe et rétablit l'iPhone sur l'USB) : touche alors « Se fier » sur l'iPhone déverrouillé.": "« Don't Trust » was tapped. The question comes back by itself in a few seconds (the machine cuts and restores the iPhone's USB): then tap « Trust » on the unlocked iPhone.",
- "« Ne pas se fier » touché · nouvelle demande automatique": "« Don't Trust » tapped · asking again automatically"
+ "« Ne pas se fier » touché · nouvelle demande automatique": "« Don't Trust » tapped · asking again automatically",
+ "Écran d'accueil": "Home screen",
+ "Copier l'organisation": "Copy layout",
+ "Coller (copiée ici)": "Paste (copied here)",
+ "Coller celle de ${…}": "Paste ${…}'s",
+ "Écran d'accueil de ${…} copié : clic droit sur un autre iPhone › Coller": "${…}'s home screen copied: right-click another iPhone › Paste",
+ "${…} : rangement comme ${…}…": "${…}: arranging like ${…}…",
+ "${…} rangé comme ${…}. Les apps qu'il n'a pas sont ignorées.": "${…} arranged like ${…}. Apps it doesn't have are skipped.",
+ "rien reçu de l'iPhone": "nothing received from the iPhone"
 }

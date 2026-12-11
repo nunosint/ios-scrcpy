@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use idevice::{IdeviceError, IdeviceService, RsdService};
 use idevice::provider::{IdeviceProvider, RsdProvider};
 use idevice::services::amfi::AmfiClient;
@@ -226,6 +226,30 @@ impl Iphone {
     }
 
     /// Le registre matériel brut de la batterie (IOPMPowerSource).
+    /// Organisation de l'écran d'accueil (pages, dossiers, Dock), en plist XML : se recopie telle quelle sur un
+    /// autre iPhone avec `ranger_icones`.
+    pub async fn icones(&self) -> Result<String> {
+        use idevice::IdeviceService;
+        let mut sb = idevice::springboardservices::SpringBoardServicesClient::connect(&*self.provider).await?;
+        let etat = sb.get_icon_state(Some("2")).await?;
+        let mut xml = Vec::new();
+        etat.to_writer_xml(&mut xml)?;
+        Ok(String::from_utf8(xml)?)
+    }
+
+    /// Range l'écran d'accueil comme `xml` (lu par `icones` sur un autre iPhone). Les apps absentes de cet iPhone
+    /// sont ignorées par iOS ; celles qui n'y figurent pas finissent en dernière page.
+    pub async fn ranger_icones(&self, xml: &str) -> Result<()> {
+        use idevice::IdeviceService;
+        let etat = plist::Value::from_reader_xml(xml.as_bytes())?;
+        if etat.as_array().is_none() {
+            bail!("organisation illisible (pas une liste de pages)");
+        }
+        let mut sb = idevice::springboardservices::SpringBoardServicesClient::connect(&*self.provider).await?;
+        sb.set_icon_state(etat).await?;
+        Ok(())
+    }
+
     pub async fn registre_batterie(&self) -> Result<plist::Dictionary> {
         let mut diag = DiagnosticsRelayClient::connect(&*self.provider).await?;
         let reponse = diag.ioregistry(None, None, Some("IOPMPowerSource")).await?.ok_or_else(|| anyhow!("registre vide"))?;

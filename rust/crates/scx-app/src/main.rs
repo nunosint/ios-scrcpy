@@ -805,6 +805,20 @@ async fn geste(etat: tauri::State<'_, Etat>, machine: String, action: String, te
     etat.appel(&m, reqwest::Method::POST, &action, Some(json!({"tel": tel, "nom": nom}))).await
 }
 
+/// Organisation de l'écran d'accueil d'un iPhone (plist XML), pour la coller sur un autre.
+#[tauri::command]
+async fn icones_lire(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "icones_lire", Some(json!({"tel": tel}))).await
+}
+
+/// Range l'écran d'accueil d'un iPhone comme l'organisation copiée.
+#[tauri::command]
+async fn icones_ecrire(etat: tauri::State<'_, Etat>, machine: String, tel: String, plist: String) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "icones_ecrire", Some(json!({"tel": tel, "plist": plist}))).await
+}
+
 /// Retire un iPhone de la ferme (session arrêtée, ligne ôtée de ferme.json). Rien n'est fait sur l'iPhone.
 #[tauri::command]
 async fn retirer_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<Value, String> {
@@ -1713,7 +1727,7 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, 
+        .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
             configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
