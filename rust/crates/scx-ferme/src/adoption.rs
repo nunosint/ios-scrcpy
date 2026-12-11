@@ -169,8 +169,17 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
         // le refus gardé par l'iPhone remonte dans l'arrivée : l'app montre la seule consigne qui marche (rebrancher)
         let annoncer = |m: &str| {
             chef.noter(&udid, m, "");
+            let refus = m.contains("Ne pas se fier");
             if let Some(a) = chef.adoptions.lock().unwrap().get_mut(&cle) {
-                a["refus"] = json!(m.contains("Ne pas se fier"));
+                a["refus"] = json!(refus);
+            }
+            // refusé : la question est reposée toute seule (USB recoupé) 10 s plus tard, sans clic
+            if refus {
+                let c = cle.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    redemander_confiance(&c);
+                });
             }
         };
         // « Redemander » depuis l'app : la demande en cours est abandonnée et une neuve refait apparaître la question
