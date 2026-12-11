@@ -1712,6 +1712,79 @@ fn fermer_tunnels_orphelins() {
     }
 }
 
+// L'écran de la fiche dans une vue web à part, posée sur la fiche. Dans une iframe, la page de la session
+// partageait le fil de l'interface : chaque mise à jour de l'app (flotte, vignettes, compteurs) retardait ses
+// images, et les grands écrans (iPhone 12 : 1136×2464 à 50 i/s) saccadaient, au ralenti. La même page dans une
+// fenêtre à part est fluide (essayé) : la vue séparée a son propre fil.
+const VUE_ECRAN: &str = "ecran";
+static URL_ECRAN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Dans la vue séparée, `parent` n'existe plus : la page croit toujours parler à l'app par postMessage, ses
+/// messages partent en événement Tauri (« scx_ecran »), et l'app lui répond par `__scx_recevoir`.
+const PONT_ECRAN: &str = r#"(() => {
+  if (window.top !== window) return;
+  const pont = { postMessage: (m) => { try { window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'scx_ecran', payload: m }); } catch (e) {} } };
+  try { Object.defineProperty(window, 'parent', { get: () => pont, configurable: true }); } catch (e) {}
+  window.__scx_recevoir = (data) => {
+    // coins de l'écran arrondis comme la vitre de la fiche (la vue native est un rectangle)
+    if (data && typeof data.scx_coin === 'number') {
+      let st = document.getElementById('scx-coin');
+      if (!st) { st = document.createElement('style'); st.id = 'scx-coin'; (document.head || document.documentElement).appendChild(st); }
+      st.textContent = 'html, body { background: #000 !important; } #ecran { border-radius: ' + data.scx_coin + 'px; }';
+      return;
+    }
+    const ev = new MessageEvent('message', { data });
+    try { Object.defineProperty(ev, 'source', { value: pont }); } catch (e) {}
+    window.dispatchEvent(ev);
+  };
+})();"#;
+
+/// Ouvre la vue de l'écran (ou la déplace, ou lui change de page) au rectangle donné, en points de la fenêtre.
+#[tauri::command]
+async fn ecran_placer(app: tauri::AppHandle, url: String, x: f64, y: f64, l: f64, h: f64) -> Result<(), String> {
+    use tauri::Manager;
+    let u: tauri::Url = url.parse().map_err(|e| format!("adresse : {e}"))?;
+    if !matches!(u.host_str(), Some("127.0.0.1" | "localhost")) {
+        return Err("seules les sessions jointes par 127.0.0.1 s'ouvrent ici".into());
+    }
+    let position = tauri::LogicalPosition::new(x, y);
+    let taille = tauri::LogicalSize::new(l.max(1.0), h.max(1.0));
+    if let Some(v) = app.get_webview(VUE_ECRAN) {
+        let changer = { let mut a = URL_ECRAN.lock().unwrap(); let c = *a != url; if c { *a = url.clone(); } c };
+        if changer {
+            v.navigate(u).map_err(|e| e.to_string())?;
+        }
+        v.set_position(position).map_err(|e| e.to_string())?;
+        v.set_size(taille).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let fenetre = app.get_window("main").ok_or("fenêtre principale absente")?;
+    let vue = tauri::webview::WebviewBuilder::new(VUE_ECRAN, tauri::WebviewUrl::External(u))
+        .initialization_script(PONT_ECRAN)
+        .background_color(tauri::window::Color(0, 0, 0, 255));
+    fenetre.add_child(vue, position, taille).map_err(|e| e.to_string())?;
+    *URL_ECRAN.lock().unwrap() = url;
+    Ok(())
+}
+
+/// Ferme la vue de l'écran (fiche quittée : le flux s'arrête avec elle).
+#[tauri::command]
+async fn ecran_fermer(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    URL_ECRAN.lock().unwrap().clear();
+    if let Some(v) = app.get_webview(VUE_ECRAN) {
+        v.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Un message de l'app à la page de l'écran (comme postMessage vers l'iframe).
+#[tauri::command]
+async fn ecran_message(app: tauri::AppHandle, message: Value) -> Result<(), String> {
+    use tauri::Manager;
+    let v = app.get_webview(VUE_ECRAN).ok_or("pas de vue d'écran")?;
+    v.eval(format!("window.__scx_recevoir && window.__scx_recevoir({message})")).map_err(|e| e.to_string())
+}
+
 fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     fermer_tunnels_orphelins();
@@ -1738,7 +1811,8 @@ fn main() {
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
             configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
-            apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil
+            apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
+            ecran_placer, ecran_fermer, ecran_message
         ])
         .build(tauri::generate_context!())
         .expect("scx-app n'a pas pu démarrer")

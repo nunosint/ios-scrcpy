@@ -6,6 +6,10 @@ try { tauri.app.getVersion().then((v) => { etat.version = v; }); } catch (e) {}
 document.documentElement.classList.toggle("sans-animations", localStorage.getItem("pref:animations") === "non");
 // Version web (la ferme sert l'app sous /app/, web.js) : mêmes pages, commandes passées à l'API de la ferme
 const WEB = !tauri && !!window.scxWeb;
+// écran de la fiche dans une vue séparée (plus bas : placerVueEcran)
+const VUE_SEPAREE = !!tauri && !WEB;
+const vueEcran = { url: "", ouverte: false, cle: "", image: false, coin: -1, attenteCliche: null };
+const ecranFiche = () => document.querySelector(".cadre .place-ecran, .cadre iframe");
 const invoke = (cmd, args) => (tauri ? tauri.core.invoke(cmd, args) : WEB ? window.scxWeb.invoke(cmd, args) : Promise.reject("hors de l'app ios-scrcpy"));
 const ouvrirLien = (url) => (tauri ? tauri.opener.openUrl(url) : window.open(url));
 
@@ -846,7 +850,8 @@ function gaucheTel(t) {
   const cle = t.machine + "/" + t.nom;
   const pret = t.etat === "prêt";
   const url = etat.directs[cle];
-  const ecran = pret && url ? `<iframe src="${esc(url)}" allow="autoplay" data-url="${esc(url)}"></iframe>`
+  // dans l'app : une place vide, la vue séparée de l'écran est posée dessus (placerVueEcran)
+  const ecran = pret && url ? (VUE_SEPAREE ? `<div class="place-ecran" data-url="${esc(url)}"></div>` : `<iframe src="${esc(url)}" allow="autoplay" data-url="${esc(url)}"></iframe>`)
     : ["démarrage", "en file"].includes(t.etat) ? `<div class="rien">${suiviDemarrage(t)}</div>`
     : `<div class="rien">${ic(pret ? "sablier" : t.etat === "débranché" ? "prise" : ton(t) === "bad" ? "alerte" : "sablier")}${pret ? "Connexion à l'écran…" : `<b>${esc(libelle(t))}</b>${t.message ? `<small>${esc(t.message)}</small>` : ""}`}</div>`;
   const b = (action, icone, texte, nom = "") =>
@@ -1674,6 +1679,7 @@ function placerAssistant() {
 addEventListener("resize", () => placerAssistant());
 // Cliché de l'écran d'une carte en direct (demandé à sa page, qui répond par une image)
 function clicheCarte(carte) {
+  if (carte?.querySelector?.(".place-ecran")) return clicheVue();
   const f = carte?.querySelector(".ecran iframe, .vitre iframe");
   if (!f) return Promise.resolve(carte?.querySelector(".ecran img, .vitre img")?.src || null);
   return new Promise((ok) => {
@@ -2062,11 +2068,11 @@ function etatEcran(attente, panne, eteint = false) {
   // Pas d'image 5 s après une attente : on recharge une fois sans rien dire (le 1er chargement reste parfois
   // muet, un 2e passe) ; toujours rien 8 s plus tard, on le dit au lieu de tourner sans fin.
   if (attente && !panne) gardeImage = setTimeout(() => {
-    const f = document.querySelector(".cadre iframe");
-    if (f && !f.dataset.relance) { f.dataset.relance = "1"; f.src = f.dataset.url; etatEcran(attente, null); return; }
+    const f = ecranFiche();
+    if (f && !f.dataset.relance) { f.dataset.relance = "1"; rechargerEcranFiche(f); etatEcran(attente, null); return; }
     etatEcran(null, { titre: "Pas d'image de l'iPhone", detail: "Rien reçu depuis 13 s. Réessaie, ou redémarre WDA si ça persiste." });
-  }, document.querySelector(".cadre iframe")?.dataset.relance ? 8000 : 5000);
-  if (!attente && !panne) { const f = document.querySelector(".cadre iframe"); if (f) delete f.dataset.relance; }
+  }, ecranFiche()?.dataset.relance ? 8000 : 5000);
+  if (!attente && !panne) { const f = ecranFiche(); if (f) delete f.dataset.relance; }
 }
 const T0 = performance.now();
 const trace = (m) => { try { invoke("trace_ui", { texte: ((performance.now() - T0) / 1000).toFixed(2) + "s " + m }); } catch {} };
@@ -2123,10 +2129,78 @@ window.addEventListener("message", (e) => {
     }
     return;
   }
-  if (e.data.scx_image) { const f = document.querySelector(".cadre iframe"); if (f && f.contentWindow === e.source) f.dataset.image = "1"; return retirerCliche(); }
-  if (e.data.scx_erreur) { retirerCliche(); return etatEcran(null, e.data.scx_erreur); }
+  messageFiche(e.data, e.source);
+});
+// ── L'écran de la fiche dans une vue web séparée (app de bureau) ──
+// Dans une iframe, la page de la session partageait le fil de l'interface : chaque mise à jour de l'app retardait
+// ses images, et les grands écrans (iPhone 12 : 1136×2464 à 50 i/s) saccadaient au ralenti. La même page dans une
+// fenêtre à part est fluide (essayé). La vue séparée est posée sur la place de l'écran, suivie à chaque image
+// d'animation ; elle est mise hors de la fenêtre (sans s'arrêter) tant qu'un voile de la fiche (connexion, panne,
+// écran éteint, cliché) ou un menu, une fenêtre de l'app la couvrirait : une vue native passe devant tout le HTML.
+function fermerVueEcran() {
+  if (!vueEcran.ouverte) return;
+  Object.assign(vueEcran, { url: "", ouverte: false, cle: "", image: false, coin: -1 });
+  invoke("ecran_fermer").catch(() => {});
+}
+function rechargerEcranFiche(f) {
+  if (f.tagName === "IFRAME") f.src = f.dataset.url;
+  else fermerVueEcran(); // rouverte à l'image d'animation suivante
+}
+function messageVue(m) { if (vueEcran.ouverte) invoke("ecran_message", { message: m }).catch(() => {}); }
+function clicheVue() {
+  if (!vueEcran.ouverte || !vueEcran.image) return Promise.resolve(null);
+  return new Promise((ok) => {
+    const fin = setTimeout(() => { vueEcran.attenteCliche = null; ok(null); }, 300);
+    vueEcran.attenteCliche = (src) => { clearTimeout(fin); ok(src); };
+    messageVue({ scx_cliche: true });
+  });
+}
+// un menu, une fenêtre ou le bord de la fenêtre cache-t-il la place de l'écran ?
+function placeCouverte(p, r) {
+  const vitre = p.closest(".vitre");
+  for (const [fx, fy] of [[0.5, 0.5], [0.08, 0.06], [0.92, 0.06], [0.08, 0.94], [0.92, 0.94]]) {
+    const x = r.left + r.width * fx, y = r.top + r.height * fy;
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+    const h = document.elementFromPoint(x, y);
+    if (!h || !vitre.contains(h)) return true;
+  }
+  return false;
+}
+function placerVueEcran() {
+  requestAnimationFrame(placerVueEcran);
+  const p = etat.vue === "tel" ? document.querySelector(".cadre .place-ecran") : null;
+  if (!p || !p.dataset.url) return fermerVueEcran();
+  if (p.dataset.url !== vueEcran.url) Object.assign(vueEcran, { url: p.dataset.url, image: false, coin: -1 });
+  const vitre = p.closest(".vitre"), r = p.getBoundingClientRect();
+  const masque = !vueEcran.image || !!vitre.querySelector(".voile:not([hidden]), .panne:not([hidden]), .eteint-direct:not([hidden]), .cliche") || placeCouverte(p, r);
+  const x = masque ? -20000 : Math.round(r.left * 2) / 2, y = masque ? 0 : Math.round(r.top * 2) / 2;
+  const l = Math.round(r.width * 2) / 2, h = Math.round(r.height * 2) / 2;
+  const cle = [p.dataset.url, x, y, l, h].join("|");
+  if (cle !== vueEcran.cle) {
+    vueEcran.cle = cle; vueEcran.ouverte = true;
+    invoke("ecran_placer", { url: p.dataset.url, x, y, l, h }).catch((err) => { vueEcran.cle = ""; trace("vue de l'écran : " + err); });
+  }
+  if (vueEcran.image) {
+    const rayon = parseFloat(getComputedStyle(vitre).borderTopLeftRadius) || 0;
+    if (rayon !== vueEcran.coin) { vueEcran.coin = rayon; messageVue({ scx_coin: rayon }); }
+  }
+}
+if (VUE_SEPAREE) {
+  tauri.event.listen("scx_ecran", (ev) => messageFiche(ev.payload, "vue"));
+  requestAnimationFrame(placerVueEcran);
+}
+// Messages de l'écran de la fiche : de son iframe (source = sa fenêtre) ou de la vue séparée (source = "vue")
+function messageFiche(d, source) {
+  if (!d) return;
+  if (d.scx_image) {
+    if (source === "vue") vueEcran.image = true;
+    else { const f = document.querySelector(".cadre iframe"); if (f && f.contentWindow === source) f.dataset.image = "1"; }
+    return retirerCliche();
+  }
+  if (d.scx_cliche && source === "vue") { const f = vueEcran.attenteCliche; vueEcran.attenteCliche = null; if (f) f(d.scx_cliche); return; }
+  if (d.scx_erreur) { retirerCliche(); return etatEcran(null, d.scx_erreur); }
   // Flux ouvert mais toujours rien 1,5 s plus tard : l'écran est éteint (pas une panne)
-  if (e.data.scx_flux === "ouvert") {
+  if (d.scx_flux === "ouvert") {
     clearTimeout(gardeImage); clearTimeout(gardeVeille);
     // Seuls CoreDevice et QuickTime se taisent quand l'écran est éteint ; WDA se tait aussi quand l'écran ne bouge pas
     const tv = trouverTel(etat.machine, etat.tel);
@@ -2134,15 +2208,16 @@ window.addEventListener("message", (e) => {
     gardeVeille = setTimeout(() => { const v = document.querySelector(".cadre .voile"); if (v && !v.hidden) etatEcran(null, null, true); }, 1500);
     return;
   }
-  if (typeof e.data.scx_sombre === "boolean") {
+  if (typeof d.scx_sombre === "boolean") {
     const tv = trouverTel(etat.machine, etat.tel);
-    if (tv) etat.sombreDirect[tv.machine + "/" + tv.nom] = e.data.scx_sombre;
-    return marquerSombre(e.data.scx_sombre);
+    if (tv) etat.sombreDirect[tv.machine + "/" + tv.nom] = d.scx_sombre;
+    return marquerSombre(d.scx_sombre);
   }
-  if (typeof e.data.scx_etat !== "string") return;
-  const t = e.data.scx_etat.trim();
+  if (typeof d.scx_etat !== "string") return;
+  const t = d.scx_etat.trim();
   etatEcran(t ? t.replace(/^Flux vidéo coupé, reconnexion…$/, "Reconnexion…") : null, null);
-});
+}
+
 // Clic droit : le menu d'un iPhone sur sa carte, rien ailleurs (pas de « Reload »), sauf champs et textes à copier
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-deplier]");
@@ -2966,8 +3041,8 @@ document.addEventListener("click", async (ev) => {
   }
   if (d.video) return choisirVideo(d.video);
   if (el.hasAttribute("data-reessayer")) {
-    const f = document.querySelector(".cadre iframe");
-    if (f) { etatEcran("Connexion à l'écran…", null); f.src = f.dataset.url; }
+    const f = ecranFiche();
+    if (f) { etatEcran("Connexion à l'écran…", null); rechargerEcranFiche(f); }
     return;
   }
   if (d.copier) { await navigator.clipboard.writeText(d.copier).catch(() => {}); return toast("Commande copiée"); }
@@ -3254,6 +3329,7 @@ document.addEventListener("click", (e) => {
 setInterval(() => {
   const v = document.querySelector(".cadre .voile");
   if (!v || v.hidden || !/connexion/i.test(v.textContent)) return;
+  if (document.querySelector(".cadre .place-ecran")) return messageVue({ scx_demande: true });
   try { document.querySelector(".cadre iframe")?.contentWindow?.postMessage({ scx_demande: true }, "*"); } catch (_) {}
 }, 1000);
 

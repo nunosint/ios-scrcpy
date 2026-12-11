@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ecran",
+  "description": "La vue séparée de l'écran de la fiche (page de la session, 127.0.0.1) : elle ne fait que prévenir l'app (événement scx_ecran)",
+  "webviews": ["ecran"],
+  "remote": { "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"] },
+  "permissions": ["core:event:allow-emit"]
+}
