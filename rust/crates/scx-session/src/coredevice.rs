@@ -308,6 +308,9 @@ async fn recevoir(
     let mut tic = tokio::time::interval(Duration::from_millis(100));
     tic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut tours = 0u64;
+    // Comme octo (i-frame-interval 2 s) : une image clef toutes les ~2 s tant que quelqu'un regarde. Une page qui
+    // arrive ou qui a pris du retard repart vite, et la série gardée pour les nouveaux venus reste courte.
+    let mut derniere_clef = Instant::now();
     loop {
         tokio::select! {
             dg = m.udp.recv() => {
@@ -346,6 +349,7 @@ async fn recevoir(
                         }
                         if est_clef {
                             attend_clef = false;
+                            derniere_clef = Instant::now();
                         }
                         if attend_clef || !reglages_publies {
                             continue;
@@ -370,6 +374,9 @@ async fn recevoir(
             },
             _ = tic.tick() => {
                 tours += 1;
+                if !clef.en_attente && derniere_clef.elapsed() > Duration::from_secs(2) && diffuseur.regarde() {
+                    clef.demander(m, plus_haut).await;
+                }
                 clef.relancer(m, plus_haut).await;
                 if tours % 10 == 0 && recus > 0 {
                     m.envoyer(rtp::rapport(m.nous, m.iphone, plus_haut)).await;

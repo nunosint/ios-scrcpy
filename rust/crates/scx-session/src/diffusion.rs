@@ -168,8 +168,18 @@ impl Diffuseur {
             if let Some(c) = &e.config {
                 a.pousser(self, 16, c.clone());
             }
-            for (i, (_, m)) in e.gop.iter().enumerate() {
-                a.pousser(self, if i == 0 { 0 } else { 1 }, m.clone());
+            // Comme octo : la dernière image clef pour peindre tout de suite, puis le direct. Plus de série
+            // rejouée (jusqu'à 250 images, ~11 s : la carte repassait le passé au ralenti, puis montrait une
+            // image qui n'était pas la dernière). Série courte (< ~0,5 s) : donnée entière, l'image est exacte.
+            if let Some((_, k)) = e.gop.first() {
+                a.pousser(self, 0, k.clone());
+                if e.gop.len() <= 12 {
+                    for (_, m) in e.gop.iter().skip(1) {
+                        a.pousser(self, 1, m.clone());
+                    }
+                } else {
+                    a.file.lock().unwrap().attend_clef = true; // la suite repart de la prochaine image clef
+                }
             }
             e.abonnes.push(a.clone());
         }
