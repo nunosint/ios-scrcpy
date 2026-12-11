@@ -447,11 +447,16 @@ function rognageMesure(frame, utileL, utileH) {
   let delaiClef = 0, sortiesDecodeur = 0, sortiesTotal = 0, entreesTotal = 0, minuteVidage = null;
   const clefsLentes = () => delaiClef > 400;
   const demanderClef = () => { if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); api.envoyer({ clef: true }); } };
+  // Rattrapage : la série rejouée à l'arrivée (jusqu'à ~150 images) remplit la file du décodeur ; on la décode
+  // entière au lieu de la jeter (jeter = réclamer une image clef, floue sur les grands écrans)
+  let rattrapage = true;
   function nouveauDecodeur() {
+    rattrapage = true;
     try { decodeur && decodeur.close(); } catch (e) {}
     decodeur = new VideoDecoder({
       output: frame => {
         compte.sorties++; sortiesTotal++; sortiesDecodeur++;
+        if (rattrapage && decodeur && decodeur.decodeQueueSize === 0) rattrapage = false;
         const envoi = envoiDecodeur.get(frame.timestamp);
         if (envoi !== undefined) {
           envoiDecodeur.delete(frame.timestamp);
@@ -514,7 +519,7 @@ function rognageMesure(frame, utileL, utileH) {
     if (attenteClef) { demanderClef(); return; }
     // Drop-when-behind, comme octo : au-delà de 20 images en file (6 si l'iPhone redonne une image clef tout de
     // suite), tout ce qui attend est du passé ; on repart de la prochaine image clef, réclamée à l'iPhone.
-    if (!clef && decodeur.decodeQueueSize > 20) {
+    if (!clef && !rattrapage && decodeur.decodeQueueSize > 20) {
       compte.sautees++;
       attenteClef = true;
       demanderClef();

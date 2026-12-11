@@ -41,6 +41,8 @@ struct File {
     messages: VecDeque<(u8, Bytes)>,
     attend_clef: bool,
     ferme: bool,
+    /// images de la série rejouée encore en file : elles ne comptent pas comme du retard
+    marge: usize,
 }
 
 impl Abonne {
@@ -56,7 +58,7 @@ impl Abonne {
                 // Spectateur en retard (page ou réseau plus lents que le flux) : au-delà de ~2 s d'images en
                 // attente, on jette et on repart de la prochaine image clef. Avant : 300 (~13 s) ; les images
                 // s'empilaient, la vidéo arrivait en retard et défilait au ralenti (au rythme de la page).
-                if f.messages.len() > 45 {
+                if f.messages.len() > 45 + f.marge {
                     crate::session::journal(&format!(
                         "spectateur{} en retard (~2 s d'images en attente) : file vidée, reprise à la prochaine image clef",
                         if self.apercu { " (carte)" } else { "" }
@@ -80,6 +82,7 @@ impl Abonne {
             {
                 let mut f = self.file.lock().unwrap();
                 if let Some((_, m)) = f.messages.pop_front() {
+                    f.marge = f.marge.saturating_sub(1);
                     return Some(m);
                 }
                 if f.ferme {
@@ -90,6 +93,9 @@ impl Abonne {
         }
     }
 }
+
+/// Images gardées depuis la dernière image clef (~5 s de mouvement), rejouées à qui arrive
+const SERIE_MAX: usize = 150;
 
 pub struct Diffuseur {
     etat: Mutex<Etat>,
@@ -137,10 +143,14 @@ impl Diffuseur {
                         e.gop = vec![(type_, msg.clone())];
                     } else if !e.gop.is_empty() {
                         e.gop.push((type_, msg.clone()));
-                        if e.gop.len() > 250 {
-                            // trop long à rejouer : une nouvelle image clef
+                        if e.gop.len() > SERIE_MAX {
+                            // Trop long à rejouer. Une image clef demandée se voit (l'iPhone la plafonne à ~60 Ko :
+                            // floue sur un grand écran, puis nette peu à peu) : seulement si personne ne regarde, pour
+                            // que le prochain venu ait une série neuve et déjà nette. Sinon, il la demandera.
                             e.gop.clear();
-                            self.demander(Demande::Clef);
+                            if e.abonnes.is_empty() {
+                                self.demander(Demande::Clef);
+                            }
                         }
                     }
                 }
@@ -159,7 +169,7 @@ impl Diffuseur {
 
     pub fn abonner(&self, apercu: bool) -> Arc<Abonne> {
         let a = Arc::new(Abonne {
-            file: Mutex::new(File { messages: VecDeque::new(), attend_clef: true, ferme: false }),
+            file: Mutex::new(File { messages: VecDeque::new(), attend_clef: true, ferme: false, marge: 0 }),
             signal: Notify::new(),
             apercu,
         });
@@ -168,22 +178,24 @@ impl Diffuseur {
             if let Some(c) = &e.config {
                 a.pousser(self, 16, c.clone());
             }
-            // Comme octo : la dernière image clef pour peindre tout de suite, puis le direct. Plus de série
-            // rejouée (jusqu'à 250 images, ~11 s : la carte repassait le passé au ralenti, puis montrait une
-            // image qui n'était pas la dernière). Série courte (< ~0,5 s) : donnée entière, l'image est exacte.
-            if let Some((_, k)) = e.gop.first() {
-                a.pousser(self, 0, k.clone());
-                if e.gop.len() <= 12 {
-                    for (_, m) in e.gop.iter().skip(1) {
-                        a.pousser(self, 1, m.clone());
-                    }
-                } else {
-                    a.file.lock().unwrap().attend_clef = true; // la suite repart de la prochaine image clef
-                }
+            // La série depuis la dernière image clef, entière : la page la décode d'un trait (dessiner ne coûte
+            // plus rien) et montre tout de suite l'image exacte, nette. Demander une image clef à chaque venue
+            // (essayé) montrait l'ancienne image, puis une image floue qui se précisait peu à peu sur les grands
+            // écrans (iPhone 12 : 1136×2464 dans ~60 Ko). Pas de série : là seulement, on en demande une.
+            let serie = !e.gop.is_empty();
+            if serie {
+                let mut f = a.file.lock().unwrap();
+                f.messages.extend(e.gop.iter().cloned());
+                f.marge = f.messages.len();
+                f.attend_clef = false;
             }
             e.abonnes.push(a.clone());
+            drop(e);
+            if !serie {
+                self.demander(Demande::Clef);
+            }
+            a.signal.notify_one();
         }
-        self.demander(Demande::Clef);
         a
     }
 
@@ -233,7 +245,34 @@ mod tests {
         assert_eq!(&a.suivant().await.unwrap()[5..], b"{\"codec\":\"avc1\"}");
         assert_eq!(&a.suivant().await.unwrap()[4..], b"\x00clef");
         assert_eq!(&a.suivant().await.unwrap()[4..], b"\x01delta");
-        assert_eq!(demandes.try_recv().ok(), Some(Demande::Clef));
+        assert_eq!(demandes.try_recv().ok(), None, "série en mémoire : pas d'image clef demandée (floue)");
+        // série longue : rejouée entière, au-delà de la limite de retard d'un spectateur
+        d.desabonner(&a);
+        for _ in 0..100 {
+            d.publier(1, b"delta");
+        }
+        let b = d.abonner(false);
+        let mut n = 0;
+        while let Ok(Some(_)) = tokio::time::timeout(std::time::Duration::from_millis(20), b.suivant()).await {
+            n += 1;
+        }
+        assert_eq!(n, 1 + 1 + 101);
+        // en direct pendant que la série part : pas pris pour du retard
+        d.desabonner(&b);
+        let c = d.abonner(false);
+        for _ in 0..40 {
+            d.publier(1, b"delta");
+        }
+        let mut n = 0;
+        while let Ok(Some(_)) = tokio::time::timeout(std::time::Duration::from_millis(20), c.suivant()).await {
+            n += 1;
+        }
+        assert_eq!(n, 1 + 1 + 101 + 40);
+        assert_eq!(demandes.try_recv().ok(), None);
+        // pas de série : une image clef est demandée
+        let (d2, mut demandes2) = Diffuseur::nouveau();
+        let _c = d2.abonner(false);
+        assert_eq!(demandes2.try_recv().ok(), Some(Demande::Clef));
     }
 
     #[tokio::test]
