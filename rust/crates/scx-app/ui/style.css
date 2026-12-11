@@ -1216,7 +1216,9 @@ nav { scrollbar-width: none; }
 .maj-srv .anneau-maj.fini svg { width: 11px; height: 11px; stroke-width: 3; }
 
 /* arrivée terminée sans iPhone retrouvé */
-.arrivee-finie { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: calc(100vh - 140px); margin: 0 auto; text-align: center; max-width: 380px; }
+/* centré dans la zone de droite : main devient une grille, marges haut et bas égales */
+main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padding-top: 40px; padding-bottom: 40px; }
+.arrivee-finie { display: grid; justify-items: center; align-content: center; align-self: center; gap: 8px; margin: 0 auto; text-align: center; max-width: 380px; }
 .arrivee-finie h2 { margin: 6px 0 0; font-size: 18px; }
 .arrivee-finie p { margin: 0 0 10px; color: var(--muted); }
 .arrivee-finie-coche { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: #fff;
