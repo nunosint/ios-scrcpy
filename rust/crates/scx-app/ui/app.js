@@ -289,6 +289,8 @@ function morph(vieux, neuf) {
     if (x.nodeType === 3) { if (x.nodeValue !== y.nodeValue) x.nodeValue = y.nodeValue; continue; }
     if (x.nodeType !== 1) continue;
     if (x.outerHTML === y.outerHTML) continue;
+    // bloc tenu par son propre code (journal en direct) : gardé tel quel tant qu'il sert au même iPhone
+    if (x.dataset.garder && x.dataset.garder === y.dataset.garder) continue;
     for (const at of [...x.attributes]) if (!y.hasAttribute(at.name)) x.removeAttribute(at.name);
     for (const at of [...y.attributes]) if (x.getAttribute(at.name) !== at.value) x.setAttribute(at.name, at.value);
     if (x.tagName === "svg") { if (x.innerHTML !== y.innerHTML) x.innerHTML = y.innerHTML; continue; }
@@ -453,6 +455,9 @@ function notifications(machine) {
   const etapeArrivee = (a) => a.apple?.erreur ? "Apple a refusé : à reprendre" : a.installation ? "installation de WDA" : a.adoption ? "préparation en cours" : a.apple?.etape === "signature" ? "signature de WDA" : "Apple le traite (rien à faire)";
   const liste = [
     ...arrivees().filter((a) => !machine || a.machine === machine).map((a) => ({ id: `a:${a.cle}:${etapeArrivee(a)}`, type: "arrivee", cle: a.cle, icone: "sablier", cls: "info", titre: a.nom || "Nouvel iPhone", sous: etapeArrivee(a) })),
+    // branché mais il se vide : avant 0 %, où il faudrait retaper le code sur l'iPhone
+    ...telephones(machine).filter((t) => t.mesures?.decharge && t.etat !== "débranché").map((t) => ({ id: `d:${t.machine}/${t.nom}:${new Date().toDateString()}`, type: "tel", m: t.machine, nom: t.nom, icone: "alerte", cls: "warn",
+      titre: t.nom, sous: `Se décharge alors qu'il est branché : ${t.mesures.batterie ?? "?"} %, −${t.mesures.decharge.perte} % en ${t.mesures.decharge.minutes} min` })),
     ...telephones(machine).filter((t) => ton(t) === "bad").map((t) => ({ id: `p:${t.machine}/${t.nom}:${t.etat}:${t.message || ""}`, type: "tel", m: t.machine, nom: t.nom, icone: "alerte", cls: "bad", titre: t.nom, sous: t.message || libelle(t) })),
   ];
   return liste.filter((n) => !effacees.includes(n.id) && !(pref("sansNotifInfo") && n.cls === "info"));
@@ -508,7 +513,7 @@ function carteTel(t) {
     `<button class="btn" title="${titre}" data-carte="${action}" data-nom="${nom}" data-m="${esc(t.machine)}" data-t="${esc(t.nom)}" ${pret && !etat.occupe[cle + action] ? "" : "disabled"}>${etat.occupe[cle + action] ? ic("relance", "tourne") : ic(icone)}</button>`;
   return `<div class="tel ${ton(t)}" data-tel="${esc(t.nom)}" data-m="${esc(t.machine)}" title="${esc(t.message || "")}">
     <div class="nom"><i class="pt ${ton(t)}"></i><span>${esc(t.nom)}</span>${!etat.machine && !grouper() ? `<small class="machine-carte">${esc(t.machine)}</small>` : ""}</div>
-    <div class="ecran vitre ${aBoutonHome((t.mesures || {}).modele) ? "a-home" : ""}">${ecran}</div>
+    <div class="ecran vitre ${aBoutonHome((t.mesures || {}).modele) ? "a-home" : ""}">${ecran}${htmlCamera(t)}</div>
     <div class="mini-boutons">${b("bouton", "apps", "Apps ouvertes", "apps")}${b("bouton", "maison", "Accueil", "accueil")}${!eteint && (v || etat.sombre[cle] === false) ? b("verrouiller", "cadenas", "Verrouiller") : b("deverrouiller", "ouvert", "Déverrouiller")}</div></div>`;
 }
 
@@ -624,6 +629,11 @@ function ongletImage() {
   return h || `<div class="vide">Aucun serveur joignable.</div>`;
 }
 const DELAIS_REPOS = [[30], [60], [120], [300], [600], [1800], [0]];
+// Relance USB d'un iPhone qui se vide alors qu'il est branché : sous ce seuil (0 : coupée)
+const SEUILS_DECHARGE = [0, 15, 20, 30, 40, 50];
+const texteDecharge = (r) => r && r.active ? `Sous ${r.seuil} %` : "Coupée";
+const prefDecharge = (m) => `<div class="pref"><div><b>Relancer l'USB d'un iPhone qui se vide</b><p>Quand un iPhone branché perd plus de batterie qu'il n'en gagne et passe sous ce seuil, sa prise USB est relancée pour reprendre la charge (à 0 %, il faudrait retaper le code sur l'iPhone).</p></div>
+      <button class="liste" data-deroulant="decharge" data-m="${esc(m.machine)}">${ic("relance")}<span>${texteDecharge(m.ferme.relance_decharge)}</span>${ic("chevron")}</button></div>`;
 const dureeRepos = (s) => (+s === 0 ? "Jamais" : s < 60 ? `${s} s` : `${Math.round(s / 60)} min`);
 function pageParametres() {
   // version web : une seule ferme, sans SSH ni trousseau du Mac (serveurs, compte Apple et codes : app du Mac)
@@ -661,6 +671,7 @@ function pageParametres() {
     const s = m.ferme.repos_s ?? 60;
     h += `<div class="pref"><div><b>Verrouillage sans activité${machinesOk().length > 1 ? ` · ${esc(m.machine)}` : ""}</b><p>Un iPhone que personne ne regarde ni ne touche se reverrouille après ce délai.</p></div>
       <button class="liste" data-deroulant="repos" data-m="${esc(m.machine)}">${ic("horloge")}<span>${dureeRepos(s)}</span>${ic("chevron")}</button></div>`;
+    if (m.ferme.relance_decharge) h += prefDecharge(m).replace("</b>", machinesOk().length > 1 ? ` · ${esc(m.machine)}</b>` : "</b>");
   }
   h += `</div><div class="panneau prefs" hidden>`;
   for (const m of []) {
@@ -901,11 +912,15 @@ function gaucheTel(t) {
   // iPhone à bouton home (SE, 8 et avant) : écran 16/9, écouteur en haut, bouton home cliquable en bas
   const home = aBoutonHome(mod);
   const face = home ? `<i class="ecouteur"></i><button class="home-tel" data-home-tel title="Accueil (double clic : apps ouvertes)" aria-label="Accueil" ${pret ? "" : "disabled"}></button>` : "";
-  return `<div class="cadre ${home ? "a-home" : ""}" style="--coin:${coin.toFixed(4)}" data-cle="${esc(cle)}" data-url="${esc(url || "")}">${face}${lat("vol-plus", "bouton", "Volume +", "volumeUp")}${lat("vol-moins", "bouton", "Volume −", "volumeDown")}${lat("lateral", "verrouiller", "Bouton latéral : verrouiller")}<div class="vitre">${ecran}${pret && url && etat.cliches[cle] ? `<img class="cliche" src="${etat.cliches[cle]}" alt="" draggable="false">` : ""}<div class="voile" ${pret && url ? "" : "hidden"}><span class="rond-attente"></span><span class="texte">Connexion à l'écran…</span></div><div class="panne" hidden>${ic("alerte")}<b></b><p></p><button class="btn" data-reessayer>Réessayer</button></div><div class="eteint-direct" hidden>${ic("cadenas")}<b>Écran éteint</b><p>L'iPhone est en veille. Allume-le pour voir son écran.</p><button class="btn" data-g="deverrouiller">${ic("ouvert")}Déverrouiller</button></div></div></div>
+  return `<div class="cadre ${home ? "a-home" : ""}" style="--coin:${coin.toFixed(4)}" data-cle="${esc(cle)}" data-url="${esc(url || "")}">${face}${lat("vol-plus", "bouton", "Volume +", "volumeUp")}${lat("vol-moins", "bouton", "Volume −", "volumeDown")}${lat("lateral", "verrouiller", "Bouton latéral : verrouiller")}<div class="vitre">${ecran}${htmlCamera(t)}${pret && url && etat.cliches[cle] ? `<img class="cliche" src="${etat.cliches[cle]}" alt="" draggable="false">` : ""}<div class="voile" ${pret && url ? "" : "hidden"}><span class="rond-attente"></span><span class="texte">Connexion à l'écran…</span></div><div class="panne" hidden>${ic("alerte")}<b></b><p></p><button class="btn" data-reessayer>Réessayer</button></div><div class="eteint-direct" hidden>${ic("cadenas")}<b>Écran éteint</b><p>L'iPhone est en veille. Allume-le pour voir son écran.</p><button class="btn" data-g="deverrouiller">${ic("ouvert")}Déverrouiller</button></div></div></div>
     <div class="boutons-tel">${b("bouton", "apps", "Apps (sélecteur)", "apps")}${b("bouton", "maison", "Accueil", "accueil")}${etat.sombre[cle] === false ? b("verrouiller", "cadenas", "Verrouiller") : b("deverrouiller", "ouvert", "Déverrouiller")}</div>`;
 }
 // La caméra avant à dessiner sur l'écran, selon le modèle (le direct la pose sur l'image) : Dynamic Island, encoche
 // étroite (13, 14, 16e) ou large (X à 12) ; rien pour un iPhone à bouton home (l'objectif est sur le cadre)
+function htmlCamera(t) {
+  const f = paramCamera(t).replace("&camera=", "");
+  return f ? `<i class="camera-tel ${f}">${f === "ile" ? "" : "<b></b>"}<i></i></i>` : "";
+}
 function paramCamera(t) {
   const m = /^iPhone(\d+),(\d+)$/.exec((t.mesures || {}).modele || "");
   if (!m || aBoutonHome(m[0])) return "";
@@ -1001,7 +1016,9 @@ function droiteTel(t) {
         <button class="btn" data-g="${t.voulu ? "fermer" : "ouvrir"}" ${occ(t.voulu ? "fermer" : "ouvrir")}>${ic("marche")}${t.voulu ? "Arrêter la session" : "Démarrer la session"}</button>
       </div>`;
   }
-  else corps = `<div class="t">${ic("horloge")}Journal<span class="droite">${journal.length} ligne${journal.length > 1 ? "s" : ""}</span></div>
+  else if (localStorage.getItem("journalVue") !== "ferme") corps = `<div class="t">${ic("horloge")}Journal de l'iPhone<span class="droite bascule-journal"><button class="actif">En direct</button><button data-journal-vue="ferme">Ferme</button></span></div>
+    ${pret ? `<div class="journal-iphone" data-garder="${esc(cle)}"></div>` : `<div class="muet">Le journal se lit quand l'iPhone est prêt.</div>`}`;
+  else corps = `<div class="t">${ic("horloge")}Journal de la ferme<span class="droite bascule-journal"><button data-journal-vue="iphone">En direct</button><button class="actif">Ferme</button></span></div>
     <div class="journal selectionnable">${journal.length ? journal.map((l) => `<div><span class="h">${esc(l.heure.slice(11, 19))}</span>${esc(l.cause)}${l.suite ? ` <span class="h">(${esc(l.suite)})</span>` : ""}</div>`).join("") : `<div class="muet">Rien pour l'instant.</div>`}</div>`;
   return `${statut}
     <div class="tuiles quatre">
@@ -1013,6 +1030,90 @@ function droiteTel(t) {
     <div class="onglets-tel">${ONGLETS_TEL.map(([k, icone, texte]) => `<button class="${k === onglet ? "actif" : ""}" data-onglet-tel="${k}">${ic(icone)}${texte.replace(" installées", `<span class="sauf-mobile"> installées</span>`)}</button>`).join("")}</div>
     <div class="corps-tel ${["outils", "tests"].includes(onglet) ? "" : "panneau"}" data-onglet="${onglet}">${corps}</div>`;
 }
+
+// ---------------------------------------------------------------- journal de l'iPhone en direct
+// Le flux de `log stream` de l'iPhone (os_trace_relay), lu par la session tant que l'onglet est ouvert. Les filtres
+// rapides regroupent les processus d'iOS par sujet ; le texte cherche dans le processus, le sous-système et le message.
+// iOS masque lui-même le contenu privé (« <private> ») : on y voit l'activité, rarement le texte d'un SMS.
+const GROUPES_JOURNAL = [
+  ["tout", "Tout", null],
+  ["messages", "Messages", /CommCenter|imagent|IMDPersistence|MobileSMS|identityservicesd|com\.apple\.(Messages|imessage|sms|madrid|IMCore|IMDaemon)/i],
+  ["notifs", "Notifications", /usernoted|UserNotifications|apsd|bulletinboard|NotificationCenter|com\.apple\.(UserNotifications|apsd|BulletinBoard)/i],
+  ["reseau", "Réseau", /wifid|wifianalyticsd|configd|nesessionmanager|NEProvider|networkd|symptomsd|CommCenter|com\.apple\.(network|wifi|NetworkExtension|telephony|CoreTelephony)/i],
+  ["energie", "Énergie", /thermalmonitord|powerd|batteryintelligenced|PerfPowerServices|com\.apple\.(thermal|powerd|battery|SystemPowerManagement)/i],
+  ["apps", "Apps", /runningboardd|FrontBoard|installd|com\.apple\.(runningboard|FrontBoard|installd|appstored)/i],
+  ["erreurs", "Erreurs", null],
+];
+const journaux = {}; // clé de l'iPhone → { lignes, suivant, erreur, actif }
+const filtreJournal = { groupe: "tout", texte: "", pause: false };
+function ligneVisible(l) {
+  const [, , niv, proc, , sous, cat, msg] = l;
+  const g = GROUPES_JOURNAL.find((x) => x[0] === filtreJournal.groupe);
+  if (filtreJournal.groupe === "erreurs" && niv !== "erreur" && niv !== "faute") return false;
+  if (g && g[2] && !g[2].test(proc + " " + sous + " " + cat)) return false;
+  const q = filtreJournal.texte.trim().toLowerCase();
+  return !q || (proc + " " + sous + " " + cat + " " + msg).toLowerCase().includes(q);
+}
+function htmlLigneJournal(l) {
+  const [, heure, niv, proc, pid, sous, cat, msg] = l;
+  return `<div class="lj ${niv}" title="${esc(proc)}[${pid}]${sous ? " · " + esc(sous) + (cat ? ":" + esc(cat) : "") : ""}"><span class="h">${esc(heure.slice(0, 8))}</span><span class="p">${esc(proc)}</span>${esc(msg)}</div>`;
+}
+function peindreJournal(bloc, cle) {
+  const j = journaux[cle] || { lignes: [] };
+  if (bloc.dataset.pret !== cle) {
+    bloc.dataset.pret = cle;
+    bloc.innerHTML = `<div class="barre-journal">
+        <div class="puces-journal">${GROUPES_JOURNAL.map(([k, n]) => `<button data-jg="${k}" class="${k === filtreJournal.groupe ? "actif" : ""}">${n}</button>`).join("")}</div>
+        <input type="search" placeholder="Chercher (processus, message…)" value="${esc(filtreJournal.texte)}" spellcheck="false">
+        <button class="btn petit" data-jpause>${filtreJournal.pause ? "Reprendre" : "Pause"}</button>
+        <button class="btn petit" data-jcopier>Copier</button>
+      </div><div class="journal selectionnable lignes-journal"></div><div class="pied-journal muet"></div>`;
+    bloc.querySelector("input").addEventListener("input", (ev) => { filtreJournal.texte = ev.target.value; bloc.dataset.n = ""; peindreJournal(bloc, cle); });
+    bloc.addEventListener("click", (ev) => {
+      const b = ev.target.closest("button"); if (!b) return;
+      if (b.dataset.jg) { filtreJournal.groupe = b.dataset.jg; bloc.querySelectorAll("[data-jg]").forEach((x) => x.classList.toggle("actif", x === b)); bloc.dataset.n = ""; peindreJournal(bloc, cle); }
+      else if ("jpause" in b.dataset) { filtreJournal.pause = !filtreJournal.pause; b.textContent = filtreJournal.pause ? "Reprendre" : "Pause"; }
+      else if ("jcopier" in b.dataset) {
+        const txt = (journaux[cle]?.lignes || []).filter(ligneVisible).map((l) => `${l[1]} ${l[2]} ${l[3]}[${l[4]}] ${l[5]}${l[6] ? ":" + l[6] : ""} ${l[7]}`).join("\n");
+        navigator.clipboard.writeText(txt).then(() => toast("Journal copié"), () => toast("Copie impossible", 5000));
+      }
+    });
+  }
+  const zone = bloc.querySelector(".lignes-journal"), pied = bloc.querySelector(".pied-journal");
+  const enBas = zone.scrollHeight - zone.scrollTop - zone.clientHeight < 40;
+  const dernier = j.lignes.length ? j.lignes[j.lignes.length - 1][0] : 0;
+  const deja = +(bloc.dataset.n || 0);
+  if (!deja) zone.innerHTML = j.lignes.filter(ligneVisible).slice(-1500).map(htmlLigneJournal).join("");
+  else if (dernier > deja) {
+    zone.insertAdjacentHTML("beforeend", j.lignes.filter((l) => l[0] > deja && ligneVisible(l)).map(htmlLigneJournal).join(""));
+    while (zone.childElementCount > 1500) zone.firstElementChild.remove();
+  }
+  bloc.dataset.n = dernier || "";
+  if (!deja || enBas) zone.scrollTop = zone.scrollHeight;
+  if (!zone.childElementCount) zone.innerHTML = `<div class="muet">${j.erreur ? esc(j.erreur) : j.lignes.length ? "Aucune ligne pour ce filtre." : "Lecture du journal de l'iPhone…"}</div>`, bloc.dataset.n = "";
+  pied.textContent = j.erreur ? j.erreur : `${j.lignes.length} lignes reçues${filtreJournal.pause ? " · en pause" : ""} · iOS masque le contenu privé (« <private> »)`;
+}
+let lectureJournal = false;
+setInterval(async () => {
+  const bloc = document.querySelector(".journal-iphone[data-garder]");
+  if (!bloc || lectureJournal || document.hidden) return;
+  const cle = bloc.dataset.garder, t = telephones().find((x) => x.machine + "/" + x.nom === cle);
+  if (!t) return;
+  const j = (journaux[cle] ||= { lignes: [], suivant: 0 });
+  if (filtreJournal.pause) return peindreJournal(bloc, cle);
+  lectureJournal = true;
+  try {
+    const r = (await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "journal", params: { depuis: j.suivant, max: 2000 } })).journal || {};
+    // la session a redémarré : ses numéros repartent de 1
+    if ((r.suivant || 0) < j.suivant) { j.lignes = []; bloc.dataset.n = ""; }
+    j.lignes.push(...(r.lignes || []));
+    if (j.lignes.length > 6000) j.lignes.splice(0, j.lignes.length - 6000);
+    j.suivant = r.suivant || j.suivant;
+    j.erreur = r.erreur || "";
+  } catch (err) { j.erreur = /outil inconnu/.test(String(err)) ? "Journal en direct : la ferme doit être mise à jour." : String(err); }
+  finally { lectureJournal = false; }
+  if (bloc.isConnected) peindreJournal(bloc, cle);
+}, 1000);
 
 // ---------------------------------------------------------------- sous-pages de la fiche
 const ONGLETS_TEL = [["outils", "outils", "Outils"], ["lancer", "lecture", "Lancer"], ["apps", "apps", "Apps installées"], ["tests", "test", "Tests"], ["journal", "horloge", "Journal"]];
@@ -1077,6 +1178,36 @@ function blocOutils(t) {
   return h;
 }
 // Apps : « lancer » = des tuiles à ouvrir d'un clic (Apple puis les installées) ; « apps » = la liste détaillée
+// Logos des apps : lus une fois par SpringBoard sur un iPhone, réduits à 96 px et gardés dans ce navigateur (le même
+// logo sert à tous les iPhones). Ceux qui manquent sont demandés par paquets, une fois par iPhone et par minute.
+const ICONES = {};
+function iconeApp(b) {
+  if (!(b in ICONES)) { try { ICONES[b] = localStorage.getItem("icone:" + b) || ""; } catch { ICONES[b] = ""; } }
+  return ICONES[b];
+}
+const iconesDemandees = {};
+async function chargerIcones(t, bundles) {
+  const cle = t.machine + "/" + t.nom;
+  const manquent = [...new Set(bundles)].filter((b) => !iconeApp(b));
+  if (!manquent.length || Date.now() - (iconesDemandees[cle] || 0) < 60000) return;
+  iconesDemandees[cle] = Date.now();
+  let lu;
+  try { lu = (await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "icones", params: { bundles: manquent.slice(0, 60) } })).icones || {}; }
+  catch { return; } // ferme pas encore à jour, ou iPhone occupé : la lettre reste
+  await Promise.all(Object.entries(lu).map(([b, png]) => new Promise((ok) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas"); c.width = c.height = 96;
+      c.getContext("2d").drawImage(img, 0, 0, 96, 96);
+      ICONES[b] = c.toDataURL("image/png");
+      try { localStorage.setItem("icone:" + b, ICONES[b]); } catch { /* stockage plein : gardé pour la session */ }
+      ok();
+    };
+    img.onerror = ok;
+    img.src = "data:image/png;base64," + png;
+  })));
+  if (Object.keys(lu).length) rendre();
+}
 function blocApps(t, lancer) {
   const cle = t.machine + "/" + t.nom, pret = t.etat === "prêt";
   const o = (etat.boites[cle] ||= { filtre: "", ouvert: false });
@@ -1087,7 +1218,10 @@ function blocApps(t, lancer) {
   const f = o.filtre.trim().toLowerCase();
   const vues = liste.filter(([b, n]) => !f || n.toLowerCase().includes(f) || b.toLowerCase().includes(f));
   const teinte = (b) => [...b].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-  const pastille = (b, n) => `<span class="pastille-app" style="--h:${teinte(b)}">${esc((n || b).trim().charAt(0).toUpperCase())}</span>`;
+  // le vrai logo, lu sur l'iPhone (gardé dans ce navigateur) ; sinon la lettre, le temps de le lire
+  if (o.apps && pret) chargerIcones(t, [...APPS_APPLE.map(([b]) => b), ...liste.map(([b]) => b)]);
+  const pastille = (b, n) => iconeApp(b) ? `<img class="pastille-app logo" src="${iconeApp(b)}" alt="" draggable="false">`
+    : `<span class="pastille-app" style="--h:${teinte(b)}">${esc((n || b).trim().charAt(0).toUpperCase())}</span>`;
   const cherche = `<div class="cherche-app">${ic("loupe")}<input data-filtre-apps="${esc(cle)}" value="${esc(o.filtre)}" placeholder="${o.apps ? `Chercher parmi ${liste.length} apps` : "Lecture des apps…"}" autocomplete="off" spellcheck="false"></div>`;
   const attente = !o.apps ? `<div class="muet attente-apps">${ic("relance", "tourne")}Lecture des apps de l'iPhone…</div>` : "";
   if (lancer) {
@@ -1125,7 +1259,7 @@ async function lancerOutil(t, k, extra = {}) {
       if (k === "relancer_wda") toast("WDA relancé");
     } else {
       const op = { tourner_g: "tourner", tourner_d: "tourner", notifications: "glisser", controle: "glisser", recherche: "glisser" }[k] || k;
-      const params = { tourner_g: { sens: "gauche" }, tourner_d: { sens: "droite" }, notifications: { nom: "notifications" }, controle: { nom: "controle" }, recherche: { nom: "recherche" } }[k] || extra.params || {};
+      const params = { tourner_g: { sens: "gauche" }, tourner_d: { sens: "droite" }, notifications: { nom: "notifications" }, controle: { nom: "controle", bas: aBoutonHome((t.mesures || {}).modele) }, recherche: { nom: "recherche" } }[k] || extra.params || {};
       const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op, params });
       if (k === "apps") { o.apps = r.apps || []; o.filtre = ""; }
       else if (k === "position") {}
@@ -1656,7 +1790,8 @@ function rendre() {
     if (t && cadre && cadre.dataset.cle === t.machine + "/" + t.nom && cadre.dataset.url === (etat.directs[t.machine + "/" + t.nom] ? etat.directs[t.machine + "/" + t.nom] + paramCamera(t) : "")) {
       page.querySelector(".boutons-tel").outerHTML = gaucheTel(t).match(/<div class="boutons-tel">[\s\S]*?<\/div>/)[0];
       const tete = document.getElementById("tete-tel");
-      if (tete) { const neuf = teteTel(t); if (tete.dataset.html !== neuf) { tete.innerHTML = neuf; tete.dataset.html = neuf; } }
+      // en place (morph) : la bulle de signature survolée ne se refait pas, donc ne clignote pas, à chaque seconde
+      if (tete) { const neuf = teteTel(t); if (tete.dataset.html !== neuf) { const tmp = document.createElement("div"); tmp.innerHTML = neuf; morph(tete, tmp); tete.dataset.html = neuf; } }
       const tmp = document.createElement("div"); tmp.innerHTML = droiteTel(t);
       const droite = document.getElementById("droite"), avant = droite.querySelector(".corps-tel")?.dataset.onglet;
       if (avant && avant !== tmp.querySelector(".corps-tel")?.dataset.onglet) droite.innerHTML = tmp.innerHTML; else morph(droite, tmp);
@@ -2539,8 +2674,7 @@ function boutonSigner(t) {
     : `<div class="sig-bulle"><b class="sig-titre">${s.erreur ? "Signature en échec" : "Signature en cours"}</b>
       <ol class="sig-etapes">${etapes.map(([, l], k) => `<li class="${k < n ? "fait" : k === n ? "ici" : ""}">${esc(l)}</li>`).join("")}</ol>
       <p class="${s.erreur ? "sig-err" : ""}">${esc(s.texte || "")}</p>
-      <div class="sig-lignes">${ligne("Commencée", s.depuis ? `${date(s.depuis)} · il y a ${ecoule}` : "")}${ligne("État chez Apple", s.etat_apple || "")}${ligne("Dernière vérification", s.verifie ? `il y a ${duree(maintenant - s.verifie)}` : "")}${ligne("Prochaine", s.prochain ? (s.prochain > maintenant ? `dans ${duree(s.prochain - maintenant)}` : "imminente") : "")}</div>
-      <small>Apple met parfois jusqu'à 72 h. L'iPhone passera tout seul en WDA, rien à faire.</small></div>`;
+      <div class="sig-lignes">${ligne("Commencée", s.depuis ? date(s.depuis) : "")}${ligne("Durée", ecoule)}${ligne("État chez Apple", s.etat_apple || "")}${ligne("Dernière vérification", s.verifie ? `il y a ${duree(maintenant - s.verifie)}` : "")}${ligne("Prochaine", s.prochain ? (s.prochain > maintenant ? `dans ${duree(s.prochain - maintenant)}` : "imminente") : "")}</div></div>`;
   return `<span class="sig-direct ${s?.erreur ? "err" : ""}"><button class="btn" disabled><i class="sig-point"></i>${esc(court)}</button>${bulle}</span>`;
 }
 // Image de l'écran d'un iPhone : la même liste déroulante que celle de la flotte, en haut de la fiche
@@ -2725,6 +2859,14 @@ document.addEventListener("click", async (e) => {
       return ouvrirDeroulant(der, choixVideo(machines), commun, (v) => videoFlotte(v));
     }
     const m = machinesOk().find((x) => x.machine === der.dataset.m);
+    if (der.dataset.deroulant === "decharge") {
+      const r = m.ferme.relance_decharge || {};
+      return ouvrirDeroulant(der, SEUILS_DECHARGE.map((v) => [String(v), v ? `Sous ${v} %` : "Coupée", v ? "" : "Une notification seulement", false]), String(r.active ? r.seuil : 0), async (v) => {
+        try { await invoke("relance_decharge", { machine: m.machine, active: +v > 0, seuil: +v || r.seuil || 30 }); toast(+v ? `Relance USB sous ${v} %` : "Relance USB coupée"); }
+        catch (err) { toast(String(err), 6000); }
+        await lireFlotte(); rendre();
+      }, "relance");
+    }
     if (der.dataset.deroulant === "repos")
       return ouvrirDeroulant(der, DELAIS_REPOS.map(([s]) => [String(s), dureeRepos(s), s === 0 ? "L'iPhone reste déverrouillé" : "", false]), String(m.ferme.repos_s ?? 60), async (v) => {
         try { await invoke("repos", { machine: m.machine, secondes: +v }); toast(`Verrouillage : ${dureeRepos(+v)}`); } catch (err) { toast(String(err), 6000); }
@@ -2925,7 +3067,8 @@ function contenuReglagesMachine(nom) {
   return `<div class="tete-modale"><h3>${ic("reglages")}Réglages · ${esc(nom)}</h3><button class="fermer-modale" data-fermer-machine title="Fermer">✕</button></div>
     ${panneauNouveaux(nom)}
     <div class="titre-section">Écran</div><div class="panneau prefs"><div class="pref"><div><b>Verrouillage sans activité</b><p>Un iPhone que personne ne regarde ni ne touche se reverrouille après ce délai.</p></div>
-      <button class="liste" data-deroulant="repos" data-m="${esc(nom)}">${ic("horloge")}<span>${dureeRepos(s)}</span>${ic("chevron")}</button></div></div>`;
+      <button class="liste" data-deroulant="repos" data-m="${esc(nom)}">${ic("horloge")}<span>${dureeRepos(s)}</span>${ic("chevron")}</button></div></div>
+    ${m.ferme.relance_decharge ? `<div class="titre-section">Batterie</div><div class="panneau prefs">${prefDecharge(m)}</div>` : ""}`;
 }
 function ouvrirReglagesMachine(nom) {
   fermerMenu();
@@ -3102,6 +3245,7 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (el.hasAttribute("data-tout-deverrouiller")) return toutDeverrouiller();
+  if (el.dataset.journalVue) { localStorage.setItem("journalVue", el.dataset.journalVue); return rendre(); }
   if (el.dataset.ongletTel) {
     localStorage.setItem("ongletTel", el.dataset.ongletTel); rendre();
     if (pref("animations")) document.querySelector(".corps-tel")?.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 180, easing: "cubic-bezier(.2,.8,.2,1)" });

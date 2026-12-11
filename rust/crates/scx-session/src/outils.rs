@@ -147,6 +147,22 @@ pub async fn apps(provider: &dyn IdeviceProvider) -> Result<Value> {
     Ok(json!(apps.into_iter().map(|(b, n, v)| json!([b, n, v])).collect::<Vec<_>>()))
 }
 
+/// Les vrais logos des apps (PNG, en base64), lus sur l'iPhone par SpringBoard ; une app sans logo est sautée.
+/// Au plus 60 par appel, sur une seule connexion.
+pub async fn icones(provider: &dyn IdeviceProvider, bundles: &[String]) -> Result<Value> {
+    use base64::Engine;
+    let mut sb = idevice::springboardservices::SpringBoardServicesClient::connect(provider).await?;
+    let mut sortie = serde_json::Map::new();
+    for b in bundles.iter().take(60) {
+        if let Ok(Ok(png)) = tokio::time::timeout(std::time::Duration::from_secs(4), sb.get_icon_pngdata(b.clone())).await {
+            if !png.is_empty() {
+                sortie.insert(b.clone(), json!(base64::engine::general_purpose::STANDARD.encode(png)));
+            }
+        }
+    }
+    Ok(Value::Object(sortie))
+}
+
 /// Le chemin du paquet d'une app sur l'iPhone : les processus ne portent que le chemin de leur exécutable.
 pub async fn chemin_app(provider: &dyn IdeviceProvider, bundle: &str) -> Result<String> {
     let apps = InstallationProxyClient::connect(provider).await?.get_apps(None, Some(vec![bundle.to_owned()])).await?;

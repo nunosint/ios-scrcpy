@@ -630,6 +630,15 @@ async fn outil(s: &Session, c: &Value) -> Result<Response> {
     if op == "apps" {
         return Ok(json_rep(StatusCode::OK, json!({"ok": true, "apps": outils::apps(&*s.provider).await?})));
     }
+    if op == "journal" {
+        let depuis = c["depuis"].as_u64().unwrap_or(0);
+        let max = c["max"].as_u64().unwrap_or(800) as usize;
+        return Ok(json_rep(StatusCode::OK, json!({"ok": true, "journal": crate::journal::lignes(&s.provider, depuis, max)})));
+    }
+    if op == "icones" {
+        let bundles: Vec<String> = c["bundles"].as_array().map(|a| a.iter().filter_map(|b| b.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        return Ok(json_rep(StatusCode::OK, json!({"ok": true, "icones": outils::icones(&*s.provider, &bundles).await?})));
+    }
     if s.o.lecture_seule {
         return Ok(erreur(StatusCode::FORBIDDEN, "lecture seule"));
     }
@@ -657,6 +666,8 @@ async fn outil(s: &Session, c: &Value) -> Result<Response> {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
             let g = match c["nom"].as_str() {
                 Some("notifications") => (0.2, 0.004, 0.2, 0.65),
+                // iPhone à bouton home (SE, 8…) : le Centre de contrôle monte du bord bas
+                Some("controle") if c["bas"].as_bool() == Some(true) => (0.5, 0.999, 0.5, 0.42),
                 Some("controle") => (0.88, 0.004, 0.88, 0.6),
                 Some("recherche") => (0.5, 0.35, 0.5, 0.75),
                 _ => return Ok(erreur(StatusCode::BAD_REQUEST, "geste inconnu")),

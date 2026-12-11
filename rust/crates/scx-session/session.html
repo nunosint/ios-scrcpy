@@ -1037,7 +1037,22 @@ if (CONFIG.lectureSeule) {
       ws.send(JSON.stringify({ op, x, y }));
     }
   };
-  const poser = direct('d'), bouger = direct('m'), lever = direct('u');
+  const bouger = direct('m'), lever = direct('u');
+  // Un glissé commencé tout près d'un bord part du bord même : iOS ne reconnaît ses gestes système (Centre de contrôle
+  // du SE par le bas, accueil, notifications) que s'ils naissent sur le bord, et le doigt de la souris s'arrête avant.
+  // Un simple appui près du bord reste où il est (une barre d'onglets en bas d'une app) : le doigt n'est posé qu'au
+  // premier mouvement, au bord ; levé sans bouger, il est posé puis levé à sa vraie place.
+  const presDuBord = ([, y]) => y > 0.96 || y < 0.03;
+  const auBord = ([x, y]) => [x, y > 0.96 ? 0.999 : y < 0.03 ? 0.001 : y];
+  let enAttente = null;
+  const envoyer = (op, [x, y]) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op, x, y })); };
+  const poser = (e) => {
+    const p = frac(e);
+    if (presDuBord(p)) { enAttente = p; return; }
+    enAttente = null; envoyer('d', p);
+  };
+  const bougerDirect = (e) => { if (enAttente) { envoyer('d', auBord(enAttente)); enAttente = null; } bouger(e); };
+  const leverDirect = (e) => { if (enAttente) { envoyer('d', enAttente); enAttente = null; } lever(e); };
   if (hid) ouvrirWs();
 
   // Contrôle WDA : le geste est rejoué en entier une fois le doigt levé.
@@ -1060,7 +1075,7 @@ if (CONFIG.lectureSeule) {
   ecran.addEventListener('pointermove', e => {
     if (!pose) return;
     montrer(e, true);
-    if (enDirect) return bouger(e);
+    if (enDirect) return bougerDirect(e);
     const t = performance.now();
     if (t - dernier < 30) return;
     dernier = t; chemin.push(frac(e));
@@ -1068,13 +1083,13 @@ if (CONFIG.lectureSeule) {
   const fin = e => {
     if (!pose) return;
     pose = false; montrer(e, false);
-    if (enDirect) return lever(e);
+    if (enDirect) return leverDirect(e);
     chemin.push(frac(e));
     const duree = Math.round(performance.now() - t0), r = ecran.getBoundingClientRect();
     const a = chemin[0], b = chemin[chemin.length - 1];
     if (Math.hypot((b[0] - a[0]) * r.width, (b[1] - a[1]) * r.height) < 8)
       post('/geste', { points: [a], duree: duree > 500 ? 800 : 60 });
-    else post('/geste', { points: reduire(chemin, 15), duree: Math.max(120, Math.min(duree, 3000)) });
+    else { if (presDuBord(chemin[0])) chemin[0] = auBord(chemin[0]); post('/geste', { points: reduire(chemin, 15), duree: Math.max(120, Math.min(duree, 3000)) }); }
     chemin = [];
   };
   ecran.addEventListener('pointerup', fin);
