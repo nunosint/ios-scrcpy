@@ -200,6 +200,9 @@ addEventListener('message', (e) => {
   } catch (_) {}
 });
 addEventListener('message', (e) => {
+  if (e.data && e.data.scx_repeindre && INTEGRE) { try { video.repeindre(); } catch (_) {} }
+});
+addEventListener('message', (e) => {
   if (!e.data || !e.data.scx_cliche || !imageDite) return;
   const source = e.source;
   video.cliche().then((blob) => {
@@ -594,7 +597,13 @@ function rognageMesure(frame, utileL, utileH) {
     for (const k in compte) compte[k] = 0;
   }, 1000);
   let cadence = { s: 0, recues: 0, dessinees: 0, max: 0, depuis: performance.now() };
-  return { config, video, image, fluxOuvert, cliche, fermer };
+  // La vue de l'app se montre : la dernière image redessinée (une vue cachée peut ne pas l'avoir affichée,
+  // et un écran immobile n'en envoie pas d'autre : la fiche restait noire)
+  function repeindre() {
+    if (!ecran.width) return;
+    ctx.save(); ctx.globalCompositeOperation = 'copy'; ctx.drawImage(ecran, 0, 0); ctx.restore();
+  }
+  return { config, video, image, fluxOuvert, cliche, repeindre, fermer };
 }
 
 // Dans le worker : reçoit le canevas, puis les paquets (transférés, sans copie)
@@ -656,6 +665,7 @@ function travailleurVideo() {
     else if (d.t === 'video') m.video(d.type, new Uint8Array(d.b));
     else if (d.t === 'image') m.image(new Uint8Array(d.b));
     else if (d.t === 'flux') m.fluxOuvert();
+    else if (d.t === 'repeindre') m.repeindre();
     else if (d.t === 'cliche') m.cliche().then(b => postMessage({ cliche: b, id: d.id })).catch(() => postMessage({ cliche: null, id: d.id }));
     else if (d.t === 'fermer') m.fermer();
     else if (d.t === 'brancher') lireFlux(d.url);
@@ -689,6 +699,7 @@ const video = (() => {
   v.image = (corps) => appeler(() => { const b = copie(corps); worker.postMessage({ t: 'image', b }, [b]); }, () => moteur.image(corps));
   v.fluxOuvert = () => appeler(() => worker.postMessage({ t: 'flux' }), () => moteur.fluxOuvert());
   v.fermer = () => appeler(() => worker.postMessage({ t: 'fermer' }), () => moteur.fermer());
+  v.repeindre = () => appeler(() => worker.postMessage({ t: 'repeindre' }), () => moteur.repeindre());
   v.cliche = () => new Promise((ok) => appeler(() => { const id = ++n; cliches.set(id, ok); worker.postMessage({ t: 'cliche', id }); }, () => moteur.cliche().then(ok, () => ok(null))));
   try {
     if (typeof Worker !== 'function' || typeof ecran.transferControlToOffscreen !== 'function') throw 0;

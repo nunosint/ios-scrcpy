@@ -8,7 +8,7 @@ document.documentElement.classList.toggle("sans-animations", localStorage.getIte
 const WEB = !tauri && !!window.scxWeb;
 // écran de la fiche dans une vue séparée (plus bas : placerVueEcran)
 const VUE_SEPAREE = !!tauri && !WEB;
-const vueEcran = { url: "", ouverte: false, cle: "", image: false, coin: -1, attenteCliche: null };
+const vueEcran = { url: "", ouverte: false, cle: "", image: false, coin: -1, attenteCliche: null, depuis: 0, montree: false };
 const ecranFiche = () => document.querySelector(".cadre .place-ecran, .cadre iframe");
 const invoke = (cmd, args) => (tauri ? tauri.core.invoke(cmd, args) : WEB ? window.scxWeb.invoke(cmd, args) : Promise.reject("hors de l'app ios-scrcpy"));
 const ouvrirLien = (url) => (tauri ? tauri.opener.openUrl(url) : window.open(url));
@@ -2150,7 +2150,7 @@ window.addEventListener("message", (e) => {
 // écran éteint, cliché) ou un menu, une fenêtre de l'app la couvrirait : une vue native passe devant tout le HTML.
 function fermerVueEcran() {
   if (!vueEcran.ouverte) return;
-  Object.assign(vueEcran, { url: "", ouverte: false, cle: "", image: false, coin: -1 });
+  Object.assign(vueEcran, { url: "", ouverte: false, cle: "", image: false, coin: -1, montree: false });
   invoke("ecran_fermer").catch(() => {});
 }
 function rechargerEcranFiche(f) {
@@ -2181,13 +2181,14 @@ function placerVueEcran() {
   requestAnimationFrame(placerVueEcran);
   const p = etat.vue === "tel" ? document.querySelector(".cadre .place-ecran") : null;
   if (!p || !p.dataset.url) return fermerVueEcran();
-  if (p.dataset.url !== vueEcran.url) Object.assign(vueEcran, { url: p.dataset.url, image: false, coin: -1 });
+  if (p.dataset.url !== vueEcran.url) Object.assign(vueEcran, { url: p.dataset.url, image: false, coin: -1, depuis: performance.now() });
   const vitre = p.closest(".vitre"), r = p.getBoundingClientRect();
   // couverte par un menu ou une fenêtre de l'app : hors de la fenêtre (une vue native passe devant tout le HTML,
   // et elle prendrait les clics). Sinon en place, transparente tant que sa première image n'est pas là ou qu'un
   // voile de la fiche doit se voir : déjà peinte quand elle apparaît (plus d'écran noir entre cliché et direct).
   const couverte = placeCouverte(p, r);
-  const visible = vueEcran.image && !vitre.querySelector(".voile:not([hidden]), .panne:not([hidden]), .eteint-direct:not([hidden])");
+  // sa première image, ou 1,2 s au plus (si le message de la page se perdait, la fiche restait noire)
+  const visible = (vueEcran.image || performance.now() - vueEcran.depuis > 1200) && !vitre.querySelector(".voile:not([hidden]), .panne:not([hidden]), .eteint-direct:not([hidden])");
   const x = couverte ? -20000 : Math.round(r.left * 2) / 2, y = couverte ? 0 : Math.round(r.top * 2) / 2;
   const l = Math.round(r.width * 2) / 2, h = Math.round(r.height * 2) / 2;
   // les coins de la vue native suivent ceux de la vitre (sinon ses coins noirs dépassent de l'arrondi)
@@ -2196,7 +2197,11 @@ function placerVueEcran() {
   if (cle !== vueEcran.cle) {
     vueEcran.cle = cle; vueEcran.ouverte = true;
     invoke("ecran_placer", { url: p.dataset.url, x, y, l, h, coin, visible })
-      .then(() => { if (visible && !couverte) setTimeout(retirerCliche, 80); })
+      .then(() => {
+        if (visible && !vueEcran.montree) messageVue({ scx_repeindre: true });
+        vueEcran.montree = visible;
+        if (visible && !couverte) setTimeout(retirerCliche, 80);
+      })
       .catch((err) => { vueEcran.cle = ""; trace("vue de l'écran : " + err); });
   }
   if (vueEcran.image && vueEcran.coin !== 0) { vueEcran.coin = 0; messageVue({ scx_coin: 0 }); }
