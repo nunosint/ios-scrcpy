@@ -237,25 +237,27 @@ function moteurVideo(api) {
   const echCtx = echantillon.getContext('2d', { willReadFrequently: true });
   let sombreAvant = null, mesureT = 0, minuteNoir = null, minuteFlux = null, minuteLecture = null, dessineesTotal = 0, dernierClair = null;
   const direSombre = (sombre) => { if (sombre !== sombreAvant) { sombreAvant = sombre; api.envoyer({ sombre }); } };
-  function mesurerSombre(source, l, h) {
-  // L'image est copiée en 8×16 à chaque fois (dessin seul, sans relecture) ; la relecture des pixels se fait au plus
-  // toutes les 0,7 s, sauf pendant un doute (noir en attente, ou déjà dit noir), où chaque image compte. Une image
-  // sautée est relue 0,4 s plus tard si rien ne l'a suivie : la dernière image avant que l'écran s'éteigne (CoreDevice
-  // se tait ensuite) est toujours mesurée. Avant, elle pouvait tomber dans les 0,7 s et la carte restait noire sans
-  // jamais dire « éteint ».
-  if (!api.integre) return;
-  try {
-    echCtx.fillStyle = '#000'; echCtx.fillRect(0, 0, 8, 16);
-    echCtx.drawImage(source, 0, 0, l, h);
-  } catch (e) { return; }
-  clearTimeout(minuteLecture);
-  if (!minuteNoir && sombreAvant !== true && performance.now() - mesureT < 700) { minuteLecture = setTimeout(lireSombre, 400); return; }
-  lireSombre();
-}
+  // Écran éteint ? Jamais mesuré pendant le mouvement : la miniature (lue par le processeur) obligeait WebKit à
+  // rapatrier chaque image de la carte graphique (2,8 millions de pixels par image sur un iPhone 12, 50 fois par
+  // seconde) et la relecture faisait attendre le dessin : le 12 mini saccadait dans l'app, pas dans une fenêtre
+  // à part (sans cette mesure). Mesuré sur le canevas affiché : la dernière image, 0,4 s après qu'il ne bouge plus
+  // (CoreDevice se tait écran éteint), et la première après un silence (écran qui se rallume).
+  let derniereImageT = 0;
+  function mesurerSombre() {
+    if (!api.integre) return;
+    const t = performance.now(), apresSilence = t - derniereImageT > 1000;
+    derniereImageT = t;
+    clearTimeout(minuteLecture);
+    if (apresSilence || minuteNoir) lireSombre();
+    else minuteLecture = setTimeout(lireSombre, 400);
+  }
 function lireSombre() {
   minuteLecture = null;
   mesureT = performance.now();
   try {
+    if (!ecran.width) return;
+    echCtx.fillStyle = '#000'; echCtx.fillRect(0, 0, 8, 16);
+    echCtx.drawImage(ecran, 0, 0, 8, 16);
     const d = echCtx.getImageData(0, 0, 8, 16).data; let max = 0;
     for (let k = 0; k < d.length; k += 4) max = Math.max(max, d[k], d[k + 1], d[k + 2]);
     // noir : dit seulement si aucune image claire n'arrive dans les 1,5 s (WDA n'envoie rien quand l'écran est figé)
