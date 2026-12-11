@@ -85,7 +85,6 @@
 <div id="etat">Connexion à l'iPhone…</div>
 <script>
 const ecran = document.getElementById('ecran'), etat = document.getElementById('etat');
-const ctx = ecran.getContext('2d', { alpha: false });
 const touche = document.getElementById('touche'), stats = document.getElementById('stats');
 // Intégrée dans ios-scrcpy (?integre) : ni barre ni bulle, l'app affiche l'état à sa façon.
 const INTEGRE = new URLSearchParams(location.search).has('integre');
@@ -138,76 +137,35 @@ if (!new URLSearchParams(location.search).has('fenetre')) document.body.classLis
 stats.hidden = !CONFIG.stats;
 
 // ---- vidéo : messages [longueur][type][données] sur /flux ; JPEG/PNG dessinés, H.264/HEVC décodés (WebCodecs)
-let images = 0, codec = '', taille = '', derniereClef = 0;
+// Comme les tuiles d'octo : décodage, recadrage, mesures et dessin dans un worker, sur le canevas qui lui est
+// transféré (OffscreenCanvas). Le fil de la page ne fait plus que lire le flux : avant, chaque image passait par
+// deux relectures de pixels (getImageData) sur ce fil, ~130 par seconde avec trois cartes, et la vidéo défilait
+// au ralenti, au rythme de la page. Sans worker possible, le même moteur tourne ici.
+let images = 0, codecFlux = '', taille = '', tailleCanevas = [0, 0];
 // Suivi (page ouverte avec ?diag=1) : une ligne par seconde envoyée au journal de la session,
 // pour voir d'où vient un figement sans avoir à ouvrir la console du navigateur.
 const diag = new URLSearchParams(location.search).has('diag');
-const compte = { recues: 0, decodees: 0, sorties: 0, dessinees: 0, sautees: 0, clefs: 0 };
-// Temps passé dans le décodeur, image par image (instant d'envoi au décodeur, par horodatage).
-const envoiDecodeur = new Map();
-let retardDec = { total: 0, n: 0, max: 0 };
-let diagT = performance.now();
-// Luminosité moyenne de ce qui est réellement peint dans le canevas (0 = noir).
-function lumiere() {
-  try {
-    const d = ctx.getImageData(0, 0, ecran.width, ecran.height).data;
-    let t = 0, n = 0;
-    for (let i = 0; i < d.length; i += 4 * 997) { t += d[i] + d[i + 1] + d[i + 2]; n += 3; }
-    return n ? Math.round(t / n) : -1;
-  } catch (e) { return 'illisible'; }
-}
+let statsMoteur = {}, diagT = performance.now();
 if (diag) setInterval(() => {
-  const f = decodeur ? decodeur.decodeQueueSize : -1;
   // L'écart réel entre deux rapports : s'il vaut 1000 ms alors que le serveur les reçoit en rafale,
   // c'est le réseau ; s'il vaut plusieurs secondes, c'est la page elle-même qui s'est arrêtée.
   const ecart = Math.round(performance.now() - diagT); diagT = performance.now();
-  post('/diag', { texte: `ecart=${ecart}ms recues=${compte.recues} decodees=${compte.decodees} sorties=${compte.sorties} `
-    + `dessinees=${compte.dessinees} sautees=${compte.sautees} clefs=${compte.clefs} file=${f} `
-    + `etat=${decodeur ? decodeur.state : 'aucun'} canevas=${ecran.width}x${ecran.height} `
-    + `affiche=${ecran.clientWidth}x${ecran.clientHeight} lumiere=${lumiere()} `
-    + `decodeur_ms=${retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-'}/${Math.round(retardDec.max)} `
-    + `retenues=${compte.decodees - compte.sorties}` });
-  retardDec = { total: 0, n: 0, max: 0 };
-  for (const k in compte) compte[k] = 0;
+  const m = statsMoteur;
+  post('/diag', { texte: `ecart=${ecart}ms moteur=${video.ou} recues=${m.recues} decodees=${m.decodees} sorties=${m.sorties} `
+    + `dessinees=${m.dessinees} sautees=${m.sautees} clefs=${m.clefs} file=${m.file} etat=${m.etat} `
+    + `canevas=${tailleCanevas[0]}x${tailleCanevas[1]} affiche=${ecran.clientWidth}x${ecran.clientHeight} `
+    + `decodeur_ms=${m.decodeur_ms} retenues=${m.retenues}` });
 }, 1000);
 setInterval(() => {
   const r = ecran.getBoundingClientRect();
-  const brut = utileCache ? ` (brut ${utileCache[2]}×${utileCache[3]})` : '';
-  stats.textContent = `${CONFIG.video} · ${images} i/s · ${taille}${brut} · fenêtre ${Math.round(r.width)}×${Math.round(r.height)}`
-    + ` sur ${innerWidth}×${innerHeight}${codec ? ' · ' + codec : ''}`;
+  stats.textContent = `${CONFIG.video} · ${images} i/s · ${taille} · fenêtre ${Math.round(r.width)}×${Math.round(r.height)}`
+    + ` sur ${innerWidth}×${innerHeight}${codecFlux ? ' · ' + codecFlux : ''}`;
   images = 0;
 }, 1000);
 
-// Écran éteint ? Mesuré au plus toutes les 0,7 s sur l'image dessinée, réduite à 8×16. Noir confirmé deux fois
-// de suite avant de le dire (une image noire de passage ne suffit pas) ; allumé dit tout de suite.
-const echantillon = document.createElement('canvas'); echantillon.width = 8; echantillon.height = 16;
-const echCtx = echantillon.getContext('2d', { willReadFrequently: true });
-let sombreAvant = null, mesureT = 0, minuteNoir = null;
+// Écran éteint ? Mesuré par le moteur sur l'image dessinée ; ici on le redit à l'app.
+let sombreAvant = null;
 const direSombre = (sombre) => { if (sombre !== sombreAvant) { sombreAvant = sombre; parent.postMessage({ scx_sombre: sombre }, '*'); } };
-function mesurerSombre(source, l, h) {
-  // Une mesure toutes les 0,7 s, sauf pendant un doute (noir en attente, ou déjà dit noir) : là, chaque image
-  // compte. Sinon, au déverrouillage, la dernière image mesurée était noire, les claires qui suivaient étaient
-  // sautées, l'écran d'accueil figé n'envoyait plus rien et la vignette disait « éteint ».
-  if (!INTEGRE || (!minuteNoir && sombreAvant !== true && performance.now() - mesureT < 700)) return;
-  mesureT = performance.now();
-  try {
-    echCtx.fillStyle = '#000'; echCtx.fillRect(0, 0, 8, 16);
-    echCtx.drawImage(source, 0, 0, l, h);
-    const d = echCtx.getImageData(0, 0, 8, 16).data; let max = 0;
-    for (let k = 0; k < d.length; k += 4) max = Math.max(max, d[k], d[k + 1], d[k + 2]);
-    // noir : dit seulement si aucune image claire n'arrive dans les 1,5 s (WDA n'envoie rien quand l'écran est figé)
-    if (max >= 14) { clearTimeout(minuteNoir); minuteNoir = null; direSombre(false); }
-    else if (!minuteNoir && sombreAvant !== true) minuteNoir = setTimeout(() => { minuteNoir = null; direSombre(true); }, 1500);
-  } catch (e) {}
-}
-function dessiner(source, l, h) {
-  compte.dessinees++;
-  if (ecran.width !== l || ecran.height !== h) { ecran.width = l; ecran.height = h; }
-  ctx.drawImage(source, 0, 0, l, h);
-  mesurerSombre(source, 8, 16);
-  images += 1; premiereImage(); taille = l + '×' + h; dire('');
-  annoncerTaille(l, h);
-}
 
 // La fenêtre n'a pas forcément la proportion de l'écran de l'iPhone : on la redit au script, qui ajuste,
 // et on recommence après chaque redimensionnement (deux ou trois passes suffisent, au pixel près).
@@ -221,12 +179,94 @@ function annoncerTaille(l, h) {
 let minuteurTaille = null;
 addEventListener('resize', () => {
   clearTimeout(minuteurTaille);
-  minuteurTaille = setTimeout(() => annoncerTaille(ecran.width, ecran.height), 150);
+  minuteurTaille = setTimeout(() => annoncerTaille(tailleCanevas[0], tailleCanevas[1]), 150);
 });
 
-// HEVC de CoreDevice : sous un mouvement rapide, l'iPhone réduit parfois l'image dans le coin haut-gauche
+// Dans l'app : la première image dite à la fiche (elle retire le cliché de la carte), et un cliché de
+// l'écran à la demande (la fiche s'ouvre sur l'image de la carte au lieu d'un écran noir).
+let imageDite = false;
+function premiereImage() {
+  if (imageDite || !INTEGRE) return;
+  imageDite = true;
+  try { parent.postMessage({ scx_image: true }, '*'); } catch (e) {}
+}
+// L'app demande où en est l'écran (elle a pu afficher « Connexion… » après notre dernier message) :
+// on répète l'état, et « image » si une image est déjà là
+addEventListener('message', (e) => {
+  if (!e.data || !e.data.scx_demande || !INTEGRE) return;
+  try {
+    if (imageDite) parent.postMessage({ scx_image: true }, '*');
+    parent.postMessage({ scx_etat: ditAvant || '' }, '*');
+  } catch (_) {}
+});
+addEventListener('message', (e) => {
+  if (!e.data || !e.data.scx_cliche || !imageDite) return;
+  const source = e.source;
+  video.cliche().then((blob) => {
+    if (!blob) return;
+    const lecteur = new FileReader();
+    lecteur.onload = () => { try { source.postMessage({ scx_cliche: lecteur.result }, '*'); } catch (err) {} };
+    lecteur.readAsDataURL(blob);
+  }).catch(() => {});
+});
+
+// Ce que le moteur dit à la page (dans le worker : par message ; sinon : directement)
+let dernierEffacement = 0;
+function duMoteur(m) {
+  if (m.clef) post('/clef', {});
+  if (m.premiere) premiereImage();
+  if (m.taille) { tailleCanevas = m.taille; taille = m.taille[0] + '×' + m.taille[1]; annoncerTaille(m.taille[0], m.taille[1]); }
+  if (m.sombre !== undefined) direSombre(m.sombre);
+  if (m.signal) signaler(m.signal);
+  if (m.dire !== undefined) dire(m.dire);
+  if (m.dessinees) { images += m.dessinees; if (etat.textContent) dire(''); }
+  if (m.stats) statsMoteur = m.stats;
+}
+
+// Le moteur vidéo : le même code dans le worker et, en repli, sur le fil de la page.
+function moteurVideo(api) {
+  const ecran = api.ecran, ctx = ecran.getContext('2d', { alpha: false });
+  const compte = { recues: 0, decodees: 0, sorties: 0, dessinees: 0, sautees: 0, clefs: 0 };
+  let codec = '', derniereClef = 0, nouvellesImages = 0;
+  const envoiDecodeur = new Map();
+  let retardDec = { total: 0, n: 0, max: 0 };
+  const signaler = (texte) => api.envoyer({ signal: texte });
+  // Écran éteint ? Mesuré au plus toutes les 0,7 s sur l'image dessinée, réduite à 8×16. Noir confirmé avant de
+  // le dire (une image noire de passage ne suffit pas) ; allumé dit tout de suite.
+  const echantillon = api.toile(8, 16);
+  const echCtx = echantillon.getContext('2d', { willReadFrequently: true });
+  let sombreAvant = null, mesureT = 0, minuteNoir = null;
+  const direSombre = (sombre) => { if (sombre !== sombreAvant) { sombreAvant = sombre; api.envoyer({ sombre }); } };
+  function mesurerSombre(source, l, h) {
+  // Une mesure toutes les 0,7 s, sauf pendant un doute (noir en attente, ou déjà dit noir) : là, chaque image
+  // compte. Sinon, au déverrouillage, la dernière image mesurée était noire, les claires qui suivaient étaient
+  // sautées, l'écran d'accueil figé n'envoyait plus rien et la vignette disait « éteint ».
+  if (!api.integre || (!minuteNoir && sombreAvant !== true && performance.now() - mesureT < 700)) return;
+  mesureT = performance.now();
+  try {
+    echCtx.fillStyle = '#000'; echCtx.fillRect(0, 0, 8, 16);
+    echCtx.drawImage(source, 0, 0, l, h);
+    const d = echCtx.getImageData(0, 0, 8, 16).data; let max = 0;
+    for (let k = 0; k < d.length; k += 4) max = Math.max(max, d[k], d[k + 1], d[k + 2]);
+    // noir : dit seulement si aucune image claire n'arrive dans les 1,5 s (WDA n'envoie rien quand l'écran est figé)
+    if (max >= 14) { clearTimeout(minuteNoir); minuteNoir = null; direSombre(false); }
+    else if (!minuteNoir && sombreAvant !== true) minuteNoir = setTimeout(() => { minuteNoir = null; direSombre(true); }, 1500);
+  } catch (e) {}
+}
+
+  let imageDite = false, derniereTaille = '';
+  function premiereImage() { if (!imageDite) { imageDite = true; api.envoyer({ premiere: true }); } }
+  function annoncerTaille(l, h) { const k = l + 'x' + h; if (k !== derniereTaille) { derniereTaille = k; api.envoyer({ taille: [l, h] }); } }
+  function dessiner(source, l, h) {
+    compte.dessinees++;
+    if (ecran.width !== l || ecran.height !== h) { ecran.width = l; ecran.height = h; }
+    ctx.drawImage(source, 0, 0, l, h);
+    mesurerSombre(source, 8, 16);
+    nouvellesImages++; premiereImage(); annoncerTaille(l, h);
+  }
+  // HEVC de CoreDevice : sous un mouvement rapide, l'iPhone réduit parfois l'image dans le coin haut-gauche
 // (le reste en gris 128) : on repère le rectangle utile et on l'étire.
-const sonde = document.createElement('canvas'), sondeCtx = sonde.getContext('2d', { willReadFrequently: true });
+const sonde = api.toile(1, 1), sondeCtx = sonde.getContext('2d', { willReadFrequently: true });
 
 // Le rectangle utile d'une image : la vidéo de l'iPhone arrive complétée de noir à droite et en bas, et sa
 // taille change selon la session (l'iPhone envoie tantôt l'image qu'il dessine, tantôt celle de sa dalle).
@@ -235,8 +275,8 @@ const sonde = document.createElement('canvas'), sondeCtx = sonde.getContext('2d'
 let utileCache = null, utileMesureA = 0, utileVus = [];
 function contenu(frame) {
   const L = frame.displayWidth, H = frame.displayHeight;
-  if (CONFIG.rogner === 'non') return [L, H, L, H];
-  if (Array.isArray(CONFIG.rogner)) return [Math.min(L, CONFIG.rogner[0]), Math.min(H, CONFIG.rogner[1]), L, H];
+  if (api.rogner === 'non') return [L, H, L, H];
+  if (Array.isArray(api.rogner)) return [Math.min(L, api.rogner[0]), Math.min(H, api.rogner[1]), L, H];
   // Pendant un mouvement, l'iPhone envoie parfois l'écran réduit en haut à gauche, le reste noir (vu sous WebKit,
   // dans l'app) : cette image-là est mesurée seule, et sa mesure n'entre ni dans le cache ni dans la médiane
   // (gardée, elle zoomait ×2 les images pleines qui suivent, jusqu'au mouvement suivant).
@@ -293,7 +333,7 @@ function contenu(frame) {
 }
 
 // Image réduite : le quart bas-droit (hors des bandes de bord) presque entièrement noir
-const sondeReduite = document.createElement('canvas'); sondeReduite.width = 24; sondeReduite.height = 52;
+const sondeReduite = api.toile(24, 52);
 const sondeReduiteCtx = sondeReduite.getContext('2d', { willReadFrequently: true });
 function imageReduite(frame) {
   try {
@@ -344,82 +384,219 @@ function rognageMesure(frame, utileL, utileH) {
   } catch (e) { return null; }
 }
 
-// Dans l'app : la première image dite à la fiche (elle retire le cliché de la carte), et un cliché de
-// l'écran à la demande (la fiche s'ouvre sur l'image de la carte au lieu d'un écran noir).
-let imageDite = false;
-function premiereImage() {
-  if (imageDite || !INTEGRE) return;
-  imageDite = true;
-  try { parent.postMessage({ scx_image: true }, '*'); } catch (e) {}
-}
-// L'app demande où en est l'écran (elle a pu afficher « Connexion… » après notre dernier message) :
-// on répète l'état, et « image » si une image est déjà là
-addEventListener('message', (e) => {
-  if (!e.data || !e.data.scx_demande || !INTEGRE) return;
-  try {
-    if (imageDite) parent.postMessage({ scx_image: true }, '*');
-    parent.postMessage({ scx_etat: ditAvant || '' }, '*');
-  } catch (_) {}
-});
-addEventListener('message', (e) => {
-  if (!e.data || !e.data.scx_cliche || !imageDite) return;
-  try {
-    const c = document.createElement('canvas'), l = Math.min(540, ecran.width);
-    c.width = l; c.height = Math.round(ecran.height * l / ecran.width);
+
+  let decodeur = null, reglage = null, attenteClef = true, horloge = 0, imageEnCours = false, imageSuivante = null;
+  function afficherFrame(frame) {
+    // La vidéo CoreDevice arrive complétée de bandes noires à droite et en bas : on ne garde que l'écran.
+    const [utileL, utileH] = contenu(frame);
+    const r = codec.startsWith('h') ? rognage(frame, utileL, utileH) : null;
+    if (r || utileL < frame.displayWidth || utileH < frame.displayHeight) {
+      if (ecran.width !== utileL || ecran.height !== utileH) { ecran.width = utileL; ecran.height = utileH; }
+      // Dessiné agrandi puis coupé par le bord du canevas : la fenêtre native ignore le rectangle source
+      // du dessin (l'image entière arrivait, bandes noires comprises), cette forme-là marche partout.
+      const sl = r ? r[0] : utileL, sh = r ? r[1] : utileH;
+      ctx.drawImage(frame, 0, 0, frame.displayWidth * ecran.width / sl, frame.displayHeight * ecran.height / sh);
+      mesurerSombre(frame, frame.displayWidth * 8 / sl, frame.displayHeight * 16 / sh);
+      compte.dessinees++; nouvellesImages++; premiereImage();
+      annoncerTaille(ecran.width, ecran.height);
+    } else dessiner(frame, frame.displayWidth, frame.displayHeight);
+  }
+  // Images clefs lentes (CoreDevice : l'iPhone n'en donne pas plus d'une toutes les ~1,5 s ; WDA en donne une sur
+  // demande, tout de suite) : alors on ne jette plus rien pour en attendre une, chaque attente figeait la carte.
+  let delaiClef = 0, sortiesDecodeur = 0, sortiesTotal = 0, entreesTotal = 0, minuteVidage = null;
+  const clefsLentes = () => delaiClef > 400;
+  const demanderClef = () => { if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); api.envoyer({ clef: true }); } };
+  function nouveauDecodeur() {
+    try { decodeur && decodeur.close(); } catch (e) {}
+    decodeur = new VideoDecoder({
+      output: frame => {
+        compte.sorties++; sortiesTotal++; sortiesDecodeur++;
+        const envoi = envoiDecodeur.get(frame.timestamp);
+        if (envoi !== undefined) {
+          envoiDecodeur.delete(frame.timestamp);
+          const d = performance.now() - envoi;
+          retardDec.total += d; retardDec.n++; retardDec.max = Math.max(retardDec.max, d);
+        }
+        // Jamais de dessin sauté : ne rien dessiner fige l'écran, puis tout est rejoué d'un coup.
+        afficherFrame(frame);
+        frame.close();
+      },
+      error: e => { api.envoyer({ dire: 'Décodage : ' + e.message }); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
+    });
+    decodeur.configure(reglage);
+    attenteClef = true;
+    sortiesDecodeur = 0;
+  }
+  function image(donnees) {
+    // Une image à la fois : si la précédente n'est pas encore affichée, on garde seulement la plus récente.
+    if (imageEnCours) { imageSuivante = donnees; return; }
+    imageEnCours = true;
+    createImageBitmap(new Blob([donnees], { type: 'image/' + codec })).then(b => { dessiner(b, b.width, b.height); b.close(); })
+      .catch(() => {}).finally(() => { imageEnCours = false; if (imageSuivante) { const d = imageSuivante; imageSuivante = null; image(d); } });
+  }
+  function config(c) {
+    codec = c.codec;
+    if (codec === 'jpeg' || codec === 'png') return;
+    if (typeof VideoDecoder !== 'function') {
+      api.envoyer({ dire: self.isSecureContext ? 'Ce navigateur ne sait pas décoder la vidéo (WebCodecs absent)'
+        : 'Page non sécurisée : le navigateur réserve le décodage vidéo au https. Ouvre l’adresse https, ou lance avec --video wda' });
+      return;
+    }
+    reglage = { codec, optimizeForLatency: true };
+    if (c.description) reglage.description = Uint8Array.from(atob(c.description), x => x.charCodeAt(0));
+    // Les paramètres du flux sont donnés à part (hvcC/avcC) : c'est la forme « hvc1 », la seule que
+    // Chrome accepte. L'iPhone annonce « hev1 », que Chrome refuse sans même regarder.
+    const formes = c.description ? [codec.replace(/^hev1/, 'hvc1'), codec] : [codec];
+    (async () => {
+      for (const forme of formes) {
+        try {
+          const essai = { ...reglage, codec: forme };
+          const r = await VideoDecoder.isConfigSupported(essai);
+          if (r.supported) { reglage = essai; codec = forme; nouveauDecodeur(); return; }
+        } catch (e) { /* forme refusée : on essaie la suivante */ }
+      }
+      api.envoyer({ dire: 'Codec ' + codec + ' non pris en charge par cette fenêtre' });
+      nouveauDecodeur();
+    })();
+  }
+  function video(type, corps) {
+    compte.recues++;
+    if (!decodeur) return;
+    if (type === 2 || decodeur.state !== 'configured') { nouveauDecodeur(); sortiesTotal = entreesTotal; }
+    const clef = type === 0 || type === 2;
+    // le temps que met l'iPhone à répondre à une demande d'image clef (le plus lent des derniers essais compte)
+    if (clef && attenteClef && derniereClef) delaiClef = Math.max(delaiClef * 0.8, performance.now() - derniereClef);
+    if (clef) attenteClef = false;
+    // En attente d'une image clef (décodeur recréé, erreur…) : on la réclame à l'iPhone
+    if (attenteClef) { demanderClef(); return; }
+    // Drop-when-behind, comme octo : au-delà de 20 images en file (6 si l'iPhone redonne une image clef tout de
+    // suite), tout ce qui attend est du passé ; on repart de la prochaine image clef, réclamée à l'iPhone.
+    if (!clef && decodeur.decodeQueueSize > (clefsLentes() ? 20 : 6)) {
+      compte.sautees++;
+      attenteClef = true;
+      demanderClef();
+      return;
+    }
+    if (clef) compte.clefs++;
+    compte.decodees++;
+    try {
+      envoiDecodeur.set(horloge, performance.now());
+      if (envoiDecodeur.size > 200) envoiDecodeur.delete(envoiDecodeur.keys().next().value);
+      decodeur.decode(new EncodedVideoChunk({ type: clef ? 'key' : 'delta', timestamp: horloge, data: corps })); horloge += 16666;
+      vider();
+    }
+    catch (e) { attenteClef = true; nouveauDecodeur(); }
+  }
+  // Écran immobile : l'iPhone n'envoie qu'une image clef, et le décodeur de WebKit la garde sans la sortir tant
+  // qu'une deuxième n'arrive pas (carte noire jusqu'au premier mouvement). Rien de sorti 250 ms après : on vide le
+  // décodeur (l'image sort), puis on repart sur la prochaine image clef, réclamée à l'iPhone.
+  function vider() {
+    clearTimeout(minuteVidage);
+    entreesTotal++;
+    const d = decodeur;
+    minuteVidage = setTimeout(() => {
+      if (d !== decodeur || sortiesTotal >= entreesTotal || !d || d.state !== 'configured' || d.decodeQueueSize > 0) return;
+      // vider oblige à repartir d'une image clef : avec des images clefs lentes, seulement tant que rien n'est sorti
+      // (la carte noire du début), sinon chaque reprise de mouvement attendait ~1,5 s
+      if (clefsLentes() && sortiesDecodeur > 0) return;
+      sortiesTotal = entreesTotal;
+      d.flush().then(() => { attenteClef = true; demanderClef(); }).catch(() => {});
+    }, 250);
+  }
+  // Flux ouvert : aucune image 3 s après, écran éteint (CoreDevice et QuickTime se taisent iPhone verrouillé)
+  function fluxOuvert() {
+    if (!api.integre) return;
+    const vues = compte.dessinees;
+    clearTimeout(minuteNoir); minuteNoir = setTimeout(() => { minuteNoir = null; if (compte.dessinees === vues) direSombre(true); }, 3000);
+  }
+  function cliche() {
+    if (!ecran.width) return Promise.resolve(null);
+    const l = Math.min(540, ecran.width), c = api.toile(l, Math.round(ecran.height * l / ecran.width));
     c.getContext('2d').drawImage(ecran, 0, 0, c.width, c.height);
-    e.source.postMessage({ scx_cliche: c.toDataURL('image/jpeg', 0.75) }, '*');
-  } catch (err) {}
-});
-let decodeur = null, reglage = null, attenteClef = true, horloge = 0, imageEnCours = false, imageSuivante = null;
-let largeurMax = 0, hauteurMax = 0;
-function afficherFrame(frame) {
-  // La vidéo CoreDevice arrive complétée de bandes noires à droite et en bas : on ne garde que l'écran.
-  const [utileL, utileH] = contenu(frame);
-  const r = codec.startsWith('h') ? rognage(frame, utileL, utileH) : null;
-  if (r || utileL < frame.displayWidth || utileH < frame.displayHeight) {
-    if (ecran.width !== utileL || ecran.height !== utileH) { ecran.width = utileL; ecran.height = utileH; }
-    // Dessiné agrandi puis coupé par le bord du canevas : la fenêtre native ignore le rectangle source
-    // du dessin (l'image entière arrivait, bandes noires comprises), cette forme-là marche partout.
-    const sl = r ? r[0] : utileL, sh = r ? r[1] : utileH;
-    ctx.drawImage(frame, 0, 0, frame.displayWidth * ecran.width / sl, frame.displayHeight * ecran.height / sh);
-    mesurerSombre(frame, frame.displayWidth * 8 / sl, frame.displayHeight * 16 / sh);
-    compte.dessinees++; images += 1; premiereImage(); taille = ecran.width + '×' + ecran.height; dire('');
-    annoncerTaille(ecran.width, ecran.height);
-  } else dessiner(frame, frame.displayWidth, frame.displayHeight);
+    return c.convertToBlob ? c.convertToBlob({ type: 'image/jpeg', quality: 0.75 }) : new Promise(r => c.toBlob(r, 'image/jpeg', 0.75));
+  }
+  function fermer() { try { decodeur && decodeur.state !== 'closed' && decodeur.close(); } catch (e) {} }
+  // Images dessinées : dites à la page au plus toutes les 250 ms ; compteurs du suivi chaque seconde
+  setInterval(() => { if (nouvellesImages) { api.envoyer({ dessinees: nouvellesImages }); nouvellesImages = 0; } }, 250);
+  setInterval(() => {
+    api.envoyer({ stats: { ...compte, file: decodeur ? decodeur.decodeQueueSize : -1, etat: decodeur ? decodeur.state : 'aucun',
+      decodeur_ms: (retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-') + '/' + Math.round(retardDec.max),
+      retenues: compte.decodees - compte.sorties } });
+    retardDec = { total: 0, n: 0, max: 0 };
+    for (const k in compte) compte[k] = 0;
+  }, 1000);
+  return { config, video, image, fluxOuvert, cliche, fermer };
 }
 
-function nouveauDecodeur() {
-  try { decodeur && decodeur.close(); } catch (e) {}
-  decodeur = new VideoDecoder({
-    output: frame => {
-      compte.sorties++; sortiesTotal++; sortiesDecodeur++;
-      const envoi = envoiDecodeur.get(frame.timestamp);
-      if (envoi !== undefined) {
-        envoiDecodeur.delete(frame.timestamp);
-        const d = performance.now() - envoi;
-        retardDec.total += d; retardDec.n++; retardDec.max = Math.max(retardDec.max, d);
+// Dans le worker : reçoit le canevas, puis les paquets (transférés, sans copie)
+function travailleurVideo() {
+  let m = null;
+  let ok = false;
+  try { ok = typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function' && !!new OffscreenCanvas(1, 1).getContext('2d'); } catch (e) {}
+  postMessage({ pret: ok });
+  onmessage = (e) => {
+    const d = e.data;
+    if (d.t === 'toile') {
+      m = moteurVideo({ ecran: d.toile, toile: (l, h) => new OffscreenCanvas(l, h), integre: d.integre, rogner: d.rogner, envoyer: (x) => postMessage(x) });
+      return;
+    }
+    if (!m) return;
+    if (d.t === 'config') m.config(d.c);
+    else if (d.t === 'video') m.video(d.type, new Uint8Array(d.b));
+    else if (d.t === 'image') m.image(new Uint8Array(d.b));
+    else if (d.t === 'flux') m.fluxOuvert();
+    else if (d.t === 'cliche') m.cliche().then(b => postMessage({ cliche: b, id: d.id })).catch(() => postMessage({ cliche: null, id: d.id }));
+    else if (d.t === 'fermer') m.fermer();
+  };
+}
+
+// La page parle au moteur par cet objet, qu'il tourne dans le worker ou ici. Tant que le worker n'a pas dit s'il
+// sait faire, les appels attendent (le flux peut commencer avant).
+const video = (() => {
+  let moteur = null, worker = null, attente = [], cliches = new Map(), n = 0;
+  const v = { ou: 'démarrage' };
+  const surPage = () => {
+    v.ou = 'page';
+    moteur = moteurVideo({ ecran, toile: (l, h) => { const c = document.createElement('canvas'); c.width = l; c.height = h; return c; },
+      integre: INTEGRE, rogner: CONFIG.rogner, envoyer: duMoteur });
+    const a = attente; attente = []; for (const f of a) f();
+  };
+  const copie = (corps) => corps.slice().buffer;  // un tampon à lui (corps est une vue dans le flux lu)
+  const appeler = (dansWorker, surLaPage) => {
+    if (worker && v.ou === 'worker') dansWorker();
+    else if (moteur) surLaPage();
+    else attente.push(() => appeler(dansWorker, surLaPage));
+  };
+  v.config = (c) => appeler(() => worker.postMessage({ t: 'config', c }), () => moteur.config(c));
+  v.video = (type, corps) => appeler(() => { const b = copie(corps); worker.postMessage({ t: 'video', type, b }, [b]); }, () => moteur.video(type, corps));
+  v.image = (corps) => appeler(() => { const b = copie(corps); worker.postMessage({ t: 'image', b }, [b]); }, () => moteur.image(corps));
+  v.fluxOuvert = () => appeler(() => worker.postMessage({ t: 'flux' }), () => moteur.fluxOuvert());
+  v.fermer = () => appeler(() => worker.postMessage({ t: 'fermer' }), () => moteur.fermer());
+  v.cliche = () => new Promise((ok) => appeler(() => { const id = ++n; cliches.set(id, ok); worker.postMessage({ t: 'cliche', id }); }, () => moteur.cliche().then(ok, () => ok(null))));
+  try {
+    if (typeof Worker !== 'function' || typeof ecran.transferControlToOffscreen !== 'function') throw 0;
+    const src = 'const moteurVideo = ' + moteurVideo.toString() + ';\n(' + travailleurVideo.toString() + ')();';
+    worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    const repli = setTimeout(() => { if (v.ou === 'démarrage') { try { worker.terminate(); } catch (e) {} worker = null; surPage(); } }, 1500);
+    worker.onerror = () => { if (v.ou === 'démarrage') { clearTimeout(repli); worker = null; surPage(); } };
+    worker.onmessage = (e) => {
+      const d = e.data;
+      if (d.pret !== undefined) {
+        clearTimeout(repli);
+        if (!d.pret || v.ou !== 'démarrage') { if (v.ou === 'démarrage') { try { worker.terminate(); } catch (err) {} worker = null; surPage(); } return; }
+        const toile = ecran.transferControlToOffscreen();
+        worker.postMessage({ t: 'toile', toile, integre: INTEGRE, rogner: CONFIG.rogner }, [toile]);
+        v.ou = 'worker';
+        const a = attente; attente = []; for (const f of a) f();
+        return;
       }
-      // Jamais de dessin sauté : ne rien dessiner fige l'écran, puis tout est rejoué d'un coup.
-      afficherFrame(frame);
-      frame.close();
-    },
-    error: e => { dire('Décodage : ' + e.message); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
-  });
-  decodeur.configure(reglage);
-  attenteClef = true;
-  sortiesDecodeur = 0;
-}
-// Images clefs lentes (CoreDevice : l'iPhone n'en donne pas plus d'une toutes les ~1,5 s ; WDA en donne une sur
-// demande, tout de suite) : alors on ne jette plus rien pour en attendre une, chaque attente figeait la carte.
-let delaiClef = 0, sortiesDecodeur = 0;
-const clefsLentes = () => delaiClef > 400;
-function afficherImage(donnees) {
-  // Une image à la fois : si la précédente n'est pas encore affichée, on garde seulement la plus récente.
-  if (imageEnCours) { imageSuivante = donnees; return; }
-  imageEnCours = true;
-  createImageBitmap(new Blob([donnees], { type: 'image/' + codec })).then(b => { dessiner(b, b.width, b.height); b.close(); })
-    .catch(() => {}).finally(() => { imageEnCours = false; if (imageSuivante) { const d = imageSuivante; imageSuivante = null; afficherImage(d); } });
-}
+      if (d.cliche !== undefined) { const f = cliches.get(d.id); cliches.delete(d.id); if (f) f(d.cliche); return; }
+      duMoteur(d);
+    };
+  } catch (e) { worker = null; surPage(); }
+  return v;
+})();
+
 // ---- son : trames AAC décodées (WebCodecs) et jouées à la suite (WebAudio)
 let sonContexte = null, sonDecodeur = null, sonProchain = 0;
 function traiterSon(type, corps) {
@@ -454,6 +631,7 @@ function traiterSon(type, corps) {
   catch (e) { /* une trame de trop, tant pis */ }
 }
 
+
 function traiter(type, corps) {
   if (type === 20) {  // un message du script (WDA arrêté, relancé…)
     const m = JSON.parse(new TextDecoder().decode(corps));
@@ -461,90 +639,22 @@ function traiter(type, corps) {
     if (m.duree) setTimeout(() => { if (etat.textContent === m.texte) dire(''); }, m.duree * 1000);
     return;
   }
-  if (type === 0 || type === 1 || type === 2) compte.recues++;
   if (type === 17 || type === 3) { traiterSon(type, corps); return; }
   if (type === 16) {
     const c = JSON.parse(new TextDecoder().decode(corps));
-    codec = c.codec;
-    if (codec === 'jpeg' || codec === 'png') return;
-    if (typeof VideoDecoder !== 'function') { dire(isSecureContext ? 'Ce navigateur ne sait pas décoder la vidéo (WebCodecs absent)'
-      : 'Page non sécurisée : le navigateur réserve le décodage vidéo au https. Ouvre l’adresse https, ou lance avec --video wda');
-      return; }
-    reglage = { codec, optimizeForLatency: true };
-    if (c.description) reglage.description = Uint8Array.from(atob(c.description), x => x.charCodeAt(0));
-    // Les paramètres du flux sont donnés à part (hvcC/avcC) : c'est la forme « hvc1 », la seule que
-    // Chrome accepte. L'iPhone annonce « hev1 », que Chrome refuse sans même regarder.
-    const horsFlux = !!c.description;
-    const formes = horsFlux ? [codec.replace(/^hev1/, 'hvc1'), codec] : [codec];
-    (async () => {
-      for (const forme of formes) {
-        try {
-          const essai = { ...reglage, codec: forme };
-          const r = await VideoDecoder.isConfigSupported(essai);
-          if (r.supported) { reglage = essai; codec = forme; nouveauDecodeur(); return; }
-        } catch (e) { /* forme refusée : on essaie la suivante */ }
-      }
-      dire('Codec ' + codec + ' non pris en charge par cette fenêtre');
-      nouveauDecodeur();
-    })();
+    codecFlux = c.codec;
+    video.config(c);
     return;
   }
-  if (codec === 'jpeg' || codec === 'png') { afficherImage(corps); return; }
-  if (!decodeur) return;
-  if (type === 2 || decodeur.state !== 'configured') { nouveauDecodeur(); sortiesTotal = entreesTotal; }
-  const clef = type === 0 || type === 2;
-  // le temps que met l'iPhone à répondre à une demande d'image clef (le plus lent des derniers essais compte)
-  if (clef && attenteClef && derniereClef) delaiClef = Math.max(delaiClef * 0.8, performance.now() - derniereClef);
-  if (clef) attenteClef = false;
-  // En attente d'une image clef (décodeur recréé, erreur…) : WDA n'en envoie que sur demande, on la réclame
-  // (sinon la carte restait noire jusqu'à ce qu'un autre spectateur en demande une)
-  if (attenteClef) { if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); } return; }
-  // Le décodeur n'arrive plus à suivre : tout ce qui est en attente est du passé, qu'il rejouerait
-  // en accéléré. On le jette et on redémarre à la prochaine image clef, réclamée à l'iPhone.
-  // Une rafale du réseau (Wi-Fi) dépasse vite 6 : le décodeur la rattrape en quelques ms. Avec des images clefs
-  // lentes, on tolère 20 images (~1 s ; le seuil d'octo) avant de jeter, sinon chaque rafale figeait la carte ~1,5 s.
-  if (!clef && decodeur.decodeQueueSize > (clefsLentes() ? 20 : 6)) {
-    compte.sautees++;
-    attenteClef = true;
-    if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); }
-    return;
-  }
-  if (clef) compte.clefs++;
-  compte.decodees++;
-  try {
-    envoiDecodeur.set(horloge, performance.now());
-    if (envoiDecodeur.size > 200) envoiDecodeur.delete(envoiDecodeur.keys().next().value);
-    decodeur.decode(new EncodedVideoChunk({ type: clef ? 'key' : 'delta', timestamp: horloge, data: corps })); horloge += 16666;
-    vider();
-  }
-  catch (e) { attenteClef = true; nouveauDecodeur(); }
-}
-// Écran immobile : l'iPhone n'envoie qu'une image clef, et le décodeur de WebKit la garde sans la sortir tant
-// qu'une deuxième n'arrive pas (carte noire jusqu'au premier mouvement). Rien de sorti 250 ms après : on vide le
-// décodeur (l'image sort), puis on repart sur la prochaine image clef, réclamée à l'iPhone.
-let sortiesTotal = 0, entreesTotal = 0, minuteVidage = null;
-function vider() {
-  clearTimeout(minuteVidage);
-  entreesTotal++;
-  const d = decodeur;
-  minuteVidage = setTimeout(() => {
-    if (d !== decodeur || sortiesTotal >= entreesTotal || !d || d.state !== 'configured' || d.decodeQueueSize > 0) return;
-    // vider oblige à repartir d'une image clef : avec des images clefs lentes, seulement tant que rien n'est sorti
-    // (la carte noire du début), sinon chaque reprise de mouvement attendait ~1,5 s
-    if (clefsLentes() && sortiesDecodeur > 0) return;
-    sortiesTotal = entreesTotal;
-    d.flush().then(() => {
-      attenteClef = true;
-      if (performance.now() - derniereClef > 800) { derniereClef = performance.now(); post('/clef', {}); }
-    }).catch(() => {});
-  }, 250);
+  if (codecFlux === 'jpeg' || codecFlux === 'png') { video.image(corps); return; }
+  if (type === 0 || type === 1 || type === 2) video.video(type, corps);
 }
 let echecsFlux = 0, lecteurFlux = null;
 // Page quittée (carte recréée, fiche refermée) : décodeur et flux libérés tout de suite. Sans ça, WebKit garde le
 // décodeur matériel un moment et la carte suivante ouvrait son flux sans jamais rien décoder.
 addEventListener('pagehide', () => {
   try { lecteurFlux && lecteurFlux.cancel(); } catch (e) {}
-  try { decodeur && decodeur.state !== 'closed' && decodeur.close(); } catch (e) {}
+  video.fermer();
 });
 async function brancher() {
   let probleme = null;
@@ -563,8 +673,7 @@ async function brancher() {
       ditAvant = null; try { parent.postMessage({ scx_flux: 'ouvert' }, '*'); } catch (e) {}
       // Aucune image 3 s après l'ouverture : écran éteint (CoreDevice et QuickTime se taisent iPhone verrouillé ;
       // WDA envoie toujours une première image)
-      const vues = compte.dessinees;
-      clearTimeout(minuteNoir); minuteNoir = setTimeout(() => { minuteNoir = null; if (compte.dessinees === vues) direSombre(true); }, 3000);
+      video.fluxOuvert();
     }
     const lecteur = r.body.getReader(); lecteurFlux = lecteur;
     // Les morceaux reçus sont gardés tels quels et seulement assemblés quand un message est complet :
@@ -607,7 +716,7 @@ let dernierSignal = '';
 // Contrôle de l'affichage dans la fenêtre native : où s'arrête vraiment l'image dessinée, et quelle place
 // le canevas occupe. Visible dans le journal avec -v.
 setInterval(() => {
-  if (!CONFIG.stats) return;  // contrôle d'affichage : seulement quand on regarde les chiffres
+  if (!CONFIG.stats || video.ou !== 'page') return;  // contrôle d'affichage : chiffres demandés, canevas lisible ici
   try {
     const c = ecran, x = c.getContext('2d'), r = c.getBoundingClientRect();
     if (!c.width || !c.height) return;
