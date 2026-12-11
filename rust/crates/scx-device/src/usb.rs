@@ -25,23 +25,27 @@ fn rebrancher_os(serie: &str) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn rebrancher_os(serie: &str) -> Result<()> {
-    // /sys/bus/usb/devices/<port>/authorized : 0 détache l'appareil, 1 le rattache (root, ou sudo sans mot de passe)
-    let mut port = None;
+    // Le port du hub est désactivé puis réactivé (/sys/.../<appareil>/port/disable) : Linux voit partir l'appareil
+    // puis en arriver un nouveau, et usbmuxd le reprend. (Basculer « authorized » ne suffit pas : l'appareil reste
+    // le même pour Linux, usbmuxd ne le reprend jamais et l'iPhone disparaît de la ferme.) Root, ou sudo sans mot
+    // de passe.
+    let mut appareil = None;
     for e in std::fs::read_dir("/sys/bus/usb/devices")?.flatten() {
         let lu = std::fs::read_to_string(e.path().join("serial")).unwrap_or_default();
         if lu.trim().eq_ignore_ascii_case(serie) {
-            port = Some(e.path().join("authorized"));
+            appareil = Some(e.path());
             break;
         }
     }
-    let Some(autorise) = port else { bail!("iPhone absent de l'USB") };
+    let Some(appareil) = appareil else { bail!("iPhone absent de l'USB") };
+    let desactiver = std::fs::canonicalize(appareil.join("port"))?.join("disable");
     let ecrire = |v: &str| -> Result<()> {
-        if std::fs::write(&autorise, v).is_ok() {
+        if std::fs::write(&desactiver, v).is_ok() {
             return Ok(());
         }
         let mut sudo = std::process::Command::new("sudo")
             .args(["-n", "tee"])
-            .arg(&autorise)
+            .arg(&desactiver)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -53,9 +57,9 @@ fn rebrancher_os(serie: &str) -> Result<()> {
         }
         Ok(())
     };
-    ecrire("0")?;
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    ecrire("1")
+    ecrire("1")?;
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    ecrire("0")
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
