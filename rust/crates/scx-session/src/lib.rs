@@ -28,5 +28,6 @@ pub mod session;
 pub mod son;
 pub mod video;
 pub mod wda;
+pub mod wifi;
 
 pub use session::{Options, lancer};

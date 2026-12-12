@@ -131,6 +131,8 @@ pub struct Chef {
     wda_maj_auto: std::sync::atomic::AtomicBool,
     /// Lien iCloud du raccourci « ios-scrcpy » de l'utilisateur (« raccourci_icloud »), que les sessions installent
     raccourci_icloud: Mutex<Option<String>>,
+    /// Wi-Fi de base des iPhones (« wifi » : nom, mot de passe) : ce que l'API en montre, jamais le mot de passe
+    wifi: Mutex<Value>,
     /// Oublier un iPhone resté débranché plus de OUBLI_DEBRANCHE (« oublier_debranches », non par défaut). Le délai
     /// laisse passer un redémarrage (iOS coupe l'USB jusqu'au premier déverrouillage).
     oublier_debranches: std::sync::atomic::AtomicBool,
@@ -518,6 +520,7 @@ impl Chef {
             mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             wda_maj_auto: std::sync::atomic::AtomicBool::new(config.get("wda_maj_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             raccourci_icloud: Mutex::new(config.get("raccourci_icloud").and_then(|v| v.as_str()).map(str::to_owned)),
+            wifi: Mutex::new(wifi_public(config.get("wifi"))),
             oublier_debranches: std::sync::atomic::AtomicBool::new(config.get("oublier_debranches").and_then(|v| v.as_bool()).unwrap_or(false)),
             a_signer: Mutex::new(
                 config.get("a_signer").and_then(|v| v.as_object())
@@ -1104,6 +1107,8 @@ impl Chef {
             "wda_maj_auto": self.wda_maj_auto.load(std::sync::atomic::Ordering::Relaxed),
             // lien iCloud du raccourci « ios-scrcpy » de l'utilisateur (créé depuis son Mac), installé par les sessions
             "raccourci_icloud": self.raccourci_icloud.lock().unwrap().clone(),
+            // Wi-Fi de base posé sur chaque iPhone par un profil : son nom, et si un mot de passe est gardé (jamais lui)
+            "wifi": self.wifi.lock().unwrap().clone(),
             // image développeur présente sur cette machine (sans elle, aucun iPhone ne démarre) : l'app prévient sinon
             "image_dev": scx_device::image_presente(&self.reglages.images),
             "mode_dev_auto": self.mode_dev_auto(),
@@ -1504,6 +1509,38 @@ impl Chef {
                         *self.raccourci_icloud.lock().unwrap() = (!lien.is_empty()).then(|| lien.clone());
                         self.noter("ferme", if lien.is_empty() { "lien du raccourci retiré" } else { "lien du raccourci enregistré" }, "");
                         http::repondre(flux, 200, &json!({"raccourci_icloud": if lien.is_empty() { Value::Null } else { json!(lien) }})).await
+                    }
+                    Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/wifi") => {
+                let nom = requete.corps.get("nom").and_then(|t| t.as_str()).unwrap_or_default().trim().to_owned();
+                // mot de passe absent : celui déjà gardé pour ce réseau (l'app ne le relit jamais, elle ne peut pas le renvoyer)
+                let donne = requete.corps.get("mdp").and_then(|t| t.as_str()).map(str::to_owned);
+                if nom.chars().count() > 32 || donne.as_ref().is_some_and(|m| !m.is_empty() && !(8..=63).contains(&m.chars().count())) {
+                    return http::repondre(flux, 400, &json!({"erreur": "nom de réseau de 32 caractères au plus, mot de passe de 8 à 63 caractères (ou aucun)"})).await;
+                }
+                let ecrit: Result<Value> = async {
+                    let _verrou = self.verrou_config.lock().await;
+                    let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+                    if nom.is_empty() {
+                        config.as_object_mut().map(|o| o.remove("wifi"));
+                    } else {
+                        let garde = (config["wifi"]["nom"].as_str() == Some(nom.as_str())).then(|| config["wifi"]["mdp"].as_str().unwrap_or("").to_owned());
+                        let mdp = donne.clone().or(garde).unwrap_or_default();
+                        config["wifi"] = json!({"nom": nom, "mdp": mdp});
+                    }
+                    let provisoire = self.reglages.config.with_extension("json.nouveau");
+                    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+                    std::fs::rename(&provisoire, &self.reglages.config)?;
+                    Ok(wifi_public(config.get("wifi")))
+                }
+                .await;
+                match ecrit {
+                    Ok(public) => {
+                        *self.wifi.lock().unwrap() = public.clone();
+                        self.noter("ferme", &if nom.is_empty() { "Wi-Fi des iPhones retiré".to_owned() } else { format!("Wi-Fi des iPhones : {nom}") }, "");
+                        http::repondre(flux, 200, &json!({"wifi": public})).await
                     }
                     Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
                 }
@@ -2494,4 +2531,12 @@ pub use chemin_maison as chemin;
 pub(crate) fn pas_appaire(cause: &str) -> bool {
     let c = cause.to_lowercase();
     c.contains("pairrecorddata") || c.contains("pair record") || c.contains("invalidhostid")
+}
+
+/// Le Wi-Fi de la config tel que l'API le montre : nom, et si un mot de passe est gardé (jamais lui). Null sans Wi-Fi.
+pub(crate) fn wifi_public(w: Option<&Value>) -> Value {
+    match w.and_then(|w| w.get("nom")).and_then(|n| n.as_str()).filter(|n| !n.is_empty()) {
+        Some(nom) => json!({"nom": nom, "mdp": w.and_then(|w| w.get("mdp")).and_then(|m| m.as_str()).is_some_and(|m| !m.is_empty())}),
+        None => Value::Null,
+    }
 }

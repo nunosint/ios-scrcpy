@@ -717,6 +717,9 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
         // raccourci « ios-scrcpy » installé depuis le lien iCloud de l'utilisateur : lancé à part
         "raccourci_installer" => Ok(ok_msg(s.installer_raccourci(c["forcer"].as_bool() == Some(true))?)),
         "raccourci_etat" => Ok(json_rep(StatusCode::OK, s.etat_raccourci())),
+        // Wi-Fi de base de la ferme : profil posé par USB puis validé dans Réglages
+        "wifi_installer" => Ok(ok_msg(s.installer_wifi(c["forcer"].as_bool() == Some(true))?)),
+        "wifi_etat" => Ok(json_rep(StatusCode::OK, s.etat_wifi())),
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
             let g = match c["nom"].as_str() {

@@ -676,6 +676,7 @@ function pageParametres() {
     <button class="btn" data-deconnecter>Se déconnecter</button></div></div>`;
   h += panneauNouveaux();
   h += panneauRaccourci();
+  h += panneauWifi();
   h += `<div class="panneau prefs">`;
   for (const [nom, p] of Object.entries(PREFS)) {
     const on = nom === "directCartes" ? etat.directCartes : pref(nom);
@@ -1229,9 +1230,17 @@ function htmlConnectivite(c) {
     : rc.installe
       ? `<div class="ligne-agir"><span class="ok-t">${ic("coche")} Raccourci « ios-scrcpy » installé</span><button class="mini" data-outil="raccourci_installer" data-cmd="forcer" ${c.agit ? "disabled" : ""}>Réinstaller</button></div>`
       : `<div class="ligne-agir"><span class="muet">${rc.lien === false ? "Pas de lien de raccourci sur ce serveur (Paramètres › Raccourci)" : "Raccourci pas encore sur cet iPhone"}</span><button class="mini bleu" data-outil="raccourci_installer" ${c.agit || rc.lien === false ? "disabled" : ""}>Installer le raccourci</button></div>`;
+  // Wi-Fi de base de la ferme : profil posé sur l'iPhone (rejoint ce réseau tout seul)
+  const wf = c.wifi || {};
+  const ligneWifi = !wf.nom ? "" : wf.en_cours
+    ? `<div class="ligne-agir"><span class="muet">${ic("relance", "tourne")} Wi-Fi « ${esc(wf.nom)} » : profil en cours de pose (Réglages s'ouvre)</span></div>`
+    : wf.installe
+      ? `<div class="ligne-agir"><span class="ok-t">${ic("coche")} Wi-Fi « ${esc(wf.nom)} » : profil installé, rejoint tout seul</span><button class="mini" data-outil="wifi_installer" data-cmd="forcer" ${c.agit ? "disabled" : ""}>Reposer</button></div>`
+      : `<div class="ligne-agir"><span class="muet">Wi-Fi « ${esc(wf.nom)} » : profil pas encore posé</span><button class="mini bleu" data-outil="wifi_installer" ${c.agit ? "disabled" : ""}>Poser le profil</button></div>`;
   const actions = `<div class="agir"><div class="muet">Agir, par le raccourci « ios-scrcpy » de l'iPhone</div>
     ${agir.map(([r, n]) => inter(r, n)).join("")}
     ${ligneRaccourci}
+    ${ligneWifi}
     ${c.agi ? `<p class="${c.agi.ok ? "muet" : "bad-t"}">${esc(c.agi.texte)}</p>` : ""}</div>`;
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>${actions}
     <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
@@ -1357,25 +1366,28 @@ function blocApps(t, lancer) {
   return `<div class="t">${ic("apps")}Apps installées<span class="droite">${o.apps ? liste.length + " apps" : ""}</span></div>${cherche}
     <div class="zone-liste liste-apps">${o.apps ? (vues.length ? vues.map(ligne).join("") : `<div class="muet">Aucune app</div>`) : attente}</div>`;
 }
-// Le raccourci de l'iPhone : installé ou non, relu toutes les 2 s tant qu'une installation tourne (90 s au plus)
-async function suivreRaccourci(t, o) {
-  if (o.suitRaccourci) return;
-  o.suitRaccourci = true;
+// Le raccourci ou le Wi-Fi de l'iPhone (quoi) : installé ou non, relu toutes les 2 s tant qu'une pose tourne
+// (2 min au plus) ; rangé dans o.connect[quoi]
+async function suivreEtat(t, o, quoi) {
+  const drapeau = "suit_" + quoi;
+  if (o[drapeau]) return;
+  o[drapeau] = true;
   try {
     for (let i = 0; i < 60; i++) {
       let r;
-      try { r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci_etat", params: {} }); }
+      try { r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: quoi + "_etat", params: {} }); }
       catch { break; } // session d'avant cette version : on garde l'affichage tel quel
       const c = o.connect || (o.connect = {});
-      const avant = c.raccourci?.en_cours;
-      c.raccourci = r;
-      if (avant && !r.en_cours && r.dernier && !r.dernier.ok) c.agi = { ok: false, texte: r.dernier.texte };
+      const avant = c[quoi]?.en_cours;
+      c[quoi] = r;
+      if (avant && !r.en_cours && r.dernier) c.agi = { ok: r.dernier.ok, texte: r.dernier.texte };
       if (o.panneau === "connectivite") rendre();
       if (!r.en_cours) break;
       await new Promise((f) => setTimeout(f, 2000));
     }
-  } finally { o.suitRaccourci = false; }
+  } finally { o[drapeau] = false; }
 }
+const suivreRaccourci = (t, o) => suivreEtat(t, o, "raccourci");
 
 async function lancerOutil(t, k, extra = {}) {
   const cle = t.machine + "/" + t.nom, o = (etat.boites[cle] ||= { filtre: "", ouvert: false });
@@ -1387,6 +1399,17 @@ async function lancerOutil(t, k, extra = {}) {
   }
   // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
   // raccourci installé par la session depuis le lien iCloud de l'utilisateur (Paramètres › Raccourci)
+  if (k === "wifi_installer") {
+    const c = o.connect || (o.connect = {});
+    try {
+      await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "wifi_installer", params: extra.cmd === "forcer" ? { forcer: true } : {} });
+      c.agi = null;
+      c.wifi = { ...(c.wifi || {}), en_cours: true };
+    } catch (err) { c.agi = { ok: false, texte: String(err).replace(/^Error: /, "") }; }
+    rendre();
+    suivreEtat(t, o, "wifi");
+    return;
+  }
   if (k === "raccourci_installer") {
     const c = o.connect || (o.connect = {});
     try {
@@ -1420,8 +1443,9 @@ async function lancerOutil(t, k, extra = {}) {
     else { o.connect = { lecture: true }; rendre(); }
     try {
       const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "connectivite", params: {} });
-      o.connect = { etat: r.etat, quand: Date.now(), vues: o.connect?.vues, agit: o.connect?.agit, agi: o.connect?.agi, voulus: o.connect?.voulus, raccourci: o.connect?.raccourci };
+      o.connect = { etat: r.etat, quand: Date.now(), vues: o.connect?.vues, agit: o.connect?.agit, agi: o.connect?.agi, voulus: o.connect?.voulus, raccourci: o.connect?.raccourci, wifi: o.connect?.wifi };
       if (!o.connect.raccourci) suivreRaccourci(t, o);
+      if (!o.connect.wifi) suivreEtat(t, o, "wifi");
     } catch (err) {
       const m = String(err).replace(/^Error: /, "");
       // une relecture ratée garde les dernières valeurs, avec l'erreur en dessous
@@ -1592,6 +1616,37 @@ function panneauRaccourci() {
       <div class="ligne-lien champ"><input data-raccourci-lien placeholder="https://www.icloud.com/shortcuts/…" value="${esc(lien)}" spellcheck="false"><button class="btn" data-raccourci-enregistrer>Enregistrer</button></div></div></div>
   </div>`;
 }
+// ---------------------------------------------------------------- Wi-Fi de base des iPhones
+// Un profil de configuration par iPhone, posé par USB puis validé dans Réglages par la ferme (WDA, code) : l'iPhone
+// rejoint ce réseau tout seul, à chaque fois. Le mot de passe reste sur les serveurs, jamais relu par l'app.
+function panneauWifi() {
+  const fermes = machinesOk(), noms = fermes.map((m) => m.ferme.wifi?.nom).filter(Boolean);
+  const nom = noms[0] || "", avec = fermes.filter((m) => m.ferme.wifi?.nom === nom && nom);
+  const sans = fermes.filter((m) => !("wifi" in m.ferme));
+  return `<div class="titre-section">Wi-Fi des iPhones</div><div class="panneau prefs">
+    <div class="pref"><div><b>Réseau rejoint tout seul</b><p>${nom ? `« ${esc(nom)} » réglé sur ${avec.length}/${fermes.length} serveur${fermes.length > 1 ? "s" : ""}. Chaque iPhone reçoit un profil Wi-Fi, validé par la ferme dans Réglages (il faut WDA : iPhone signé) ; il rejoint ensuite ce réseau à chaque fois.` : "Chaque iPhone reçoit un profil Wi-Fi (Réglages › Général › VPN et gestion de l'appareil), validé par la ferme : il rejoint ce réseau tout seul, à chaque fois. Ni supervision ni MDM."}${sans.length ? `<br><span class="warn-t">${esc(sans.map((m) => m.machine).join(", "))} : serveur pas à jour pour le Wi-Fi.</span>` : ""}</p>
+      <div class="ligne-lien champ"><input data-wifi-nom placeholder="Nom du réseau (SSID)" value="${esc(nom)}" spellcheck="false" autocomplete="off">
+        <input data-wifi-mdp type="password" placeholder="${nom ? "Mot de passe (gardé sur les serveurs)" : "Mot de passe"}" autocomplete="new-password">
+        <button class="btn" data-wifi-enregistrer>Enregistrer et poser</button></div></div></div>
+  </div>`;
+}
+async function enregistrerWifi(nom, mdp) {
+  nom = nom.trim();
+  let ok = 0, erreur = "";
+  for (const m of machinesOk().filter((m) => "wifi" in m.ferme)) {
+    try { await invoke("wifi_ferme", { machine: m.machine, nom, mdp }); ok++; } catch (e) { erreur = String(e).replace(/^Error: /, ""); }
+  }
+  if (!ok) return toast(erreur || "Aucun serveur à jour pour le Wi-Fi", 8000);
+  if (!nom) { toast("Wi-Fi des iPhones retiré (les profils déjà posés restent sur les iPhones)", 6000); return lireFlotte(); }
+  // posé tout de suite sur les iPhones prêts ; les autres le reçoivent au démarrage de leur session
+  let lances = 0;
+  for (const t of telephones().filter((t) => t.etat === "prêt")) {
+    try { await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "wifi_installer", params: { forcer: true } }); lances++; } catch { /* session d'avant : au prochain démarrage */ }
+  }
+  toast(`Wi-Fi « ${nom} » réglé sur ${ok} serveur${ok > 1 ? "s" : ""} · profil en cours de pose sur ${lances} iPhone${lances > 1 ? "s" : ""}`, 8000);
+  await lireFlotte();
+}
+
 async function enregistrerRaccourci(lien) {
   lien = lien.trim();
   let ok = 0, erreur = "";
@@ -3436,7 +3491,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-wda-maj-auto],[data-raccourci-creer],[data-raccourci-enregistrer],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-wda-maj-auto],[data-raccourci-creer],[data-raccourci-enregistrer],[data-wifi-enregistrer],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -3480,6 +3535,10 @@ document.addEventListener("click", async (ev) => {
     catch (e) { toast(String(e), 10000); }
     el.disabled = false;
     return;
+  }
+  if (el.hasAttribute("data-wifi-enregistrer")) {
+    const nom = document.querySelector("[data-wifi-nom]")?.value || "", mdp = document.querySelector("[data-wifi-mdp]")?.value || "";
+    return enregistrerWifi(nom, mdp);
   }
   if (el.hasAttribute("data-raccourci-enregistrer")) {
     const champ = document.querySelector("[data-raccourci-lien]");

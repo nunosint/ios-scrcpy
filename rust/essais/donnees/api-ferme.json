@@ -35,6 +35,7 @@
   "reglages_video": {"h264": true, "ips": 60.0, "echelle": null, "debit": 6.0, "qualite": null,
                      "ips_cache": 2.0, "echelle_cache": null, "debit_cache": null},
   "signer_auto": true,
+  "wifi": {"nom": "freesint", "mdp": true},
   "profil_wda": {"expire": 1828921708, "equipe": "Équipe", "iphones": 26},
   "wda_maj_auto": true,
   "raccourci_icloud": null,

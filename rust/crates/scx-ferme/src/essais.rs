@@ -1114,6 +1114,29 @@ async fn api_raccourci_icloud() {
 }
 
 #[tokio::test]
+async fn api_wifi_garde_le_mot_de_passe_sans_le_montrer() {
+    let banc = Banc::nouveau("api-wifi");
+    let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}]}));
+    let port = api(&chef).await;
+    assert_eq!(chef.resume()["wifi"], Value::Null);
+    let (code, r) = poster(port, "/api/wifi", json!({"nom": " Maison ", "mdp": "secret-wifi-42"})).await;
+    assert_eq!((code, r), (200, json!({"wifi": {"nom": "Maison", "mdp": true}})));
+    assert_eq!(chef.resume()["wifi"], json!({"nom": "Maison", "mdp": true}));
+    assert!(!chef.resume().to_string().contains("secret-wifi-42"), "le mot de passe ne sort jamais par l'API");
+    assert_eq!(banc.lire_config()["wifi"], json!({"nom": "Maison", "mdp": "secret-wifi-42"}), "les sessions le lisent dans la config");
+    // renvoyé sans mot de passe (l'app ne le connaît pas) : celui gardé reste
+    assert_eq!(poster(port, "/api/wifi", json!({"nom": "Maison"})).await.1, json!({"wifi": {"nom": "Maison", "mdp": true}}));
+    assert_eq!(banc.lire_config()["wifi"]["mdp"], "secret-wifi-42");
+    for faux in [json!({"nom": "x", "mdp": "court"}), json!({"nom": "y".repeat(33), "mdp": ""})] {
+        assert_eq!(poster(port, "/api/wifi", faux.clone()).await.0, 400, "{faux}");
+    }
+    assert_eq!(poster(port, "/api/wifi", json!({"nom": "Ouvert"})).await.1, json!({"wifi": {"nom": "Ouvert", "mdp": false}}));
+    assert_eq!(poster(port, "/api/wifi", json!({"nom": ""})).await.0, 200);
+    assert!(banc.lire_config().get("wifi").is_none());
+    assert_eq!(chef.resume()["wifi"], Value::Null);
+}
+
+#[tokio::test]
 async fn api_video_par_telephone_et_pour_tous() {
     let banc = Banc::nouveau("api-video");
     let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}, {"udid": "B", "nom": "02"}]}));
