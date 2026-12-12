@@ -1540,3 +1540,21 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 /* Paramètres › Raccourci « ios-scrcpy » : le lien iCloud et son bouton sur une ligne */
 .ligne-lien { display: flex; gap: 8px; margin-top: 8px; }
 .ligne-lien input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 13px; }
+
+/* Fiche d'un iPhone sur téléphone : la cloche en haut à droite (ligne du nom), les boutons de l'en-tête tous de
+   la même taille et plus petits, et sous l'écran des boutons plus petits : la place va à l'écran. */
+@media (max-width: 760px) {
+  .entete-tel { position: relative; }
+  .entete-tel .titre-tel { padding-right: 44px; }
+  .entete-tel .actions-flotte > .cloche { position: absolute; top: 3px; right: 0; order: 0; width: 34px; height: 34px; }
+  .entete-tel .actions-flotte .btn[data-g], .entete-tel .actions-flotte .groupe-affichage, .entete-tel .actions-flotte .btn { height: 34px !important; min-height: 0; font-size: 13px !important; }
+  .entete-tel .actions-flotte .btn[data-g] { padding: 0 12px !important; gap: 6px !important; }
+  .entete-tel .actions-flotte .btn svg, .entete-tel .actions-flotte .groupe-affichage svg { width: 15px; height: 15px; }
+  .entete-tel .actions-flotte .duo-verrou .btn.carre { width: 34px; }
+  .entete-tel .actions-flotte .groupe-affichage { flex: 1 1 0; min-width: 0; }
+  .entete-tel .actions-flotte .groupe-affichage select { font-size: 13px; min-width: 0; }
+  .boutons-tel { margin-top: 10px; gap: 14px; }
+  .boutons-tel .btn { width: 44px; height: 44px; }
+  .boutons-tel .btn svg { width: 19px; height: 19px; }
+  .cadre { --h: min(calc(100dvh - 268px - env(safe-area-inset-bottom)), calc((100vw - 56px) * 2340 / 1080)); }
+}
