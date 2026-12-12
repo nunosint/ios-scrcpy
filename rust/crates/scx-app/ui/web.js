@@ -364,6 +364,7 @@
     wda_maj_auto: (a) => json("wda_maj_auto", { actif: a.actif }, undefined, a.machine),
     raccourci_icloud: (a) => json("raccourci_icloud", { lien: a.lien }, undefined, a.machine),
     wifi_ferme: (a) => json("wifi", a.mdp ? { nom: a.nom, mdp: a.mdp } : { nom: a.nom }, undefined, a.machine),
+    wifi_proxy: (a) => json("wifi_proxy", a.udid ? { udid: a.udid, proxy: a.proxy } : { proxy: a.proxy }, undefined, a.machine),
     mode_dev_auto: (a) => json("mode_dev_auto", { actif: a.actif }, undefined, a.machine),
     oublier_debranches: (a) => json("oublier_debranches", { actif: a.actif }, undefined, a.machine),
     arrivee: (a) => json(a.ajouter ? "adopter" : "ignorer", { udid: a.udid }, undefined, a.machine),

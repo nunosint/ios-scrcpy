@@ -1120,17 +1120,18 @@ async fn api_wifi_garde_le_mot_de_passe_sans_le_montrer() {
     let port = api(&chef).await;
     assert_eq!(chef.resume()["wifi"], Value::Null);
     let (code, r) = poster(port, "/api/wifi", json!({"nom": " Maison ", "mdp": "secret-wifi-42"})).await;
-    assert_eq!((code, r), (200, json!({"wifi": {"nom": "Maison", "mdp": true}})));
-    assert_eq!(chef.resume()["wifi"], json!({"nom": "Maison", "mdp": true}));
+    let maison = json!({"wifi": {"nom": "Maison", "mdp": true, "proxy": null, "proxys": {}}});
+    assert_eq!((code, r), (200, maison.clone()));
+    assert_eq!(chef.resume()["wifi"], maison["wifi"]);
     assert!(!chef.resume().to_string().contains("secret-wifi-42"), "le mot de passe ne sort jamais par l'API");
     assert_eq!(banc.lire_config()["wifi"], json!({"nom": "Maison", "mdp": "secret-wifi-42"}), "les sessions le lisent dans la config");
     // renvoyé sans mot de passe (l'app ne le connaît pas) : celui gardé reste
-    assert_eq!(poster(port, "/api/wifi", json!({"nom": "Maison"})).await.1, json!({"wifi": {"nom": "Maison", "mdp": true}}));
+    assert_eq!(poster(port, "/api/wifi", json!({"nom": "Maison"})).await.1, maison);
     assert_eq!(banc.lire_config()["wifi"]["mdp"], "secret-wifi-42");
     for faux in [json!({"nom": "x", "mdp": "court"}), json!({"nom": "y".repeat(33), "mdp": ""})] {
         assert_eq!(poster(port, "/api/wifi", faux.clone()).await.0, 400, "{faux}");
     }
-    assert_eq!(poster(port, "/api/wifi", json!({"nom": "Ouvert"})).await.1, json!({"wifi": {"nom": "Ouvert", "mdp": false}}));
+    assert_eq!(poster(port, "/api/wifi", json!({"nom": "Ouvert"})).await.1["wifi"]["mdp"], false);
     assert_eq!(poster(port, "/api/wifi", json!({"nom": ""})).await.0, 200);
     assert!(banc.lire_config().get("wifi").is_none());
     assert_eq!(chef.resume()["wifi"], Value::Null);
@@ -1557,4 +1558,34 @@ fn jeton_sans_tiret_en_tete() {
 fn appairage_manquant_pas_une_panne() {
     assert!(crate::pas_appaire("arrêtée au démarrage : tunnel CoreDevice : unexpected response from device: missing PairRecordData in pair record response"));
     assert!(!crate::pas_appaire("arrêtée au démarrage : WDA absent"));
+}
+
+#[tokio::test]
+async fn api_proxy_du_wifi_serveur_et_iphone() {
+    let banc = Banc::nouveau("api-proxy");
+    let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}]}));
+    let port = api(&chef).await;
+    // pas de Wi-Fi : pas de proxy
+    assert_eq!(poster(port, "/api/wifi_proxy", json!({"proxy": {"hote": "10.0.0.2", "port": 3128}})).await.0, 400);
+    poster(port, "/api/wifi", json!({"nom": "Maison", "mdp": "secret-wifi-42"})).await;
+    let (code, r) = poster(port, "/api/wifi_proxy", json!({"proxy": {"hote": "10.0.0.2", "port": 3128, "utilisateur": "u", "mdp": "secret-proxy"}})).await;
+    assert_eq!(code, 200);
+    assert_eq!(r["wifi"]["proxy"], json!({"hote": "10.0.0.2", "port": 3128, "utilisateur": "u", "mdp": true}));
+    assert!(!chef.resume().to_string().contains("secret-proxy"), "le mot de passe du proxy ne sort jamais");
+    // renvoyé sans mot de passe, même hôte et même identifiant : gardé
+    poster(port, "/api/wifi_proxy", json!({"proxy": {"hote": "10.0.0.2", "port": 3129, "utilisateur": "u"}})).await;
+    assert_eq!(banc.lire_config()["wifi"]["proxy"]["mdp"], "secret-proxy");
+    // un iPhone à part, puis sans proxy
+    poster(port, "/api/wifi_proxy", json!({"udid": "A", "proxy": {"pac": "http://exemple/p.pac"}})).await;
+    assert_eq!(chef.resume()["wifi"]["proxys"]["A"], json!({"pac": "http://exemple/p.pac"}));
+    poster(port, "/api/wifi_proxy", json!({"udid": "A", "proxy": {"aucun": true}})).await;
+    assert_eq!(banc.lire_config()["wifi"]["proxys"]["A"], json!({"aucun": true}));
+    // le Wi-Fi renvoyé garde le proxy
+    poster(port, "/api/wifi", json!({"nom": "Maison"})).await;
+    assert_eq!(banc.lire_config()["wifi"]["proxy"]["hote"], "10.0.0.2");
+    for faux in [json!({"hote": "a b", "port": 80}), json!({"hote": "http://x", "port": 80}), json!({"hote": "x", "port": 0}), json!({"pac": "ftp://x"})] {
+        assert_eq!(poster(port, "/api/wifi_proxy", json!({"proxy": faux})).await.0, 400, "{faux}");
+    }
+    poster(port, "/api/wifi_proxy", json!({"proxy": null})).await;
+    assert!(banc.lire_config()["wifi"].get("proxy").is_none());
 }

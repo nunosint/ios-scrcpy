@@ -6,11 +6,66 @@ use crate::preparer::elements;
 use serde_json::Value;
 
 /// Le Wi-Fi réglé pour la ferme : (nom, mot de passe), None s'il n'y en a pas.
-pub fn reglage_ferme() -> Option<(String, String)> {
-    let c = crate::installation::config_ferme()?;
+/// Le Wi-Fi de la ferme pour un iPhone : réseau, mot de passe et proxy effectif (le sien, sinon celui du serveur ;
+/// « aucun » pour s'en passer). Rangé dans la config de la ferme : {"wifi": {nom, mdp, proxy, proxys: {udid: …}}}.
+#[derive(Clone, Debug)]
+pub struct Reglage {
+    pub nom: String,
+    pub mdp: String,
+    pub proxy: Option<scx_device::ProxyWifi>,
+}
+
+impl Reglage {
+    /// Ce que la mémoire note une fois le profil posé : le nom seul sans proxy (comme avant), sinon le nom et une
+    /// empreinte du proxy. Le proxy change : l'empreinte aussi, et le profil est reposé.
+    pub fn empreinte(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        match &self.proxy {
+            None => self.nom.clone(),
+            Some(x) => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                x.hash(&mut h);
+                format!("{}#{:016x}", self.nom, h.finish())
+            }
+        }
+    }
+    /// Le proxy en clair, sans mot de passe (pour l'app)
+    pub fn proxy_lisible(&self) -> Option<String> {
+        self.proxy.as_ref().map(|x| if !x.pac.is_empty() { x.pac.clone() } else { format!("{}:{}", x.hote, x.port) })
+    }
+}
+
+pub fn proxy_de(v: &Value) -> Option<scx_device::ProxyWifi> {
+    if v.get("aucun").and_then(|a| a.as_bool()) == Some(true) {
+        return None;
+    }
+    let t = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+    let x = scx_device::ProxyWifi {
+        hote: t("hote"),
+        port: v.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16,
+        utilisateur: t("utilisateur"),
+        mdp: v.get("mdp").and_then(|m| m.as_str()).unwrap_or("").to_owned(),
+        pac: t("pac"),
+    };
+    (!x.pac.is_empty() || (!x.hote.is_empty() && x.port > 0)).then_some(x)
+}
+
+pub fn reglage_de(c: &Value, udid: &str) -> Option<Reglage> {
     let w = c.get("wifi")?;
     let nom = w.get("nom")?.as_str()?.trim().to_owned();
-    (!nom.is_empty()).then(|| (nom, w.get("mdp").and_then(|m| m.as_str()).unwrap_or("").to_owned()))
+    if nom.is_empty() {
+        return None;
+    }
+    let propre = w.get("proxys").and_then(|p| p.get(udid));
+    let proxy = match propre {
+        Some(p) => proxy_de(p),
+        None => w.get("proxy").and_then(proxy_de),
+    };
+    Some(Reglage { nom, mdp: w.get("mdp").and_then(|m| m.as_str()).unwrap_or("").to_owned(), proxy })
+}
+
+pub fn reglage_ferme(udid: &str) -> Option<Reglage> {
+    reglage_de(&crate::installation::config_ferme()?, udid)
 }
 
 /// Un élément visible portant l'un de ces libellés (rect non vide) ; s'il y en a plusieurs, le dernier de l'arbre :
@@ -90,5 +145,19 @@ mod tests {
         assert_eq!(trouver(&a, INSTALLER, BOUTONS), Some((195.0, 725.0)));
         assert_eq!(trouver(&a, FINI, BOUTONS), None);
         assert!(trouver(&a, INSTALLER, &[]).is_some());
+    }
+
+    #[test]
+    fn proxy_du_serveur_ou_de_l_iphone() {
+        let c = json!({"wifi": {"nom": "Box", "mdp": "motdepasse1",
+            "proxy": {"hote": "10.0.0.1", "port": 3128},
+            "proxys": {"A": {"hote": "10.0.0.9", "port": 8080, "utilisateur": "u", "mdp": "p"}, "B": {"aucun": true}}}});
+        let r = reglage_de(&c, "Z").unwrap();
+        assert_eq!(r.proxy_lisible().as_deref(), Some("10.0.0.1:3128"));
+        assert_eq!(reglage_de(&c, "A").unwrap().proxy_lisible().as_deref(), Some("10.0.0.9:8080"));
+        assert!(reglage_de(&c, "B").unwrap().proxy.is_none(), "« aucun » : pas celui du serveur");
+        assert_eq!(reglage_de(&c, "B").unwrap().empreinte(), "Box", "sans proxy, la mémoire garde le nom seul (comme avant)");
+        assert_ne!(r.empreinte(), reglage_de(&c, "A").unwrap().empreinte());
+        assert!(reglage_de(&json!({"wifi": {"nom": "Box", "proxy": {"hote": "x"}}}), "Z").unwrap().proxy.is_none(), "sans port : pas de proxy");
     }
 }

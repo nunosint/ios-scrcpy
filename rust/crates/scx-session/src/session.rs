@@ -822,8 +822,9 @@ impl Session {
     /// Wi-Fi de base de la ferme posé sur cet iPhone : profil déposé par USB puis validé dans Réglages (WDA pour
     /// les boutons, doigt HID pour le code). Lancé à part (2 min au plus) ; rien si le profil y est déjà.
     pub fn installer_wifi(self: &Arc<Self>, forcer: bool) -> Result<&'static str> {
-        let (nom, mdp) = crate::wifi::reglage_ferme()
+        let r = crate::wifi::reglage_ferme(&self.o.udid)
             .ok_or_else(|| anyhow!("pas de Wi-Fi réglé pour ce serveur : ajoute-le dans l'app (Paramètres › Wi-Fi des iPhones)"))?;
+        let nom = r.nom.clone();
         if WIFI_EN_COURS.swap(true, Ordering::SeqCst) {
             return Ok("Profil Wi-Fi déjà en cours de pose");
         }
@@ -835,7 +836,7 @@ impl Session {
             let tour = crate::wifi::attendre_son_tour().await;
             *WIFI_ETAPE.lock().unwrap() = "dépôt du profil".into();
             WIFI_DEVERROUILLE.store(false, Ordering::SeqCst);
-            let r = tokio::time::timeout(Duration::from_secs(120), s.installer_wifi_une_fois(&nom, &mdp, forcer))
+            let r = tokio::time::timeout(Duration::from_secs(120), s.installer_wifi_une_fois(&r, forcer))
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("plus de 2 min")));
             // rendu comme trouvé : verrouillé s'il l'était
@@ -859,12 +860,13 @@ impl Session {
 
     /// Dépose le profil Wi-Fi. iOS le refuse tant que l'iPhone est verrouillé (« L'appareil est verrouillé ») :
     /// la session le déverrouille alors avec son code, au doigt HID (sans WDA), et redépose.
-    async fn deposer_profil_wifi(&self, nom: &str, mdp: &str, deverrouiller: bool) -> Result<()> {
+    async fn deposer_profil_wifi(&self, r: &crate::wifi::Reglage, deverrouiller: bool) -> Result<()> {
+        let profil = || scx_device::profil_wifi(&r.nom, &r.mdp, r.proxy.as_ref());
         let verrouille = |e: &anyhow::Error| {
             let t = format!("{e:#}").to_lowercase();
             t.contains("verrouill") || t.contains("locked")
         };
-        match self.iphone.deposer_profil(scx_device::profil_wifi(nom, mdp)).await {
+        match self.iphone.deposer_profil(profil()).await {
             Ok(()) => return Ok(()),
             Err(e) if verrouille(&e) => {}
             Err(e) => return Err(e),
@@ -881,7 +883,7 @@ impl Session {
         self.bouton("deverrouiller").await?;
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            match self.iphone.deposer_profil(scx_device::profil_wifi(nom, mdp)).await {
+            match self.iphone.deposer_profil(profil()).await {
                 Ok(()) => return Ok(()),
                 Err(e) if verrouille(&e) => continue,
                 Err(e) => return Err(e),
@@ -902,16 +904,19 @@ impl Session {
         Ok(true)
     }
 
-    async fn installer_wifi_une_fois(&self, nom: &str, mdp: &str, forcer: bool) -> Result<String> {
+    async fn installer_wifi_une_fois(&self, r: &crate::wifi::Reglage, forcer: bool) -> Result<String> {
         use crate::wifi::*;
+        let nom = r.nom.as_str();
         let id = scx_device::id_profil_wifi(nom);
         let cle = format!("wifi:{}", self.o.udid);
-        if !forcer && self.iphone.profils().await?.contains(&id) {
-            crate::memoire::ecrire(&cle, json!(nom));
+        // déjà là, avec ce proxy (la mémoire garde son empreinte) ; sans proxy, comme avant : le profil suffit
+        let deja = crate::memoire::lire(&cle).as_str() == Some(r.empreinte().as_str()) || r.proxy.is_none();
+        if !forcer && deja && self.iphone.profils().await?.contains(&id) {
+            crate::memoire::ecrire(&cle, json!(r.empreinte()));
             return Ok(format!("Wi-Fi {nom} : profil déjà installé"));
         }
         let wda = self.wda.pret(Duration::from_secs(5)).await;
-        self.deposer_profil_wifi(nom, mdp, wda).await?;
+        self.deposer_profil_wifi(r, wda).await?;
         etape_wifi(&format!("profil « {nom} » déposé, à valider dans Réglages"));
         if !wda {
             bail!("profil déposé, à valider sur l'iPhone : Réglages › Profil téléchargé › Installer (WDA pas prêt pour le faire, iPhone pas encore signé ?)");
@@ -988,22 +993,27 @@ impl Session {
         if !installe && !self.iphone.profils().await?.contains(&id) {
             bail!("profil pas validé dans Réglages (écran inattendu) : Réglages › Profil téléchargé › Installer, à la main");
         }
-        crate::memoire::ecrire(&cle, json!(nom));
-        Ok(format!("Wi-Fi {nom} : profil installé, l'iPhone le rejoint tout seul"))
+        crate::memoire::ecrire(&cle, json!(r.empreinte()));
+        Ok(match r.proxy_lisible() {
+            Some(p) => format!("Wi-Fi {nom} : profil installé (proxy {p}), l'iPhone le rejoint tout seul"),
+            None => format!("Wi-Fi {nom} : profil installé, l'iPhone le rejoint tout seul"),
+        })
     }
 
     /// Au démarrage : le profil Wi-Fi de la ferme, s'il manque. Sans WDA (iPhone pas encore signé), il est seulement
     /// déposé, une fois, et attend dans Réglages qu'on le valide.
     async fn wifi_auto(self: &Arc<Self>) {
-        let Some((nom, mdp)) = crate::wifi::reglage_ferme() else { return };
+        let Some(r) = crate::wifi::reglage_ferme(&self.o.udid) else { return };
+        let (nom, empreinte) = (r.nom.clone(), r.empreinte());
         let cle = format!("wifi:{}", self.o.udid);
-        if crate::memoire::lire(&cle).as_str() == Some(nom.as_str()) {
+        if crate::memoire::lire(&cle).as_str() == Some(empreinte.as_str()) {
             return;
         }
         let id = scx_device::id_profil_wifi(&nom);
         match self.iphone.profils().await {
-            Ok(l) if l.contains(&id) => {
-                crate::memoire::ecrire(&cle, json!(nom));
+            // sans proxy, un profil déjà là suffit ; avec, il faut celui de ce proxy (empreinte notée à la pose)
+            Ok(l) if l.contains(&id) && r.proxy.is_none() => {
+                crate::memoire::ecrire(&cle, json!(empreinte));
                 return;
             }
             Ok(_) => {}
@@ -1018,7 +1028,7 @@ impl Session {
                 if essai > 0 {
                     tokio::time::sleep(Duration::from_secs(90)).await;
                 }
-                if crate::memoire::lire(&cle).as_str() == Some(nom.as_str()) || self.installer_wifi(false).is_err() {
+                if crate::memoire::lire(&cle).as_str() == Some(empreinte.as_str()) || self.installer_wifi(false).is_err() {
                     return;
                 }
                 while WIFI_EN_COURS.load(Ordering::SeqCst) {
@@ -1034,10 +1044,10 @@ impl Session {
             return;
         }
         let depose = format!("wifi_depose:{}", self.o.udid);
-        if crate::memoire::lire(&depose).as_str() != Some(nom.as_str()) {
-            match self.deposer_profil_wifi(&nom, &mdp, false).await {
+        if crate::memoire::lire(&depose).as_str() != Some(empreinte.as_str()) {
+            match self.deposer_profil_wifi(&r, false).await {
                 Ok(()) => {
-                    crate::memoire::ecrire(&depose, json!(nom));
+                    crate::memoire::ecrire(&depose, json!(empreinte));
                     journal(&format!("wifi : profil « {nom} » déposé (pas de WDA) : à valider dans Réglages › Profil téléchargé"));
                 }
                 Err(e) => journal(&format!("wifi : profil pas déposé ({e:#})")),
@@ -1047,12 +1057,14 @@ impl Session {
 
     /// Le Wi-Fi de la ferme sur cet iPhone : réglé ou non, profil noté installé, pose en cours, dernier résultat.
     pub fn etat_wifi(&self) -> serde_json::Value {
-        let nom = crate::wifi::reglage_ferme().map(|(n, _)| n);
-        let installe = nom.as_deref().is_some_and(|n| crate::memoire::lire(&format!("wifi:{}", self.o.udid)).as_str() == Some(n));
+        let r = crate::wifi::reglage_ferme(&self.o.udid);
+        let nom = r.as_ref().map(|r| r.nom.clone());
+        let installe = r.as_ref().is_some_and(|r| crate::memoire::lire(&format!("wifi:{}", self.o.udid)).as_str() == Some(r.empreinte().as_str()));
         let fin = WIFI_FIN.lock().unwrap().clone();
         json!({
             "nom": nom,
             "installe": installe,
+            "proxy": r.as_ref().and_then(|r| r.proxy_lisible()),
             "en_cours": WIFI_EN_COURS.load(Ordering::SeqCst),
             "etape": WIFI_ETAPE.lock().unwrap().clone(),
             "dernier": fin.map(|(ok, texte)| json!({"ok": ok, "texte": texte})),

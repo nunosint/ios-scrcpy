@@ -528,7 +528,18 @@ pub fn id_profil_wifi(ssid: &str) -> String {
 }
 
 /// Profil de configuration (.mobileconfig) qui fait rejoindre ce Wi-Fi à l'iPhone, tout seul et à chaque fois.
-pub fn profil_wifi(ssid: &str, mdp: &str) -> Vec<u8> {
+/// Proxy HTTP(S) du réseau Wi-Fi posé par le profil (sans supervision, iOS ne prend un proxy que par réseau) :
+/// un serveur (hôte, port, identifiants facultatifs) ou une adresse de configuration automatique (.pac).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ProxyWifi {
+    pub hote: String,
+    pub port: u16,
+    pub utilisateur: String,
+    pub mdp: String,
+    pub pac: String,
+}
+
+pub fn profil_wifi(ssid: &str, mdp: &str, proxy: Option<&ProxyWifi>) -> Vec<u8> {
     use std::hash::{Hash, Hasher};
     // UUID stables, tirés du nom du réseau : reposé, le profil remplace le précédent au lieu de s'ajouter
     let uuid = |graine: &str| {
@@ -555,6 +566,22 @@ pub fn profil_wifi(ssid: &str, mdp: &str) -> Vec<u8> {
         wifi.insert("EncryptionType".into(), "WPA".into());
         wifi.insert("Password".into(), mdp.into());
     }
+    match proxy {
+        Some(x) if !x.pac.is_empty() => {
+            wifi.insert("ProxyType".into(), "Auto".into());
+            wifi.insert("ProxyPACURL".into(), x.pac.clone().into());
+        }
+        Some(x) if !x.hote.is_empty() => {
+            wifi.insert("ProxyType".into(), "Manual".into());
+            wifi.insert("ProxyServer".into(), x.hote.clone().into());
+            wifi.insert("ProxyServerPort".into(), (x.port as u64).into());
+            if !x.utilisateur.is_empty() {
+                wifi.insert("ProxyUsername".into(), x.utilisateur.clone().into());
+                wifi.insert("ProxyPassword".into(), x.mdp.clone().into());
+            }
+        }
+        _ => {}
+    }
     let mut p = plist::Dictionary::new();
     p.insert("PayloadType".into(), "Configuration".into());
     p.insert("PayloadVersion".into(), 1.into());
@@ -574,8 +601,8 @@ pub fn profil_wifi(ssid: &str, mdp: &str) -> Vec<u8> {
 mod essais_wifi {
     #[test]
     fn profil_wifi_stable_et_lisible() {
-        let p = super::profil_wifi("Ma Box 5G", "motdepasse1");
-        assert_eq!(p, super::profil_wifi("Ma Box 5G", "motdepasse1"), "même réseau, même profil : il remplace l'ancien");
+        let p = super::profil_wifi("Ma Box 5G", "motdepasse1", None);
+        assert_eq!(p, super::profil_wifi("Ma Box 5G", "motdepasse1", None), "même réseau, même profil : il remplace l'ancien");
         let v = plist::Value::from_reader_xml(&p[..]).unwrap();
         let d = v.as_dictionary().unwrap();
         assert_eq!(d["PayloadIdentifier"].as_string(), Some("com.nunosint.scx.wifi.ma-box-5g"));
@@ -583,9 +610,27 @@ mod essais_wifi {
         assert_eq!(w["SSID_STR"].as_string(), Some("Ma Box 5G"));
         assert_eq!(w["EncryptionType"].as_string(), Some("WPA"));
         assert_eq!(w["AutoJoin"].as_boolean(), Some(true));
-        let ouvert = plist::Value::from_reader_xml(&super::profil_wifi("Gare", "")[..]).unwrap();
+        let ouvert = plist::Value::from_reader_xml(&super::profil_wifi("Gare", "", None)[..]).unwrap();
         let w = ouvert.as_dictionary().unwrap()["PayloadContent"].as_array().unwrap()[0].as_dictionary().unwrap().clone();
         assert_eq!(w["EncryptionType"].as_string(), Some("None"));
         assert!(w.get("Password").is_none());
+        assert!(w.get("ProxyType").is_none(), "pas de proxy demandé : aucune clé de proxy");
+    }
+
+    #[test]
+    fn profil_wifi_avec_proxy() {
+        let x = super::ProxyWifi { hote: "10.0.0.2".into(), port: 3128, utilisateur: "u".into(), mdp: "secret".into(), pac: String::new() };
+        let v = plist::Value::from_reader_xml(&super::profil_wifi("Box", "motdepasse1", Some(&x))[..]).unwrap();
+        let w = v.as_dictionary().unwrap()["PayloadContent"].as_array().unwrap()[0].as_dictionary().unwrap().clone();
+        assert_eq!(w["ProxyType"].as_string(), Some("Manual"));
+        assert_eq!(w["ProxyServer"].as_string(), Some("10.0.0.2"));
+        assert_eq!(w["ProxyServerPort"].as_unsigned_integer(), Some(3128));
+        assert_eq!(w["ProxyUsername"].as_string(), Some("u"));
+        let pac = super::ProxyWifi { pac: "http://exemple/p.pac".into(), ..Default::default() };
+        let v = plist::Value::from_reader_xml(&super::profil_wifi("Box", "motdepasse1", Some(&pac))[..]).unwrap();
+        let w = v.as_dictionary().unwrap()["PayloadContent"].as_array().unwrap()[0].as_dictionary().unwrap().clone();
+        assert_eq!(w["ProxyType"].as_string(), Some("Auto"));
+        assert_eq!(w["ProxyPACURL"].as_string(), Some("http://exemple/p.pac"));
+        assert!(w.get("ProxyServer").is_none());
     }
 }
