@@ -1515,6 +1515,8 @@ function panneauNouveaux(seule) {
   return `<div class="titre-section">Quand un nouvel iPhone est branché</div><div class="panneau prefs">
     ${ligne("Activer le mode développeur", "À distance : l'iPhone redémarre, puis il suffit de confirmer « Activer ». Seulement sur un iPhone sans code ; sinon l'option apparaît dans Réglages.", "mode_dev_auto", "data-mode-dev-auto")}
     ${ligne("Signer automatiquement", tactile ? "Inscrit au compte Apple et WDA signé d'office. Coupé : appui long sur l'iPhone › « Signer cet iPhone (WDA)… »." : "Inscrit au compte Apple et WDA signé d'office. Coupé : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».", "signer_auto", "data-signer-auto")}</div>
+    <div class="titre-section">Quand WDA change sur le serveur</div><div class="panneau prefs">
+    ${ligne("Mettre à jour WDA sur les iPhones", tactile ? "Remplacé sur chaque iPhone à son prochain lancement de WDA. Coupé : l'ancien reste ; appui long sur l'iPhone › « Mettre à jour WDA »." : "Remplacé sur chaque iPhone à son prochain lancement de WDA. Coupé : l'ancien reste ; clic droit sur l'iPhone › « Mettre à jour WDA ».", "wda_maj_auto", "data-wda-maj-auto")}</div>
     <div class="titre-section">Quand un iPhone est débranché</div><div class="panneau prefs">
     ${ligne("Le retirer automatiquement", "Après 10 min hors de l'USB, la ferme l'oublie (rien n'est effacé sur l'iPhone). Les 10 min laissent passer un redémarrage. Rebranché, il revient comme un nouvel iPhone. Sinon : clic droit sur la machine › « Retirer les iPhones débranchés ».", "oublier_debranches", "data-oublier-debranches", false)}</div>`;
 }
@@ -2619,6 +2621,12 @@ async function signerTel(t) {
   catch (e) { etat.occupe[cle] = false; rendre(); toast(String(e), 7000); }
   relireApres(t.machine, t.nom);
 }
+// « Mettre à jour WDA » : la session l'installe à part et le relance ; l'avancement s'affiche sur l'image
+async function majWda(t) {
+  try { const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "maj_wda", params: {} }); toast(`${t.nom} : ${r.message || "mise à jour de WDA lancée"}`, 6000); }
+  catch (e) { toast(String(e), 8000); }
+  relireApres(t.machine, t.nom);
+}
 // Clic droit sur un serveur du menu de gauche : la ferme, l'USB, le serveur lui-même
 function ouvrirMenuServeur(x, y, nom) {
   fermerMenu();
@@ -2939,6 +2947,8 @@ function ouvrirMenu(x, y, t) {
   // Relancer : trois petits boutons sur une ligne
   const puce = (action, texte, titre, actif) => `<button data-menu="${action}" class="puce-menu" title="${titre}" ${actif ? "" : "disabled"}>${texte}</button>`;
   h += sep + `<div class="titre-sec">Relancer</div><div class="rangee-puces">${puce("relancer", "WDA", "Relancer WDA", pret)}${puce("relancer_session", "Session", "Relancer la session", t.voulu)}${puce("relancer_usb", "USB", "Relancer la prise USB", t.voulu)}</div>`;
+  // WDA du serveur installé sur l'iPhone maintenant (même si la mise à jour automatique est coupée)
+  h += item("maj_wda", "fleche-bas", "Mettre à jour WDA", "", t.voulu && t.signe !== false);
   h += t.voulu ? item("fermer", "marche", "Débrancher proprement") : item("ouvrir", "marche", "Démarrer la session");
   // pas encore signé (WDA) : tourne en CoreDevice ou en captures ; signer l'inscrit chez Apple puis re-signe WDA
   if (t.signe === false) h += sep + item("signer", "cle", t.signature_en_cours ? "Signature en cours chez Apple" : "Signer cet iPhone (WDA)…", "", !t.signature_en_cours);
@@ -3046,6 +3056,7 @@ document.addEventListener("click", async (e) => {
   if (action === "video") return choisirVideo(b.dataset.mode, t);
   if (action === "retirer_tel") return retirerTel(t);
   if (action === "signer") return signerTel(t);
+  if (action === "maj_wda") return majWda(t);
   if (action === "copier_icones") return copierIcones(t);
   if (action === "coller_icones") return collerIcones(t);
   await faireGeste(t.machine, t.nom, action, b.dataset.nom ? { nom: b.dataset.nom } : {});
@@ -3303,7 +3314,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-wda-maj-auto],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -3338,6 +3349,13 @@ document.addEventListener("click", async (ev) => {
     const actif = !el.classList.contains("on");
     el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
     try { await invoke("mode_dev_auto", { machine: d.modeDevAuto, actif }); toast(actif ? "Mode développeur activé à distance quand iOS le permet" : "Mode développeur activé à la main"); eclat(el, 0.5); }
+    catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
+    return lireFlotte();
+  }
+  if (d.wdaMajAuto) {
+    const actif = !el.classList.contains("on");
+    el.classList.toggle("on", actif); el.setAttribute("aria-checked", actif);
+    try { await invoke("wda_maj_auto", { machine: d.wdaMajAuto, actif }); toast(actif ? "WDA mis à jour d'office sur les iPhones" : "WDA mis à jour seulement à la demande"); eclat(el, 0.5); }
     catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
     return lireFlotte();
   }

@@ -1177,5 +1177,14 @@
  "Fait : {0} ({1})": "Done: {0} ({1})",
  "Pas encore sur cet iPhone ?": "Not on this iPhone yet?",
  "Installer le raccourci": "Install the shortcut",
- "Fiche du raccourci ouverte sur l'iPhone : touche « Ajouter ce raccourci ». Au premier essai, iOS demande l'accès au presse-papiers : « Toujours autoriser ».": "The shortcut's page is open on the iPhone: tap “Add Shortcut”. On the first run, iOS asks for clipboard access: “Always Allow”."
+ "Fiche du raccourci ouverte sur l'iPhone : touche « Ajouter ce raccourci ». Au premier essai, iOS demande l'accès au presse-papiers : « Toujours autoriser ».": "The shortcut's page is open on the iPhone: tap “Add Shortcut”. On the first run, iOS asks for clipboard access: “Always Allow”.",
+ "Mettre à jour WDA": "Update WDA",
+ "Quand WDA change sur le serveur": "When WDA changes on the server",
+ "Mettre à jour WDA sur les iPhones": "Update WDA on the iPhones",
+ "Remplacé sur chaque iPhone à son prochain lancement de WDA. Coupé : l'ancien reste ; appui long sur l'iPhone › « Mettre à jour WDA ».": "Replaced on each iPhone the next time WDA starts. Off: the old one stays; long-press the iPhone › “Update WDA”.",
+ "Remplacé sur chaque iPhone à son prochain lancement de WDA. Coupé : l'ancien reste ; clic droit sur l'iPhone › « Mettre à jour WDA ».": "Replaced on each iPhone the next time WDA starts. Off: the old one stays; right-click the iPhone › “Update WDA”.",
+ "WDA mis à jour d'office sur les iPhones": "WDA updated automatically on the iPhones",
+ "WDA mis à jour seulement à la demande": "WDA updated only on request",
+ "{0} : {1}": "{0}: {1}",
+ "mise à jour de WDA lancée": "WDA update started"
 }

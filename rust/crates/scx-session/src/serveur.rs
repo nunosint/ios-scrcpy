@@ -657,6 +657,10 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
         return Ok(erreur(StatusCode::FORBIDDEN, "lecture seule"));
     }
     // Connectivité lue par WDA (sans doigt) ; hors mode wda, WDA est lancé à la demande
+    // clic droit « Mettre à jour WDA » : lancé à part, la réponse part tout de suite
+    if op == "maj_wda" {
+        return Ok(ok_msg(s.maj_wda()?));
+    }
     if op == "connectivite" {
         if let Err(e) = s.assurer_wda().await {
             return Ok(erreur(StatusCode::SERVICE_UNAVAILABLE, format!("connectivité : WDA ne démarre pas ({e:#})")));

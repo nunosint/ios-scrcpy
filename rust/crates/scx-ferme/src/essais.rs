@@ -1068,6 +1068,21 @@ async fn api_repos_et_video_defaut() {
 }
 
 #[tokio::test]
+async fn api_wda_maj_auto() {
+    let banc = Banc::nouveau("api-wda-maj");
+    let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}]}));
+    let port = api(&chef).await;
+    assert_eq!(chef.resume()["wda_maj_auto"], true, "oui par défaut");
+    assert_eq!(poster(port, "/api/wda_maj_auto", json!({"actif": false})).await, (200, json!({"wda_maj_auto": false})));
+    assert_eq!(chef.resume()["wda_maj_auto"], false);
+    // les sessions le relisent dans la config
+    assert_eq!(banc.lire_config()["wda_maj_auto"], false);
+    assert_eq!(banc.lire_config()["telephones"][0]["nom"], "01");
+    assert_eq!(poster(port, "/api/wda_maj_auto", json!({"actif": true})).await.0, 200);
+    assert_eq!(banc.lire_config()["wda_maj_auto"], true);
+}
+
+#[tokio::test]
 async fn api_video_par_telephone_et_pour_tous() {
     let banc = Banc::nouveau("api-video");
     let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}, {"udid": "B", "nom": "02"}]}));
