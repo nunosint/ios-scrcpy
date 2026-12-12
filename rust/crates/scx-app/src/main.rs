@@ -1414,12 +1414,126 @@ async fn verifier_maj() -> Result<Value, String> {
     if tag.is_empty() || nombres(&tag) <= nombres(env!("CARGO_PKG_VERSION")) {
         return Ok(json!({"disponible": false}));
     }
-    let ext = if cfg!(target_os = "macos") { ".dmg" } else { ".AppImage" };
+    let ext = if cfg!(target_os = "macos") { "-mac.zip" } else { ".AppImage" };
     let fichier = v.get("assets").and_then(|a| a.as_array()).and_then(|a| {
         a.iter().filter_map(|x| x.get("browser_download_url").and_then(|u| u.as_str())).find(|u| u.ends_with(ext)).map(str::to_owned)
     });
     let page = v.get("html_url").and_then(|u| u.as_str()).unwrap_or("https://github.com/nunosint/ios-scrcpy/releases/latest");
     Ok(json!({"disponible": true, "version": tag, "actuelle": env!("CARGO_PKG_VERSION"), "url": fichier.as_deref().unwrap_or(page), "page": page}))
+}
+
+/// Où mettre la nouvelle app : à la place de celle-ci, sauf si macOS la fait tourner depuis une copie temporaire
+/// (« App Translocation » : app ouverte depuis Téléchargements sans être déplacée) ; alors dans /Applications.
+fn cible_maj_app(bundle: &std::path::Path) -> PathBuf {
+    if bundle.to_string_lossy().contains("/AppTranslocation/") || bundle.extension().and_then(|e| e.to_str()) != Some("app") {
+        PathBuf::from("/Applications/ios-scrcpy.app")
+    } else {
+        bundle.to_path_buf()
+    }
+}
+
+/// Somme SHA-256 d'un fichier dans un SHA256SUMS.txt (« somme  nom »)
+fn somme_attendue(sommes: &str, nom: &str) -> Option<String> {
+    sommes.lines().find_map(|l| {
+        let mut p = l.split_whitespace();
+        let (somme, fichier) = (p.next()?, p.next()?);
+        (fichier.trim_start_matches('*') == nom).then(|| somme.to_lowercase())
+    })
+}
+
+/// Met l'app à jour depuis la dernière version publiée : télécharge ios-scrcpy-mac.zip, vérifie sa somme SHA-256,
+/// le décompresse, puis un petit script remplace l'app une fois celle-ci quittée et la rouvre. La ferme de ce Mac
+/// s'arrête avec l'app et repart avec la nouvelle (son plist est réécrit au lancement, avec le nouveau scx).
+#[tauri::command]
+async fn mettre_a_jour_app(app: tauri::AppHandle) -> Result<Value, String> {
+    use tauri::Emitter;
+    if !cfg!(target_os = "macos") {
+        return Err("mise à jour dans l'app : seulement sur Mac".into());
+    }
+    let dire = |texte: &str, pct: u32| { let _ = app.emit("maj_app", json!({"texte": texte, "pct": pct})); };
+    let client = reqwest::Client::new();
+    let demander = |url: &str| client.get(url).header("User-Agent", "ios-scrcpy");
+    dire("recherche de la version", 0);
+    let v: Value = demander("https://api.github.com/repos/nunosint/ios-scrcpy/releases/latest")
+        .header("Accept", "application/vnd.github+json").timeout(Duration::from_secs(15)).send().await
+        .and_then(|r| r.error_for_status()).map_err(|e| format!("GitHub : {e}"))?
+        .json().await.map_err(|e| e.to_string())?;
+    let version = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or_default().trim_start_matches('v').to_owned();
+    let lien = |nom: &str| v.get("assets").and_then(|a| a.as_array()).and_then(|a| a.iter().find(|x| x.get("name").and_then(|n| n.as_str()) == Some(nom)))
+        .and_then(|x| x.get("browser_download_url")).and_then(|u| u.as_str()).map(str::to_owned);
+    let (Some(url_zip), Some(url_sommes)) = (lien("ios-scrcpy-mac.zip"), lien("SHA256SUMS.txt")) else {
+        return Err(format!("la version {version} n'a pas ios-scrcpy-mac.zip et SHA256SUMS.txt"));
+    };
+    let dossier = maison().join("Library/Caches/com.nunosint.scx/maj-app");
+    let _ = std::fs::remove_dir_all(&dossier);
+    std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
+    // téléchargement par morceaux, avec l'avancement
+    let mut r = demander(&url_zip).timeout(Duration::from_secs(600)).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("téléchargement : {e}"))?;
+    let total = r.content_length().unwrap_or(0);
+    let zip = dossier.join("ios-scrcpy-mac.zip");
+    let mut f = std::fs::File::create(&zip).map_err(|e| e.to_string())?;
+    let (mut recu, mut dernier) = (0u64, u32::MAX);
+    while let Some(morceau) = r.chunk().await.map_err(|e| format!("téléchargement : {e}"))? {
+        std::io::Write::write_all(&mut f, &morceau).map_err(|e| e.to_string())?;
+        recu += morceau.len() as u64;
+        let pct = if total > 0 { (recu * 85 / total) as u32 } else { 40 };
+        if pct != dernier {
+            dernier = pct;
+            dire(&format!("téléchargement de la {version}"), pct);
+        }
+    }
+    drop(f);
+    dire("vérification", 88);
+    let sommes = demander(&url_sommes).timeout(Duration::from_secs(30)).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?
+        .text().await.map_err(|e| e.to_string())?;
+    let attendue = somme_attendue(&sommes, "ios-scrcpy-mac.zip").ok_or("SHA256SUMS.txt ne donne pas la somme de ios-scrcpy-mac.zip")?;
+    let calcul = std::process::Command::new("shasum").args(["-a", "256"]).arg(&zip).output().map_err(|e| e.to_string())?;
+    let obtenue = String::from_utf8_lossy(&calcul.stdout).split_whitespace().next().unwrap_or_default().to_lowercase();
+    if obtenue != attendue {
+        return Err("le fichier téléchargé ne correspond pas à sa somme SHA-256 : rien n'a été changé".into());
+    }
+    dire("décompression", 92);
+    let extrait = dossier.join("extrait");
+    let sortie = std::process::Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(&extrait).output().map_err(|e| e.to_string())?;
+    let neuve = extrait.join("ios-scrcpy.app");
+    if !sortie.status.success() || !neuve.join("Contents/MacOS/ios-scrcpy").is_file() {
+        return Err(format!("décompression ratée : {}", String::from_utf8_lossy(&sortie.stderr).trim()));
+    }
+    let lue = plist::Value::from_file(neuve.join("Contents/Info.plist")).ok()
+        .and_then(|p| p.as_dictionary()?.get("CFBundleShortVersionString")?.as_string().map(str::to_owned)).unwrap_or_default();
+    if lue != version {
+        return Err(format!("l'app téléchargée annonce la version « {lue} » au lieu de {version} : rien n'a été changé"));
+    }
+    let _ = std::process::Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(&neuve).output();
+    let bundle = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.parent()?.to_path_buf())).ok_or("emplacement de l'app inconnu")?;
+    let cible = cible_maj_app(&bundle);
+    // droit d'écrire à côté de la cible (sinon le script échouerait une fois l'app quittée)
+    let parent = cible.parent().ok_or("emplacement de l'app inconnu")?;
+    let essai = parent.join(".ios-scrcpy-maj-essai");
+    if std::fs::write(&essai, b"").is_err() {
+        return Err(format!("pas le droit d'écrire dans {} : remplace l'app à la main", parent.display()));
+    }
+    let _ = std::fs::remove_file(&essai);
+    let script = dossier.join("remplacer.sh");
+    std::fs::write(&script, r#"#!/bin/bash
+# attend que l'app soit quittée, met la nouvelle à sa place (l'ancienne remise si ça rate), puis l'ouvre
+PID=$1; NEUVE=$2; CIBLE=$3
+for i in $(seq 1 150); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+rm -rf "$CIBLE.ancienne"
+[ -e "$CIBLE" ] && { mv "$CIBLE" "$CIBLE.ancienne" || { open "$CIBLE"; exit 1; }; }
+if mv "$NEUVE" "$CIBLE"; then rm -rf "$CIBLE.ancienne"; else mv "$CIBLE.ancienne" "$CIBLE"; fi
+open "$CIBLE"
+"#).map_err(|e| e.to_string())?;
+    std::process::Command::new("/bin/bash").arg(&script).arg(std::process::id().to_string()).arg(&neuve).arg(&cible)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|e| e.to_string())?;
+    dire("redémarrage de l'app", 100);
+    let quitter = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        quitter.exit(0);
+    });
+    Ok(json!({"version": version, "cible": cible.to_string_lossy(), "deplacee": cible != bundle}))
 }
 
 // ----- Connexion par identifiant Apple (comme Xcode) -----
@@ -1960,7 +2074,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message
@@ -1984,6 +2098,23 @@ fn main() {
 #[cfg(test)]
 mod essais {
     use super::*;
+
+    #[test]
+    fn maj_app_cible_et_somme() {
+        assert_eq!(cible_maj_app(std::path::Path::new("/Applications/ios-scrcpy.app")), PathBuf::from("/Applications/ios-scrcpy.app"));
+        assert_eq!(cible_maj_app(std::path::Path::new("/Users/a/Bureau/ios-scrcpy.app")), PathBuf::from("/Users/a/Bureau/ios-scrcpy.app"));
+        // copie temporaire de macOS (app pas déplacée) : la nouvelle va dans /Applications
+        assert_eq!(
+            cible_maj_app(std::path::Path::new("/private/var/folders/lk/x/T/AppTranslocation/0751/d/ios-scrcpy.app")),
+            PathBuf::from("/Applications/ios-scrcpy.app")
+        );
+        // lancée hors d'un .app (cargo run) : /Applications
+        assert_eq!(cible_maj_app(std::path::Path::new("/Users/a/ios-scrcpy/rust/target")), PathBuf::from("/Applications/ios-scrcpy.app"));
+        let sommes = "2A49D6  ios-scrcpy-mac.zip\nbe06c0  scx-linux-x86_64\n";
+        assert_eq!(somme_attendue(sommes, "ios-scrcpy-mac.zip").as_deref(), Some("2a49d6"));
+        assert_eq!(somme_attendue(sommes, "scx-linux-x86_64").as_deref(), Some("be06c0"));
+        assert_eq!(somme_attendue(sommes, "autre"), None);
+    }
 
     #[test]
     fn image_dev_posee_si_absente() {
