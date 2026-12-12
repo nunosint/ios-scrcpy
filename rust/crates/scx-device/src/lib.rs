@@ -445,7 +445,9 @@ impl Iphone {
     /// Lance WDA par XCTest et attend qu'il réponde. WDA vit tant que la poignée rendue n'est pas abandonnée.
     pub async fn lancer_wda(&self, bundle: &str, delai: Duration) -> Result<WdaBridgedRunHandle> {
         let mut proxy = InstallationProxyClient::connect(&*self.provider).await?;
-        let config = TestConfig::from_installation_proxy(&mut proxy, bundle, None).await?;
+        let mut config = TestConfig::from_installation_proxy(&mut proxy, bundle, None).await?;
+        // l'écran de l'app de l'iPhone (crates/scx-iphone) montre quelle ferme le pilote
+        config.runner_env = Some(environnement_runner(&nom_machine()));
         Ok(XCUITestService::new(self.provider.clone()).run_until_wda_ready_with_bridge(config, delai).await?)
     }
 }
@@ -632,5 +634,41 @@ mod essais_wifi {
         assert_eq!(w["ProxyType"].as_string(), Some("Auto"));
         assert_eq!(w["ProxyPACURL"].as_string(), Some("http://exemple/p.pac"));
         assert!(w.get("ProxyServer").is_none());
+    }
+}
+
+/// Nom de cette machine (celui du réseau, sans « .local »), donné au runner WDA.
+pub fn nom_machine() -> String {
+    let mut tampon = [0u8; 256];
+    // SAFETY : gethostname écrit au plus la taille donnée dans le tampon.
+    let n = unsafe { libc::gethostname(tampon.as_mut_ptr().cast(), tampon.len()) };
+    if n != 0 {
+        return String::new();
+    }
+    let fin = tampon.iter().position(|&c| c == 0).unwrap_or(tampon.len());
+    let nom = String::from_utf8_lossy(&tampon[..fin]).trim().to_string();
+    nom.strip_suffix(".local").map(str::to_string).unwrap_or(nom)
+}
+
+/// Variables passées au runner WDA : nom et version de la ferme (SCX_MACHINE, SCX_VERSION).
+pub fn environnement_runner(machine: &str) -> plist::Dictionary {
+    let mut d = plist::Dictionary::new();
+    if !machine.is_empty() {
+        d.insert("SCX_MACHINE".into(), plist::Value::String(machine.into()));
+    }
+    d.insert("SCX_VERSION".into(), plist::Value::String(env!("CARGO_PKG_VERSION").into()));
+    d
+}
+
+#[cfg(test)]
+mod essais_runner {
+    #[test]
+    fn environnement_du_runner() {
+        let d = super::environnement_runner("octogw");
+        assert_eq!(d.get("SCX_MACHINE").and_then(|v| v.as_string()), Some("octogw"));
+        assert_eq!(d.get("SCX_VERSION").and_then(|v| v.as_string()), Some(env!("CARGO_PKG_VERSION")));
+        assert!(super::environnement_runner("").get("SCX_MACHINE").is_none());
+        let nom = super::nom_machine();
+        assert!(!nom.is_empty() && !nom.ends_with(".local"), "{nom}");
     }
 }

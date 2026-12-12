@@ -1,0 +1,26 @@
+[package]
+name = "scx-iphone"
+description = "Écran de l'app « ios-scrcpy » de l'iPhone (le runner WDA) : l'interface de l'app Mac, logique en Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# rlib : la logique, essayée sur le Mac ; cdylib : la bibliothèque greffée dans le runner WDA (aarch64-apple-ios)
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "greffer"
+path = "src/greffer.rs"
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-ui-kit = "0.3"
+objc2-web-kit = "0.3"
