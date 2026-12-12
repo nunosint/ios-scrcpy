@@ -273,10 +273,23 @@ impl Session {
             return Ok(());
         }
         let _occupe = self.occuper();
-        self.demarrer_wda().await?;
+        // un iPhone verrouillé demande son code pour lancer WDA : tapé par la session, puis l'iPhone est
+        // reverrouillé (une lecture ne doit pas le laisser ouvert)
+        // (seulement s'il dormait : écran éteint avant, vu par la capture CoreDevice ; un iPhone en main reste ouvert)
+        let dormait = self.ecran_eteint_coredevice().await == Some(true);
+        let deja_tape = self.code_au_depart.swap(false, Ordering::Relaxed);
+        let r = self.demarrer_wda().await;
+        let tape = self.code_au_depart.swap(deja_tape, Ordering::Relaxed);
+        r?;
         self.wda_actif.store(true, Ordering::Relaxed);
         if let Err(e) = self.refaire_doigt().await {
             journal(&format!("doigt HID après WDA : {e:#}"));
+        }
+        if tape && dormait {
+            journal("WDA lancé à la demande avec le code : iPhone reverrouillé");
+            if let Err(e) = self.bouton("verrouiller").await {
+                journal(&format!("reverrouillage après WDA : {e:#}"));
+            }
         }
         Ok(())
     }
