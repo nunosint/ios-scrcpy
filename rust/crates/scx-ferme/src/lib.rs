@@ -1513,6 +1513,53 @@ impl Chef {
                     Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
                 }
             }
+            ("POST", "/api/wifi_proxy") => {
+                // Proxy du Wi-Fi des iPhones : celui du serveur (sans udid) ou celui d'un iPhone (udid ; null : celui du
+                // serveur, {"aucun": true} : sans proxy). Mot de passe absent : celui déjà gardé pour ce proxy.
+                let udid = requete.corps.get("udid").and_then(|u| u.as_str()).unwrap_or_default().to_owned();
+                let demande = requete.corps.get("proxy").cloned().unwrap_or(Value::Null);
+                if let Err(e) = proxy_valide(&demande) {
+                    return http::repondre(flux, 400, &json!({"erreur": e})).await;
+                }
+                let ecrit: Result<Value> = async {
+                    let _verrou = self.verrou_config.lock().await;
+                    let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+                    if !config["wifi"].is_object() {
+                        anyhow::bail!("règle d'abord le Wi-Fi des iPhones : le proxy s'applique à ce réseau");
+                    }
+                    let ancien = if udid.is_empty() { config["wifi"]["proxy"].clone() } else { config["wifi"]["proxys"][&udid].clone() };
+                    let mut nouveau = demande.clone();
+                    if nouveau.is_object() && nouveau.get("mdp").is_none() && nouveau.get("aucun").is_none()
+                        && ancien.get("hote") == nouveau.get("hote") && ancien.get("utilisateur") == nouveau.get("utilisateur") {
+                        if let Some(m) = ancien.get("mdp") {
+                            nouveau["mdp"] = m.clone();
+                        }
+                    }
+                    let w = config["wifi"].as_object_mut().unwrap();
+                    if udid.is_empty() {
+                        if nouveau.is_null() { w.remove("proxy"); } else { w.insert("proxy".into(), nouveau); }
+                    } else {
+                        let p = w.entry("proxys").or_insert_with(|| json!({}));
+                        if let Some(p) = p.as_object_mut() {
+                            if nouveau.is_null() { p.remove(&udid); } else { p.insert(udid.clone(), nouveau); }
+                        }
+                    }
+                    let provisoire = self.reglages.config.with_extension("json.nouveau");
+                    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+                    std::fs::rename(&provisoire, &self.reglages.config)?;
+                    Ok(wifi_public(config.get("wifi")))
+                }
+                .await;
+                match ecrit {
+                    Ok(public) => {
+                        *self.wifi.lock().unwrap() = public.clone();
+                        let qui = if udid.is_empty() { "du serveur".to_owned() } else { format!("de {}", self.telephones.lock().unwrap().iter().find(|t| t.udid == udid).map(|t| t.nom()).unwrap_or_else(|| udid.clone())) };
+                        self.noter("ferme", &format!("proxy Wi-Fi {qui} : {}", proxy_lisible(&demande)), "");
+                        http::repondre(flux, 200, &json!({"wifi": public})).await
+                    }
+                    Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
             ("POST", "/api/wifi") => {
                 let nom = requete.corps.get("nom").and_then(|t| t.as_str()).unwrap_or_default().trim().to_owned();
                 // mot de passe absent : celui déjà gardé pour ce réseau (l'app ne le relit jamais, elle ne peut pas le renvoyer)
@@ -1528,7 +1575,11 @@ impl Chef {
                     } else {
                         let garde = (config["wifi"]["nom"].as_str() == Some(nom.as_str())).then(|| config["wifi"]["mdp"].as_str().unwrap_or("").to_owned());
                         let mdp = donne.clone().or(garde).unwrap_or_default();
-                        config["wifi"] = json!({"nom": nom, "mdp": mdp});
+                        // le proxy (du serveur et des iPhones) reste tel quel
+                        let mut w = config["wifi"].as_object().cloned().unwrap_or_default();
+                        w.insert("nom".into(), json!(nom));
+                        w.insert("mdp".into(), json!(mdp));
+                        config["wifi"] = Value::Object(w);
                     }
                     let provisoire = self.reglages.config.with_extension("json.nouveau");
                     std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
@@ -2536,7 +2587,66 @@ pub(crate) fn pas_appaire(cause: &str) -> bool {
 /// Le Wi-Fi de la config tel que l'API le montre : nom, et si un mot de passe est gardé (jamais lui). Null sans Wi-Fi.
 pub(crate) fn wifi_public(w: Option<&Value>) -> Value {
     match w.and_then(|w| w.get("nom")).and_then(|n| n.as_str()).filter(|n| !n.is_empty()) {
-        Some(nom) => json!({"nom": nom, "mdp": w.and_then(|w| w.get("mdp")).and_then(|m| m.as_str()).is_some_and(|m| !m.is_empty())}),
+        Some(nom) => {
+            let w = w.unwrap();
+            let proxys: serde_json::Map<String, Value> = w.get("proxys").and_then(|p| p.as_object()).map(|p| p.iter().map(|(k, v)| (k.clone(), proxy_public(v))).collect()).unwrap_or_default();
+            json!({
+                "nom": nom,
+                "mdp": w.get("mdp").and_then(|m| m.as_str()).is_some_and(|m| !m.is_empty()),
+                "proxy": w.get("proxy").map(proxy_public).unwrap_or(Value::Null),
+                "proxys": proxys,
+            })
+        }
         None => Value::Null,
     }
+}
+
+/// Un proxy pour l'app : tout sauf le mot de passe (seulement s'il y en a un)
+fn proxy_public(p: &Value) -> Value {
+    let mut o = p.as_object().cloned().unwrap_or_default();
+    let a_mdp = o.remove("mdp").and_then(|m| m.as_str().map(|m| !m.is_empty())).unwrap_or(false);
+    if o.contains_key("hote") {
+        o.insert("mdp".into(), json!(a_mdp));
+    }
+    Value::Object(o)
+}
+
+fn proxy_lisible(p: &Value) -> String {
+    if p.is_null() {
+        return "celui du serveur (ou aucun)".into();
+    }
+    if p.get("aucun").and_then(|a| a.as_bool()) == Some(true) {
+        return "aucun".into();
+    }
+    if let Some(pac) = p.get("pac").and_then(|x| x.as_str()).filter(|x| !x.is_empty()) {
+        return pac.to_owned();
+    }
+    format!("{}:{}", p["hote"].as_str().unwrap_or(""), p["port"].as_u64().unwrap_or(0))
+}
+
+/// null (retiré), {"aucun": true}, {"pac": "http(s)://…"} ou {"hote", "port", "utilisateur"?, "mdp"?}
+fn proxy_valide(p: &Value) -> std::result::Result<(), String> {
+    if p.is_null() || p.get("aucun").and_then(|a| a.as_bool()) == Some(true) {
+        return Ok(());
+    }
+    let t = |k: &str| p.get(k).and_then(|x| x.as_str()).unwrap_or("");
+    if !t("pac").is_empty() {
+        let pac = t("pac");
+        return if (pac.starts_with("http://") || pac.starts_with("https://")) && pac.len() <= 2000 && !pac.contains(char::is_whitespace) {
+            Ok(())
+        } else {
+            Err("adresse PAC : http(s)://…, sans espace".into())
+        };
+    }
+    let hote = t("hote");
+    if hote.is_empty() || hote.len() > 253 || hote.contains(char::is_whitespace) || hote.contains("://") {
+        return Err("proxy : hôte sans espace ni « http:// » (ex. 10.0.0.2 ou proxy.exemple.fr)".into());
+    }
+    if !(1..=65535).contains(&p.get("port").and_then(|x| x.as_u64()).unwrap_or(0)) {
+        return Err("proxy : port de 1 à 65535".into());
+    }
+    if t("utilisateur").len() > 128 || t("mdp").len() > 256 {
+        return Err("proxy : identifiant ou mot de passe trop long".into());
+    }
+    Ok(())
 }

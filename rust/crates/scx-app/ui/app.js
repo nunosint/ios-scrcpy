@@ -1171,7 +1171,7 @@ const APPS_APPLE = [
 const LIEUX = [["Paris", 48.8566, 2.3522], ["Lyon", 45.764, 4.8357], ["Marseille", 43.2965, 5.3698], ["Londres", 51.5072, -0.1276], ["New York", 40.7128, -74.006]];
 // Connectivité : lue par WDA (route du fork), quel que soit le mode vidéo ; rien ne s'ouvre sur l'iPhone
 const RADIOS = { NRNSA: "5G (NSA)", NR: "5G", LTE: "4G", WCDMA: "3G", HSDPA: "3G+", HSUPA: "3G+", CDMA1x: "2G", CDMAEVDORev0: "3G", CDMAEVDORevA: "3G", CDMAEVDORevB: "3G", eHRPD: "3G", Edge: "2G (EDGE)", GPRS: "2G" };
-function htmlConnectivite(c) {
+function htmlConnectivite(c, t) {
   if (!c?.sansWda && (!c || c.lecture)) return `<div class="sous-outil"><p class="muet">${ic("relance", "tourne")} Lecture par WDA…</p></div>`;
   if (c.erreur && !c.sansWda) {
     return `<div class="sous-outil"><p class="bad-t">${esc(c.erreur)}</p>
@@ -1242,10 +1242,49 @@ function htmlConnectivite(c) {
     ${agir.map(([r, n]) => inter(r, n)).join("")}
     ${ligneRaccourci}
     ${ligneWifi}
+    ${ligneProxy(t, wf, c)}
     ${c.agi ? `<p class="${c.agi.ok ? "muet" : "bad-t"}">${esc(c.agi.texte)}</p>` : ""}</div>`;
   if (c.sansWda) return `<div class="sous-outil connectivite">${actions}</div>${c.sansWda}`;
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>${actions}
     <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
+}
+// Proxy du Wi-Fi : « hôte:port » ou une adresse .pac → ce que la ferme garde ; vide : null
+function lireProxy(adresse, utilisateur = "", mdp = "") {
+  adresse = adresse.trim();
+  if (!adresse) return null;
+  if (/^https?:\/\//i.test(adresse)) return { pac: adresse };
+  const i = adresse.lastIndexOf(":");
+  const hote = i > 0 ? adresse.slice(0, i) : adresse, port = i > 0 ? Number(adresse.slice(i + 1)) : 0;
+  const p = { hote, port };
+  if (utilisateur.trim()) p.utilisateur = utilisateur.trim();
+  if (mdp) p.mdp = mdp;
+  return p;
+}
+const proxyTexte = (p) => !p ? "" : p.aucun ? "aucun" : p.pac || `${p.hote}:${p.port}${p.utilisateur ? ` (${p.utilisateur})` : ""}`;
+// Ligne « Proxy » d'un iPhone dans Connectivité : celui du serveur, le sien, ou aucun ; changé → profil reposé
+function ligneProxy(t, wf, c) {
+  const w = t && machineDe(t)?.ferme?.wifi;
+  if (!w || !wf.nom) return "";
+  const propre = w.proxys?.[t.udid], effectif = propre ? (propre.aucun ? null : propre) : w.proxy;
+  const origine = propre ? (propre.aucun ? "aucun pour cet iPhone" : "propre à cet iPhone") : w.proxy ? "celui du serveur" : "aucun";
+  const val = propre && !propre.aucun ? (propre.pac || `${propre.hote}:${propre.port}`) : "";
+  return `<div class="ligne-agir ligne-proxy"><span class="${effectif ? "" : "muet"}">Proxy : ${effectif ? esc(proxyTexte(effectif)) : "aucun"} <small class="muet">· ${origine}</small></span></div>
+    <div class="ligne-agir ligne-proxy champ"><input data-proxy-tel value="${esc(val)}" placeholder="hôte:port ou adresse .pac" spellcheck="false" autocomplete="off">
+      <input data-proxy-tel-utilisateur placeholder="identifiant" value="${esc(propre?.utilisateur || "")}" autocomplete="off"><input data-proxy-tel-mdp type="password" placeholder="${propre?.mdp ? "mot de passe gardé" : "mot de passe"}" autocomplete="new-password">
+      <button class="mini bleu" data-proxy-tel-ok ${c.agit ? "disabled" : ""}>Poser</button>${propre ? `<button class="mini" data-proxy-tel-serveur ${c.agit ? "disabled" : ""}>Comme le serveur</button>` : ""}${!propre?.aucun ? `<button class="mini" data-proxy-tel-aucun ${c.agit ? "disabled" : ""}>Sans proxy</button>` : ""}</div>`;
+}
+// Proxy changé : gardé par la ferme, puis le profil Wi-Fi reposé (un iPhone à la fois par serveur)
+async function changerProxy(machine, udid, proxy, tels) {
+  try { await invoke("wifi_proxy", { machine, udid: udid || null, proxy }); }
+  catch (e) { return toast(String(e).replace(/^Error: /, ""), 8000); }
+  await lireFlotte();
+  const lances = [];
+  await Promise.all(tels.filter((t) => t.etat === "prêt").map(async (t) => {
+    try { await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "wifi_installer", params: { forcer: true } }); lances.push(t); } catch { /* au prochain démarrage */ }
+  }));
+  const nom = machinesOk().find((m) => m.machine === machine)?.ferme?.wifi?.nom || "Wi-Fi";
+  if (lances.length) suivreWifi(nom, lances);
+  else toast("Proxy gardé : posé au prochain démarrage des iPhones", 6000);
 }
 // Outil qui passe par WDA sur un iPhone pas encore signé : on dit pourquoi et où en est la signature
 function htmlSansWda(t, quoi) {
@@ -1297,7 +1336,7 @@ function blocOutils(t) {
   if (o.panneau === "taper") {
     h += `<form class="sous-outil form-texte" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("crayon")}<input name="texte" placeholder="Texte tapé dans le champ actif de l'iPhone" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Taper</button></form>`;
   }
-  if (o.panneau === "connectivite") h += htmlConnectivite(t.signe === false ? { ...(o.connect || {}), sansWda: htmlSansWda(t, "La lecture en direct passe par WDA") } : o.connect);
+  if (o.panneau === "connectivite") h += htmlConnectivite(t.signe === false ? { ...(o.connect || {}), sansWda: htmlSansWda(t, "La lecture en direct passe par WDA") } : o.connect, t);
   if (o.panneau === "position") {
     h += `<div class="sous-outil"><div class="lieux">${LIEUX.map(([n, la, lo]) => `<button class="puce-o ${o.lieu === n ? "choisie" : ""}" data-lieu="${la},${lo}" data-nom="${n}">${n}</button>`).join("")}</div>
       <form class="form-lieu" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("epingle")}<input name="coords" placeholder="Latitude, longitude" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Simuler</button>
@@ -1632,6 +1671,14 @@ function panneauWifi() {
       <div class="ligne-lien champ"><input data-wifi-nom placeholder="Nom du réseau (SSID)" value="${esc(nom)}" spellcheck="false" autocomplete="off">
         <input data-wifi-mdp type="password" placeholder="${nom ? "Mot de passe (gardé sur les serveurs)" : "Mot de passe"}" autocomplete="new-password">
         <button class="btn" data-wifi-enregistrer>Enregistrer et poser</button></div></div></div>
+    ${nom ? (() => {
+      const px = avec.map((m) => m.ferme.wifi.proxy).find(Boolean);
+      return `<div class="pref"><div><b>Proxy de ce Wi-Fi</b><p>${px ? `Proxy actuel : ${esc(proxyTexte(px))}. ` : ""}Facultatif : HTTP/HTTPS (« hôte:port », identifiant facultatif) ou une adresse de configuration automatique (.pac). Sans supervision, iOS ne prend un proxy que par réseau Wi-Fi : il passe dans le profil de « ${esc(nom)} », reposé sur chaque iPhone, un à la fois. Un iPhone peut avoir le sien (Connectivité).</p>
+      <div class="ligne-lien champ"><input data-proxy-adresse placeholder="hôte:port ou adresse .pac" value="${esc(px ? (px.pac || `${px.hote}:${px.port}`) : "")}" spellcheck="false" autocomplete="off">
+        <input data-proxy-utilisateur placeholder="Identifiant (facultatif)" value="${esc(px?.utilisateur || "")}" autocomplete="off">
+        <input data-proxy-mdp type="password" placeholder="${px?.mdp ? "Mot de passe (gardé)" : "Mot de passe"}" autocomplete="new-password">
+        <button class="btn" data-proxy-enregistrer>Enregistrer et poser</button>${px ? `<button class="btn" data-proxy-retirer>Retirer</button>` : ""}</div></div></div>`;
+    })() : ""}
   </div>`;
 }
 async function enregistrerWifi(nom, mdp) {
@@ -3536,7 +3583,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-wda-maj-auto],[data-raccourci-creer],[data-raccourci-enregistrer],[data-wifi-enregistrer],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-wda-maj-auto],[data-raccourci-creer],[data-raccourci-enregistrer],[data-wifi-enregistrer],[data-proxy-enregistrer],[data-proxy-retirer],[data-proxy-tel-ok],[data-proxy-tel-serveur],[data-proxy-tel-aucun],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -3580,6 +3627,30 @@ document.addEventListener("click", async (ev) => {
     catch (e) { toast(String(e), 10000); }
     el.disabled = false;
     return;
+  }
+  if (el.matches("[data-proxy-tel-ok],[data-proxy-tel-serveur],[data-proxy-tel-aucun]")) {
+    const t = trouverTel(etat.machine, etat.tel);
+    if (!t) return;
+    const boite = el.closest(".sous-outil") || document;
+    const v = (q) => boite.querySelector(q)?.value || "";
+    let proxy = null;
+    if (el.hasAttribute("data-proxy-tel-aucun")) proxy = { aucun: true };
+    else if (el.hasAttribute("data-proxy-tel-ok")) {
+      proxy = lireProxy(v("[data-proxy-tel]"), v("[data-proxy-tel-utilisateur]"), v("[data-proxy-tel-mdp]"));
+      if (!proxy) return toast("Indique « hôte:port » ou une adresse .pac", 5000);
+    }
+    return changerProxy(t.machine, t.udid, proxy, [t]);
+  }
+  if (el.hasAttribute("data-proxy-enregistrer") || el.hasAttribute("data-proxy-retirer")) {
+    const v = (q) => document.querySelector(q)?.value || "";
+    const proxy = el.hasAttribute("data-proxy-retirer") ? null : lireProxy(v("[data-proxy-adresse]"), v("[data-proxy-utilisateur]"), v("[data-proxy-mdp]"));
+    if (el.hasAttribute("data-proxy-enregistrer") && !proxy) return toast("Indique « hôte:port » ou une adresse .pac", 5000);
+    return (async () => {
+      for (const m of machinesOk().filter((m) => m.ferme.wifi?.nom)) {
+        // les iPhones qui ont leur propre proxy ne changent pas
+        await changerProxy(m.machine, null, proxy, telephones(m.machine).filter((t) => !m.ferme.wifi.proxys?.[t.udid]));
+      }
+    })();
   }
   if (el.hasAttribute("data-wifi-enregistrer")) {
     const nom = document.querySelector("[data-wifi-nom]")?.value || "", mdp = document.querySelector("[data-wifi-mdp]")?.value || "";
