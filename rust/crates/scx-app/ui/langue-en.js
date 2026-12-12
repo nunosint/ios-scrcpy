@@ -1357,5 +1357,6 @@ window.TRADUCTION_EN = {
 "moins d'une minute": "less than a minute",
 "sur batterie": "on battery",
 "{0} fermes ont piloté cet iPhone": "{0} farms have controlled this iPhone",
-"À propos": "About"
+"À propos": "About",
+"« {0} » réglé sur {1}/{2} serveur{3}. Chaque iPhone reçoit un profil Wi-Fi, validé par la ferme dans Réglages, un iPhone à la fois, signé ou non ; il rejoint ensuite ce réseau à chaque fois.": "“{0}” set on {1}/{2} server{3}. Each iPhone gets a Wi-Fi profile, approved by the farm in Settings, one iPhone at a time, signed or not; it then joins this network every time."
 };

@@ -161,3 +161,193 @@ mod tests {
         assert!(reglage_de(&json!({"wifi": {"nom": "Box", "proxy": {"hote": "x"}}}), "Z").unwrap().proxy.is_none(), "sans port : pas de proxy");
     }
 }
+
+// ── Validation du profil sans WDA : l'écran est lu sur la capture CoreDevice, par couleurs ──────────────────
+// (positions en fractions de l'écran, comme les touchers du doigt HID ; mêmes repères sur tous les modèles)
+
+fn bleu(p: &image::Rgb<u8>) -> bool {
+    let [r, g, b] = p.0;
+    b > 190 && r < 110 && (70..200).contains(&g) && b as i32 - r as i32 > 110
+}
+
+fn rouge(p: &image::Rgb<u8>) -> bool {
+    let [r, g, b] = p.0;
+    r > 170 && g < 110 && b < 110 && r as i32 - g as i32 > 90
+}
+
+/// Pixels qui passent le filtre dans la zone (fractions) : (centre, boîte x0 y0 x1 y1, nombre)
+fn zone(img: &image::RgbImage, (x0, y0, x1, y1): (f64, f64, f64, f64), f: fn(&image::Rgb<u8>) -> bool) -> Option<((f64, f64), (f64, f64, f64, f64), usize)> {
+    let (l, h) = (img.width() as f64, img.height() as f64);
+    let (px0, py0, px1, py1) = ((x0 * l) as u32, (y0 * h) as u32, ((x1 * l) as u32).min(img.width()), ((y1 * h) as u32).min(img.height()));
+    let (mut n, mut sx, mut sy) = (0usize, 0f64, 0f64);
+    let (mut bx0, mut by0, mut bx1, mut by1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in py0..py1 {
+        for x in px0..px1 {
+            if f(img.get_pixel(x, y)) {
+                n += 1;
+                sx += x as f64;
+                sy += y as f64;
+                (bx0, by0, bx1, by1) = (bx0.min(x), by0.min(y), bx1.max(x), by1.max(y));
+            }
+        }
+    }
+    (n > 0).then(|| ((sx / n as f64 / l, sy / n as f64 / h), (bx0 as f64 / l, by0 as f64 / h, (bx1 + 1) as f64 / l, (by1 + 1) as f64 / h), n))
+}
+
+/// Bouton bleu plein (capsule, rond) dans la zone : pas un texte bleu (peu rempli) ni quelques pixels
+fn bouton_bleu(img: &image::RgbImage, z: (f64, f64, f64, f64)) -> Option<((f64, f64), (f64, f64, f64, f64))> {
+    let (c, b, n) = zone(img, z, bleu)?;
+    let aire = (b.2 - b.0) * img.width() as f64 * (b.3 - b.1) * img.height() as f64;
+    (b.3 - b.1 > 0.025 && n as f64 > 0.35 * aire).then_some((c, b))
+}
+
+/// « Installer » (capsule bleue en haut à droite des pages du profil), puis la coche de « Profil installé »
+pub fn bouton_haut_droite(img: &image::RgbImage) -> Option<(f64, f64)> {
+    // sous la barre d'état (violette pendant une diffusion, sur les iPhone à bouton : 3 % de la hauteur)
+    bouton_bleu(img, (0.55, 0.035, 1.0, 0.2)).map(|(c, _)| c)
+}
+
+/// Une alerte ouverte (« Profil téléchargé » : Fermer ; « Terminer de configurer l'iPhone » : Plus tard | OK) :
+/// où toucher pour la refermer. Un bouton bleu sur toute la largeur est le seul bouton ; bleu à droite, c'est
+/// l'action proposée : on touche l'autre, à gauche (Plus tard, Annuler).
+pub fn fermer_alerte(img: &image::RgbImage) -> Option<(f64, f64)> {
+    let ((cx, cy), b) = bouton_bleu(img, (0.05, 0.38, 0.95, 0.8))?;
+    if b.0 < 0.3 && b.2 > 0.7 {
+        Some((cx, cy))
+    } else if b.0 > 0.5 {
+        Some((1.0 - cx, cy))
+    } else {
+        None
+    }
+}
+
+/// « Installer » en rouge dans l'alerte de confirmation (à droite d'« Annuler ») ; pas « Supprimer le profil
+/// téléchargé », rouge lui aussi mais centré et large
+pub fn installer_rouge(img: &image::RgbImage) -> Option<(f64, f64)> {
+    let (c, b, n) = zone(img, (0.05, 0.35, 0.95, 0.85), rouge)?;
+    (n > 40 && b.0 > 0.5 && b.2 - b.0 < 0.4).then_some(c)
+}
+
+/// Les cartes de la page « VPN et gestion de l'appareil », de haut en bas (haut, bas en fractions) : blocs qui
+/// n'ont pas la couleur du fond sur la colonne à 75 % (les séparateurs d'une carte n'ont pas non plus sa couleur)
+fn cartes(img: &image::RgbImage) -> Vec<(f64, f64)> {
+    let (l, h) = (img.width(), img.height());
+    let x = l * 3 / 4;
+    let fond = img.get_pixel(x, h * 97 / 100).0;
+    let ecart = |y: u32| {
+        let p = img.get_pixel(x, y).0;
+        (0..3).map(|i| (p[i] as i32 - fond[i] as i32).abs()).sum::<i32>() > 12
+    };
+    let mut l = Vec::new();
+    let mut debut = None;
+    for y in h / 8..h * 96 / 100 {
+        match (ecart(y), debut) {
+            (true, None) => debut = Some(y),
+            (false, Some(d)) => {
+                if (y - d) as f64 / h as f64 > 0.035 {
+                    l.push((d as f64 / h as f64, y as f64 / h as f64));
+                }
+                debut = None;
+            }
+            _ => {}
+        }
+    }
+    l
+}
+
+/// La ligne du profil téléchargé : section « Profil téléchargé », dernière carte, ou avant-dernière quand la
+/// section « Profil de configuration » (profils déjà installés) la suit
+pub fn carte_du_profil(img: &image::RgbImage, deja_installes: bool) -> Option<(f64, f64)> {
+    let l = cartes(img);
+    let i = l.len().checked_sub(if deja_installes { 2 } else { 1 })?;
+    let (haut, bas) = l[i];
+    (bas - haut < 0.2).then_some((0.5, (haut + bas) / 2.0))
+}
+
+#[cfg(test)]
+mod essais_image {
+    use super::*;
+    use image::{Rgb, RgbImage};
+
+    fn page(fond: [u8; 3]) -> RgbImage {
+        RgbImage::from_pixel(375, 667, Rgb(fond))
+    }
+    fn rect(img: &mut RgbImage, (x0, y0, x1, y1): (u32, u32, u32, u32), c: [u8; 3]) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, Rgb(c));
+            }
+        }
+    }
+    const BLEU: [u8; 3] = [40, 128, 246];
+    const ROUGE: [u8; 3] = [222, 60, 60];
+
+    #[test]
+    fn reperes_des_pages_du_profil() {
+        // page du profil : capsule « Installer » en haut à droite, « Supprimer le profil » rouge centré
+        let mut p = page([242, 242, 247]);
+        rect(&mut p, (265, 37, 360, 80), BLEU);
+        rect(&mut p, (90, 400, 285, 415), ROUGE);
+        let (x, y) = bouton_haut_droite(&p).unwrap();
+        assert!((x - 0.83).abs() < 0.02 && (y - 0.087).abs() < 0.01, "{x} {y}");
+        assert_eq!(installer_rouge(&p), None, "« Supprimer le profil téléchargé » n'est pas la confirmation");
+        assert_eq!(fermer_alerte(&p), None);
+        // texte bleu (lien) : pas un bouton
+        let mut t = page([242, 242, 247]);
+        for x in (30..250).step_by(3) {
+            rect(&mut t, (x, 200, x + 1, 215), BLEU);
+        }
+        assert_eq!(fermer_alerte(&t), None);
+        assert_eq!(bouton_haut_droite(&page([255, 255, 255])), None);
+        // confirmation : « Installer » rouge à droite
+        let mut c = page([120, 120, 124]);
+        rect(&mut c, (215, 392, 275, 405), ROUGE);
+        let (x, _) = installer_rouge(&c).unwrap();
+        assert!(x > 0.6);
+    }
+
+    #[test]
+    fn alertes_refermees_par_le_bon_bouton() {
+        // « Profil téléchargé » : Fermer sur toute la largeur
+        let mut a = page([120, 120, 124]);
+        rect(&mut a, (45, 358, 330, 398), BLEU);
+        let (x, _) = fermer_alerte(&a).unwrap();
+        assert!((x - 0.5).abs() < 0.02);
+        // « Terminer de configurer » : OK bleu à droite → Plus tard, à gauche
+        let mut b = page([120, 120, 124]);
+        rect(&mut b, (45, 368, 185, 408), [200, 200, 204]);
+        rect(&mut b, (195, 368, 335, 408), BLEU);
+        let (x, y) = fermer_alerte(&b).unwrap();
+        assert!(x < 0.4 && (y - 0.582).abs() < 0.01, "{x} {y}");
+    }
+
+    #[test]
+    fn carte_du_profil_telecharge() {
+        for (fond, carte) in [([242, 242, 247], [255, 255, 255]), ([0, 0, 0], [28, 28, 30])] {
+            let mut p = page(fond);
+            rect(&mut p, (16, 90, 359, 140), carte);
+            rect(&mut p, (16, 290, 359, 352), carte);
+            let (x, y) = carte_du_profil(&p, false).unwrap();
+            assert!(x == 0.5 && (y - 321.0 / 667.0).abs() < 0.01, "{y}");
+            // profils installés en dessous (deux lignes, un séparateur) : la carte d'avant
+            rect(&mut p, (16, 400, 359, 500), carte);
+            rect(&mut p, (60, 450, 359, 451), [200, 200, 204]);
+            let (_, y) = carte_du_profil(&p, true).unwrap();
+            assert!((y - 321.0 / 667.0).abs() < 0.01, "{y}");
+            assert_eq!(carte_du_profil(&page(fond), false), None);
+        }
+    }
+}
+
+/// Sur de vraies captures (dossier SCX_CAPTURES_PROFIL) : `cargo test -p scx-session captures_reelles -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn captures_reelles() {
+    let Ok(d) = std::env::var("SCX_CAPTURES_PROFIL") else { return };
+    let mut l: Vec<_> = std::fs::read_dir(d).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
+    l.sort();
+    for p in l {
+        let i = image::open(&p).unwrap().to_rgb8();
+        println!("{:?}: haut-droite {:?} alerte {:?} rouge {:?} carte {:?} / {:?}", p.file_name().unwrap(), bouton_haut_droite(&i), fermer_alerte(&i), installer_rouge(&i), carte_du_profil(&i, false), carte_du_profil(&i, true));
+    }
+}

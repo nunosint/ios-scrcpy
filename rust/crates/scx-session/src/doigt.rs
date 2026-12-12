@@ -343,7 +343,15 @@ async fn boucle(
                         if s.apps.is_none() {
                             s.apps = Some(connecter_apps(&mut s.t).await?);
                         }
-                        s.apps.as_mut().unwrap().launch_application_url(bundle, url).await.map(|_| ())
+                        // iPhone verrouillé : la réponse attend le déverrouillage (invite « Ouvrir … avec Touch ID /
+                        // Utiliser le code »). Pas plus de 5 s : la boucle doit rester libre pour taper ce code.
+                        match tokio::time::timeout(Duration::from_secs(5), s.apps.as_mut().unwrap().launch_application_url(bundle, url)).await {
+                            Ok(r) => r.map(|_| ()),
+                            Err(_) => {
+                                s.apps = None;
+                                Ok(())
+                            }
+                        }
                     }
                     .await;
                     if r.is_err() {
