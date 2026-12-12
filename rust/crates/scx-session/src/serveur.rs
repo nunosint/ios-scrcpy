@@ -216,6 +216,11 @@ async fn get(e: &Etat, chemin: &str, uri: &axum::http::Uri, h: &HeaderMap, role:
             Err(err) => erreur(StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
         },
         "/activite" => json_rep(StatusCode::OK, s.activite()),
+        // écran verrouillé ? (WDA seulement ; null sans WDA) : la ferme n'ouvre pas un iPhone déjà ouvert
+        "/verrouille" => {
+            let v = if s.wda_actif() { json!(s.verrouille().await) } else { Value::Null };
+            json_rep(StatusCode::OK, json!({"verrouille": v}))
+        }
         "/note" => json_rep(StatusCode::OK, json!({"note": note(&s.o.udid, None)})),
         "/son" => {
             // une session audio CoreDevice s'ouvre : à arrêter en partant, quel que soit le mode vidéo
