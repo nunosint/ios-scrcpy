@@ -1244,5 +1244,10 @@ window.TRADUCTION_EN = {
 "{0} Installation du raccourci : l'iPhone affiche l'avancement": "{0} Installing the shortcut: the iPhone shows the progress",
 "{0} Raccourci « ios-scrcpy » installé": "{0} “ios-scrcpy” shortcut installed",
 "de l'équipe": "of team",
-"chez Apple": "at Apple"
+"chez Apple": "at Apple",
+"Demande WDA : cet iPhone n'est pas encore signé": "Needs WDA: this iPhone isn't signed yet",
+"La connectivité se lit par WDA": "Connectivity is read through WDA",
+"{0}, qui ne démarre pas tant que cet iPhone n'est pas signé.": "{0}, which won't start until this iPhone is signed.",
+"Apple traite son inscription : WDA sera re-signé avec lui ensuite, tout seul.{0}": "Apple is processing its registration: WDA will then be re-signed with it, automatically.{0}",
+"Signe-le : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».": "Sign it: right-click the iPhone › “Sign this iPhone (WDA)…”."
 };
