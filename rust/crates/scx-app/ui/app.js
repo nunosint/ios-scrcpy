@@ -1184,7 +1184,14 @@ function htmlConnectivite(c) {
   const neuf = (k) => maintenant - c.vues[k].depuis < 4000 ? ` class="change"` : "";
   const age = Math.max(0, Math.round((maintenant - c.quand) / 1000));
   const lu = age < 3 ? "à l'instant" : `il y a ${age} s`;
-  return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>
+  // Agir : par le raccourci « ios-scrcpy » de l'iPhone (aucune app ne peut basculer ces réglages)
+  const agir = [["avion", "Mode Avion"], ["wifi", "Wi-Fi"], ["donnees", "Données cellulaires"], ["bluetooth", "Bluetooth"], ["economie", "Économie d'énergie"], ["partage", "Partage de connexion"]];
+  const bouton = (cmd, texte) => `<button class="mini${c.agit === cmd ? " occupe" : ""}" data-outil="raccourci" data-cmd="${cmd}" ${c.agit ? "disabled" : ""}>${texte}</button>`;
+  const actions = `<div class="agir"><div class="muet">Agir, par le raccourci « ios-scrcpy » de l'iPhone</div>
+    ${agir.map(([r, n]) => `<div class="ligne-agir"><span>${n}</span>${bouton(r + "-oui", "Activer")}${bouton(r + "-non", "Couper")}</div>`).join("")}
+    <div class="ligne-agir"><span>VPN</span>${bouton("vpn-connecter", "Connecter")}${bouton("vpn-deconnecter", "Déconnecter")}</div>
+    ${c.agi ? `<p class="${c.agi.ok ? "muet" : "bad-t"}">${esc(c.agi.texte)}</p>` : ""}</div>`;
+  return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>${actions}
     <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
 }
 function blocOutils(t) {
@@ -1309,6 +1316,18 @@ async function lancerOutil(t, k, extra = {}) {
     return;
   }
   // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
+  // un réglage basculé par le raccourci ; la relecture en direct montre l'effet
+  if (k === "raccourci") {
+    const c = o.connect || (o.connect = {});
+    if (c.agit) return;
+    c.agit = extra.cmd; c.agi = null; rendre();
+    try {
+      await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci", params: { commande: extra.cmd } });
+      (o.connect ||= {}).agi = { ok: true, texte: `Fait : ${extra.cmd} (${new Date().toLocaleTimeString().slice(0, 5)})` };
+    } catch (err) { (o.connect ||= {}).agi = { ok: false, texte: String(err).replace(/^Error: /, "") }; }
+    o.connect.agit = null; rendre();
+    return;
+  }
   // relue en direct (CONNECT_PAS) tant que le panneau est ouvert : les valeurs restent affichées pendant la relecture
   if (k === "connectivite_lire") {
     if (o.connect?.lecture || o.connect?.encours) return;
@@ -1317,7 +1336,7 @@ async function lancerOutil(t, k, extra = {}) {
     else { o.connect = { lecture: true }; rendre(); }
     try {
       const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "connectivite", params: {} });
-      o.connect = { etat: r.etat, quand: Date.now(), vues: o.connect?.vues };
+      o.connect = { etat: r.etat, quand: Date.now(), vues: o.connect?.vues, agit: o.connect?.agit, agi: o.connect?.agi };
     } catch (err) {
       const m = String(err).replace(/^Error: /, "");
       // une relecture ratée garde les dernières valeurs, avec l'erreur en dessous
@@ -1398,7 +1417,7 @@ document.addEventListener("click", async (e) => {
   if (b.dataset.outil) {
     // gestes instantanés : un éclat suffit ; les longs (capture, apps, préparation…) gardent leur roue
     if (["tourner_g", "tourner_d", "vol_moins", "vol_plus", "presse_vers_mac", "presse_vers_tel", "accueil", "apps_ouvertes", "notifications", "controle", "recherche", "verrouiller", "deverrouiller"].includes(b.dataset.outil)) { eclat(b); return lancerOutil(t, b.dataset.outil, { discret: true }); }
-    return lancerOutil(t, b.dataset.outil);
+    return lancerOutil(t, b.dataset.outil, b.dataset.cmd ? { cmd: b.dataset.cmd } : {});
   }
   if (b.dataset.appLancer) { eclat(b); return lancerOutil(t, "lancer", { discret: true, params: { bundle: b.dataset.appLancer } }); }
   if (b.dataset.appFermer) { eclat(b); return lancerOutil(t, "fermer_app", { discret: true, params: { bundle: b.dataset.appFermer } }); }

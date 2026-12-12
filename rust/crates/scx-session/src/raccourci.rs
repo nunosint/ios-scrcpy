@@ -61,24 +61,30 @@ pub fn lire_reponse(texte: &str, commande: &str) -> Option<serde_json::Value> {
     (texte.trim() == format!("ios-scrcpy:ok:{commande}")).then(|| serde_json::json!({"fait": commande}))
 }
 
-/// Lance le raccourci avec cette commande et attend sa réponse (20 s au plus).
+/// Borne une opération du doigt (presse-papiers, URL) : un iPhone verrouillé peut ne jamais répondre.
+async fn borne<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(Duration::from_secs(4), f).await.map_err(|_| anyhow!("l'iPhone ne répond pas"))?
+}
+
+/// Lance le raccourci avec cette commande et attend sa réponse (20 s au plus). L'iPhone doit être déverrouillé
+/// (la session s'en charge avant) : verrouillé, iOS demande le code avant d'ouvrir Raccourcis.
 pub async fn executer(iphone: &scx_device::Iphone, d: &crate::doigt::Doigt, commande: &str) -> Result<serde_json::Value> {
     if !commande_valide(commande) {
         bail!("commande inconnue du raccourci : {commande}");
     }
     let avant = app_devant(iphone).await;
     // le presse-papiers sert de boîte aux lettres : marqué, puis rendu tel qu'il était
-    let ancien = d.presse_lire().await.ok();
-    let marque = format!("ios-scrcpy:attente:{}", std::process::id() as u128 * 1_000_000 + Instant::now().elapsed().as_nanos());
-    d.presse_ecrire(&marque).await?;
+    let ancien = borne(d.presse_lire()).await.ok();
+    let marque = format!("ios-scrcpy:attente:{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    borne(d.presse_ecrire(&marque)).await?;
     let url = format!("shortcuts://run-shortcut?name={NOM}&input=text&text={commande}");
-    let lance = d.url("com.apple.shortcuts", &url).await;
+    let lance = borne(d.url("com.apple.shortcuts", &url)).await;
     let debut = Instant::now();
     let mut reponse = None;
     if lance.is_ok() {
         while debut.elapsed() < Duration::from_secs(20) {
             tokio::time::sleep(Duration::from_millis(400)).await;
-            if let Ok(t) = d.presse_lire().await
+            if let Ok(t) = borne(d.presse_lire()).await
                 && t != marque
             {
                 reponse = Some(t);
@@ -87,14 +93,14 @@ pub async fn executer(iphone: &scx_device::Iphone, d: &crate::doigt::Doigt, comm
         }
     }
     if let Some(a) = &ancien {
-        let _ = d.presse_ecrire(a).await;
+        let _ = borne(d.presse_ecrire(a)).await;
     }
     match avant {
         Some(Some(b)) => {
-            let _ = d.app(&b).await;
+            let _ = borne(d.app(&b)).await;
         }
         Some(None) => {
-            let _ = d.bouton("accueil").await;
+            let _ = borne(d.bouton("accueil")).await;
         }
         None => {}
     }

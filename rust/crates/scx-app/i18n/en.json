@@ -1167,5 +1167,12 @@
  "Lecture par WDA…": "Reading through WDA…",
  "En direct ·": "Live ·",
  "{1}lu par WDA {2}, sans rien ouvrir sur l'iPhone.": "{1}read by WDA {2}, without opening anything on the iPhone.",
- "à l'instant": "just now"
+ "à l'instant": "just now",
+ "Mode Avion": "Airplane Mode",
+ "Données cellulaires": "Cellular data",
+ "Activer": "Turn on",
+ "Connecter": "Connect",
+ "Déconnecter": "Disconnect",
+ "Agir, par le raccourci « ios-scrcpy » de l'iPhone": "Act, through the iPhone's “ios-scrcpy” shortcut",
+ "Fait : {0} ({1})": "Done: {0} ({1})"
 }

@@ -1506,5 +1506,8 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 .sous-outil.connectivite dt { color: var(--muted); }
 .sous-outil.connectivite dd { margin: 0; font-variant-numeric: tabular-nums; border-radius: 4px; transition: background .6s, color .6s; }
 .sous-outil.connectivite dd.change { background: color-mix(in srgb, var(--accent) 25%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.sous-outil.connectivite .agir { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; display: grid; gap: 6px; font-size: 13px; }
+.sous-outil.connectivite .ligne-agir { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; }
+.sous-outil.connectivite .mini.occupe { opacity: .6; }
 .point-direct { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; animation: point-direct 2s ease-in-out infinite; }
 @keyframes point-direct { 50% { opacity: .35; } }

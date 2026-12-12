@@ -16,6 +16,12 @@ git -C "$T/src" apply "$ICI/fork.patch"
 mkdir -p "$T/pk/Payload"
 ditto "$T/dd/Build/Products/Release-iphoneos/WebDriverAgentRunner-Runner.app" "$T/pk/Payload/WebDriverAgentRunner-Runner.app"
 find "$T/pk" -name "*.dSYM" -prune -exec rm -rf {} +   # apple-codesign refuse les symboles de débogage
+# Xcode 26 signe ad hoc les binaires et laisse des _CodeSignature : la signature de la ferme scellait mal
+# XCTest.framework par-dessus (iOS : 0xe8008001). Tout part sans signature, comme avant Xcode 26.
+find "$T/pk" -name _CodeSignature -prune -exec rm -rf {} +
+find "$T/pk/Payload" -type f | while read -r f; do
+  file -b "$f" | grep -q "Mach-O" && codesign --remove-signature "$f"
+done
 P="$T/pk/Payload/WebDriverAgentRunner-Runner.app/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.nunosint.iphonecontrol.wda.xctrunner" -c "Add :CFBundleDisplayName string ios-scrcpy" "$P"
 (cd "$T/pk" && rm -f "$ICI/sortie/wda-non-signe.ipa" && zip -qry "$ICI/sortie/wda-non-signe.ipa" Payload)
