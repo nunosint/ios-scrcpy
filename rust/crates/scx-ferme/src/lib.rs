@@ -850,6 +850,26 @@ impl Chef {
         })
     }
 
+    /// Les iPhones que la ferme a ouverts en s'arrêtant (reprise.json, à côté de ferme.json).
+    fn fichier_reprise(&self) -> std::path::PathBuf {
+        self.reglages.config.with_file_name("reprise.json")
+    }
+
+    /// Cet iPhone avait-il été ouvert par la ferme pour la reprise ? (une seule fois : retiré de la liste)
+    fn reprise_prendre(&self, cle: &str) -> bool {
+        let f = self.fichier_reprise();
+        let Ok(mut l) = std::fs::read(&f).map_err(|_| ()).and_then(|b| serde_json::from_slice::<Vec<String>>(&b).map_err(|_| ())) else {
+            return false;
+        };
+        let avant = l.len();
+        l.retain(|c| c != cle);
+        if l.len() == avant {
+            return false;
+        }
+        let _ = if l.is_empty() { std::fs::remove_file(&f) } else { std::fs::write(&f, serde_json::to_vec(&l).unwrap_or_default()) };
+        true
+    }
+
     /// Change le mode vidéo d'un téléphone (vide : celui de la ferme), l'écrit dans ferme.json et relance sa
     /// session s'il tournait. Rend une fois la nouvelle session démarrée (ou 25 s au plus).
     async fn regler_video(&self, t: &Telephone, mode: &str) -> Result<bool> {
@@ -880,6 +900,8 @@ impl Chef {
         // l'iPhone, ni perdre le doigt et WDA). Relance seulement si la session refuse ou ne répond pas.
         let en_cours = t.etat.lock().unwrap().pid.is_some();
         if t.voulu() && en_cours && avant != effectif && moteur_avant == Moteur::Rust && t.moteur(self) == Moteur::Rust {
+            // noté avant la bascule : la surveillance ne doit pas relancer la session pendant qu'elle bascule
+            let lancee_avant = t.video_lancee.lock().unwrap().replace(effectif.clone());
             match http::appel_session_code(t.port(), &t.jeton, "/video", &json!({"mode": effectif}), Duration::from_secs(90)).await {
                 Ok((200, _)) => {
                     self.noter(&t.nom(), &format!("vidéo basculée à chaud : {avant} → {effectif}"), "");
@@ -888,6 +910,7 @@ impl Chef {
                 Ok((code, v)) => self.noter(&t.nom(), &format!("bascule à chaud refusée ({code} : {}) : relance de la session", v["erreur"].as_str().unwrap_or("?")), ""),
                 Err(e) => self.noter(&t.nom(), &format!("bascule à chaud sans réponse ({e:#}) : relance de la session"), ""),
             }
+            *t.video_lancee.lock().unwrap() = lancee_avant;
         }
         if t.voulu() && avant == effectif && en_cours {
             return Ok(true);
@@ -937,10 +960,11 @@ impl Chef {
                 self.noter(&t.nom(), &format!("vidéo : {effectif} (toute la machine)"), "");
                 changes += 1;
                 if t.etat.lock().unwrap().pid.is_some() && moteur_avant == Moteur::Rust && t.moteur(self) == Moteur::Rust {
+                    let lancee_avant = t.video_lancee.lock().unwrap().replace(effectif.clone());
                     let (t, effectif) = (t.clone(), effectif.clone());
                     a_chaud.spawn(async move {
                         let r = http::appel_session_code(t.port(), &t.jeton, "/video", &json!({"mode": effectif}), Duration::from_secs(90)).await;
-                        (t, matches!(r, Ok((200, _))))
+                        (t, matches!(r, Ok((200, _))), lancee_avant)
                     });
                 } else {
                     t.fermer();
@@ -948,8 +972,9 @@ impl Chef {
                 }
             }
         }
-        for (t, ok) in a_chaud.join_all().await {
+        for (t, ok, lancee_avant) in a_chaud.join_all().await {
             if !ok {
+                *t.video_lancee.lock().unwrap() = lancee_avant;
                 self.noter(&t.nom(), "bascule à chaud refusée : relance de la session", "");
                 t.fermer();
                 a_relancer.push(t);
@@ -1186,6 +1211,18 @@ impl Chef {
             self.telephones.lock().unwrap().iter().filter(|t| t.etat.lock().unwrap().etat == "prêt").cloned().collect();
         if !prets.is_empty() {
             println!("Arrêt de la ferme : {} iPhone(s) déverrouillé(s) pour la reprise…", prets.len());
+            // déjà ouverts (quelqu'un s'en sert) : rien à faire, ni à refermer à la reprise
+            let mut a_ouvrir = Vec::new();
+            for t in prets {
+                let v = http::appel_session(t.port(), &t.jeton, "/verrouille", None, Duration::from_secs(4)).await.ok();
+                if v.and_then(|v| v.get("verrouille").and_then(|x| x.as_bool())) != Some(false) {
+                    a_ouvrir.push(t);
+                }
+            }
+            let prets = a_ouvrir;
+            // noté sur disque : la ferme relancée sait qu'elle les a ouverts elle-même et les referme
+            let cles: Vec<String> = prets.iter().map(|t| t.cle.clone()).collect();
+            let _ = std::fs::write(self.fichier_reprise(), serde_json::to_vec(&cles).unwrap_or_default());
             let mut taches = tokio::task::JoinSet::new();
             for t in prets {
                 taches.spawn(async move { t.deverrouiller(true).await });
@@ -2265,8 +2302,12 @@ impl Telephone {
         }
         chef.finir_arrivee(self);
         if chef.verrouiller_au_repos {
-            // WDA est lancé (il a fallu le code pour XCTest) : l'iPhone retourne au repos, verrouillé.
-            self.verrouiller().await;
+            // Reverrouillé seulement si on l'a ouvert nous-mêmes : code tapé pour lancer WDA, ou ferme arrêtée qui
+            // l'avait ouvert pour la reprise. Un iPhone déjà ouvert (quelqu'un s'en sert) reste tel quel.
+            let code = self.sante().await.and_then(|s| s.get("code_au_depart").and_then(|v| v.as_bool())).unwrap_or(false);
+            if code || chef.reprise_prendre(&self.cle) {
+                self.verrouiller().await;
+            }
         } else if chef.deverrouiller {
             let _ = self.bouton("deverrouiller", 10).await;
         }

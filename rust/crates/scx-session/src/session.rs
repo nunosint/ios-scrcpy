@@ -191,6 +191,8 @@ pub struct Session {
     pub son: Arc<Son>,
     /// une session média CoreDevice a été ouverte (vidéo ou son) : à arrêter en partant
     pub media_ouvert: AtomicBool,
+    /// le code a été tapé pour lancer WDA : c'est la session qui a ouvert l'iPhone (la ferme le reverrouille)
+    pub code_au_depart: Arc<AtomicBool>,
     /// mode vidéo du moment (--video au départ, puis bascules à chaud)
     video: Mutex<String>,
     /// la tâche de la source vidéo, remplacée à chaque bascule
@@ -614,7 +616,8 @@ impl Session {
         let inactif = self.derniere_activite.lock().unwrap().map(|t| t.elapsed().as_secs());
         json!({"titre": self.titre, "etat": if raisons.is_empty() { "ok" } else { "attention" }, "raisons": raisons,
                "age_image": age, "doigt": doigt, "wda": ok, "regardee": regardee, "apercus": apercus,
-               "suiveurs": self.maitre.suiveurs().len(), "inactif": inactif, "moteur": "rust"})
+               "suiveurs": self.maitre.suiveurs().len(), "inactif": inactif, "moteur": "rust",
+               "code_au_depart": self.code_au_depart.load(Ordering::Relaxed)})
     }
 
     /// Installe WDA s'il manque, puis le lance (gardien ou runner de la session).
@@ -632,6 +635,7 @@ impl Session {
         // L'iPhone peut attendre son code pour autoriser XCTest : tapé au clavier HID si WDA reste muet.
         let code = !code_iphone().is_empty();
         let doigt = self.doigt();
+        let tape = self.code_au_depart.clone();
         let surveille = tokio::spawn({
             let doigt = doigt.clone();
             async move {
@@ -642,7 +646,9 @@ impl Session {
                     tokio::time::sleep(Duration::from_secs(attente)).await;
                     if let Some(d) = &doigt {
                         journal("l'iPhone attend peut-être son code pour XCTest : saisie au clavier HID");
-                        let _ = d.envoyer(Ordre::Code(code_iphone()));
+                        if d.envoyer(Ordre::Code(code_iphone())).is_ok() {
+                            tape.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -690,7 +696,14 @@ impl Session {
         for essai in 0..6 {
             self.wda.oublier_session();
             match self.wda.preparer().await {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    match self.wda.rendre_clavier().await {
+                        Ok((Some(true), Some(true))) => {}
+                        Ok((c, p)) => journal(&format!("clavier : correction automatique et prédiction réactivées (WDA les avait mises à {c:?} / {p:?})")),
+                        Err(e) => journal(&format!("clavier : réglages pas remis ({e:#})")),
+                    }
+                    return Ok(());
+                }
                 Err(e) if essai == 5 => bail!("WDA répond mais la session a échoué : {e}"),
                 Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
             }
@@ -1005,6 +1018,7 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         son: Son::nouveau(provider.clone(), o.video == "coredevice", |t| journal(&t)),
         media_ouvert: AtomicBool::new(o.video == "coredevice"),
         video: Mutex::new(o.video.clone()),
+        code_au_depart: Arc::new(AtomicBool::new(false)),
         source: Mutex::new(None),
         bascule: tokio::sync::Mutex::new(()),
         o: o.clone(),

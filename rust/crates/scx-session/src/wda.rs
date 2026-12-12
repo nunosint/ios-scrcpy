@@ -134,6 +134,19 @@ impl Wda {
             .map(|_| ())
     }
 
+    /// WDA coupe la correction automatique et la prédiction du clavier en démarrant (pour taper sans surprise) :
+    /// réglages de l'iPhone remis comme iOS les livre. Rend ce que WDA avait laissé (correction, prédiction).
+    pub async fn rendre_clavier(&self) -> Result<(Option<bool>, Option<bool>)> {
+        let avant = self.session("GET", "/appium/settings", None).await?;
+        let lire = |k: &str| avant["value"][k].as_bool();
+        let etait = (lire("keyboardAutocorrection"), lire("keyboardPrediction"));
+        if etait != (Some(true), Some(true)) {
+            self.session("POST", "/appium/settings", Some(&json!({"settings": {"keyboardAutocorrection": true, "keyboardPrediction": true}})))
+                .await?;
+        }
+        Ok(etait)
+    }
+
     pub async fn nom(&self) -> String {
         match self.appel("GET", "/wda/device/info", None, Duration::from_secs(3)).await {
             Ok(v) => v["value"]["name"].as_str().unwrap_or("iPhone").to_owned(),
