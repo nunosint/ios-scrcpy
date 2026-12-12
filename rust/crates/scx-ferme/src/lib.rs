@@ -852,7 +852,7 @@ impl Chef {
 
     /// Change le mode vidéo d'un téléphone (vide : celui de la ferme), l'écrit dans ferme.json et relance sa
     /// session s'il tournait. Rend une fois la nouvelle session démarrée (ou 25 s au plus).
-    async fn regler_video(&self, t: &Telephone, mode: &str) -> Result<()> {
+    async fn regler_video(&self, t: &Telephone, mode: &str) -> Result<bool> {
         let mode = mode.trim();
         if !mode.is_empty() && !MODES_VIDEO.contains(&mode) {
             anyhow::bail!("mode vidéo inconnu : {mode} (wda, quicktime, coredevice ou captures)");
@@ -871,9 +871,27 @@ impl Chef {
             std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
             std::fs::rename(&provisoire, &self.reglages.config)?;
         }
+        let moteur_avant = t.moteur(self);
+        let avant = t.video_effective(self);
         *t.video.lock().unwrap() = (!mode.is_empty()).then(|| mode.to_owned());
         let effectif = if mode.is_empty() { self.video_defaut() } else { mode.to_owned() };
         self.noter(&t.nom(), &format!("vidéo : {effectif}"), "");
+        // Session Rust qui tourne et reste Rust : la vidéo bascule à chaud, sans couper la session (ni verrouiller
+        // l'iPhone, ni perdre le doigt et WDA). Relance seulement si la session refuse ou ne répond pas.
+        let en_cours = t.etat.lock().unwrap().pid.is_some();
+        if t.voulu() && en_cours && avant != effectif && moteur_avant == Moteur::Rust && t.moteur(self) == Moteur::Rust {
+            match http::appel_session_code(t.port(), &t.jeton, "/video", &json!({"mode": effectif}), Duration::from_secs(90)).await {
+                Ok((200, _)) => {
+                    self.noter(&t.nom(), &format!("vidéo basculée à chaud : {avant} → {effectif}"), "");
+                    return Ok(true);
+                }
+                Ok((code, v)) => self.noter(&t.nom(), &format!("bascule à chaud refusée ({code} : {}) : relance de la session", v["erreur"].as_str().unwrap_or("?")), ""),
+                Err(e) => self.noter(&t.nom(), &format!("bascule à chaud sans réponse ({e:#}) : relance de la session"), ""),
+            }
+        }
+        if t.voulu() && avant == effectif && en_cours {
+            return Ok(true);
+        }
         if t.voulu() {
             t.fermer();
             let fin = Instant::now() + Duration::from_secs(25);
@@ -883,7 +901,7 @@ impl Chef {
             t.prioritaire.store(true, std::sync::atomic::Ordering::SeqCst);
             t.ouvrir();
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Même mode vidéo pour tous les téléphones de la machine : ferme.json écrit une fois, sessions arrêtées
@@ -908,13 +926,33 @@ impl Chef {
         }
         let effectif = if mode.is_empty() { self.video_defaut() } else { mode.to_owned() };
         let mut a_relancer = Vec::new();
+        // sessions Rust qui restent Rust : bascule à chaud, toutes ensemble ; les autres (ou un refus) sont relancées
+        let mut a_chaud = tokio::task::JoinSet::new();
+        let mut changes = 0;
         for t in &tels {
-            let avant = t.video.lock().unwrap().clone().unwrap_or_else(|| self.video_defaut());
+            let avant = t.video_effective(self);
+            let moteur_avant = t.moteur(self);
             *t.video.lock().unwrap() = (!mode.is_empty()).then(|| mode.to_owned());
             if avant != effectif && t.voulu() {
                 self.noter(&t.nom(), &format!("vidéo : {effectif} (toute la machine)"), "");
+                changes += 1;
+                if t.etat.lock().unwrap().pid.is_some() && moteur_avant == Moteur::Rust && t.moteur(self) == Moteur::Rust {
+                    let (t, effectif) = (t.clone(), effectif.clone());
+                    a_chaud.spawn(async move {
+                        let r = http::appel_session_code(t.port(), &t.jeton, "/video", &json!({"mode": effectif}), Duration::from_secs(90)).await;
+                        (t, matches!(r, Ok((200, _))))
+                    });
+                } else {
+                    t.fermer();
+                    a_relancer.push(t.clone());
+                }
+            }
+        }
+        for (t, ok) in a_chaud.join_all().await {
+            if !ok {
+                self.noter(&t.nom(), "bascule à chaud refusée : relance de la session", "");
                 t.fermer();
-                a_relancer.push(t.clone());
+                a_relancer.push(t);
             }
         }
         let fin = Instant::now() + Duration::from_secs(25);
@@ -925,7 +963,7 @@ impl Chef {
             t.prioritaire.store(true, std::sync::atomic::Ordering::SeqCst);
             t.ouvrir();
         }
-        Ok(a_relancer.len())
+        Ok(changes)
     }
 
     /// Réglages du flux vidéo pris dans les options de la ferme (« --ips-cache 1 »…), null si absents.
@@ -1461,7 +1499,11 @@ impl Chef {
                     return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
                 };
                 match self.regler_video(&t, mode).await {
-                    Ok(()) => http::repondre(flux, 200, &t.resume(self)).await,
+                    Ok(a_chaud) => {
+                        let mut r = t.resume(self);
+                        r["a_chaud"] = json!(a_chaud);
+                        http::repondre(flux, 200, &r).await
+                    }
                     Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
                 }
             }

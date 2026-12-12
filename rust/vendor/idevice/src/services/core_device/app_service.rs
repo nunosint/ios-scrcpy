@@ -299,6 +299,54 @@ impl<R: ReadWrite> AppServiceClient<R> {
         Ok(res)
     }
 
+    /// Lance (ou ramène au premier plan) une app en lui passant une URL à ouvrir : ce que fait
+    /// `devicectl device process launch --payload-url`. Clé `payloadURL` des options, URL encodée comme
+    /// Foundation (`{"relative": …}`). Sert à shortcuts://, prefs:, liens universels… sans toucher l'écran.
+    pub async fn launch_application_url(
+        &mut self,
+        bundle_id: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Result<LaunchResponse, IdeviceError> {
+        let bundle_id = bundle_id.into();
+        let url = url.into();
+        let req = crate::plist!({
+            "applicationSpecifier": {
+                "bundleIdentifier": {
+                    "_0": bundle_id
+                }
+            },
+            "options": {
+                "arguments": Vec::<String>::new(),
+                "environmentVariables": plist::Dictionary::new(),
+                "standardIOUsesPseudoterminals": true,
+                "startStopped": false,
+                "terminateExisting": false,
+                "payloadURL": {
+                    "relative": url
+                },
+                "user": {
+                    "active": true,
+                },
+                "platformSpecificOptions": plist::Value::Data(plist_to_xml_bytes(&plist::Dictionary::new())),
+            },
+        });
+        let req: XPCObject = req.into();
+        let mut req = req.to_dictionary().unwrap();
+        req.insert("standardIOIdentifiers".into(), crate::xpc::Dictionary::new().into());
+        let res = self
+            .inner
+            .invoke("com.apple.coredevice.feature.launchapplication", Some(req))
+            .await?;
+        match res
+            .as_dictionary()
+            .and_then(|r| r.get("processToken"))
+            .and_then(|x| plist::from_value(x).ok())
+        {
+            Some(r) => Ok(r),
+            None => Err(IdeviceError::UnexpectedResponse(format!("launch with payloadURL: {res:?}"))),
+        }
+    }
+
     pub async fn list_processes(&mut self) -> Result<Vec<ProcessToken>, IdeviceError> {
         let res = self
             .inner

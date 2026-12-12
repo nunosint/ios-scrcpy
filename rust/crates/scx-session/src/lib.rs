@@ -3,6 +3,8 @@
 //! Python, ni go-ios, ni pymobiledevice3.
 
 pub mod captures;
+pub mod centre_controle;
+pub mod compagnon;
 pub mod coredevice;
 pub mod developpeur;
 pub mod diffusion;

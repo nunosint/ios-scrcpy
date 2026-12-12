@@ -115,3 +115,28 @@ fn ipa_refaite_a_l_identique() {
     assert!(noms(&f).contains(&"Payload/WDA.app/".to_owned()));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn profil_qui_convient_ou_pourquoi() {
+    let cert = b"\x30\x82certificat-de-cette-machine";
+    let avec_cert = |c: &[u8]| {
+        let p = profil_factice();
+        let motif = b"<key>Entitlements"; let i = p.windows(motif.len()).position(|w| w == motif).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(c);
+        let mut n = p[..i].to_vec();
+        n.extend(format!("<key>DeveloperCertificates</key><array><data>{data}</data></array>\n  ").as_bytes());
+        n.extend(&p[i..]);
+        n
+    };
+    let p = avec_cert(cert);
+    let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000); // 2027-01
+    let app = "com.nunosint.iphonecontrol.compagnon";
+    profil_convient(&p, cert, app, "00008101-000A1B2C3D4E5F60", t).unwrap();
+    let e = |r: Result<()>| r.unwrap_err().to_string();
+    assert!(e(profil_convient(&p, cert, app, "00008150-001919190C23C01C", t)).contains("pas inscrit"));
+    assert!(e(profil_convient(&p, b"autre", app, "00008101-000A1B2C3D4E5F60", t)).contains("autre certificat"));
+    assert!(e(profil_convient(&p, cert, "fr.autre.app", "00008101-000A1B2C3D4E5F60", t)).contains("ne couvre pas"));
+    let tard = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_900_000_000); // 2030
+    assert!(e(profil_convient(&p, cert, app, "00008101-000A1B2C3D4E5F60", tard)).contains("expiré"));
+    assert!(e(profil_convient(&profil_factice(), cert, app, "00008101-000A1B2C3D4E5F60", t)).contains("autre certificat"));
+}

@@ -1,9 +1,8 @@
 //! Journal en direct de l'iPhone (os_trace_relay : le flux de `log stream`, avec processus, sous-système et niveau).
 //! Lu seulement quand quelqu'un regarde : la première demande ouvre le flux, il se ferme seul 45 s après la dernière.
-//! Les lignes restent en mémoire (les 6 000 dernières), numérotées : l'app demande « ce qui suit le n° N ».
+//! Les lignes restent en mémoire (les 20 000 dernières), numérotées : l'app demande « ce qui suit le n° N ».
 //! iOS masque lui-même le contenu privé des messages (« <private> ») : ce qui passe est ce qu'iOS veut bien journaliser.
 
-use anyhow::Result;
 use idevice::IdeviceService;
 use idevice::os_trace_relay::{LogLevel, OsTraceRelayClient};
 use idevice::provider::IdeviceProvider;
@@ -12,7 +11,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const GARDE: usize = 6_000;
+const GARDE: usize = 20_000;
 const SANS_LECTEUR: Duration = Duration::from_secs(45);
 
 struct Etat {
@@ -102,7 +101,7 @@ pub fn lignes(provider: &Arc<dyn IdeviceProvider>, depuis: u64, max: usize) -> V
         tokio::spawn(lire(provider.clone()));
     }
     let neuves: Vec<&Value> = j.lignes.iter().filter(|l| l[0].as_u64().unwrap_or(0) > depuis).collect();
-    let debut = neuves.len().saturating_sub(max.clamp(1, 2_000));
+    let debut = neuves.len().saturating_sub(max.clamp(1, 5_000));
     json!({
         "lignes": neuves[debut..],
         "suivant": j.suivant - 1,

@@ -39,6 +39,18 @@ impl<'a, R: ReadWrite> DeviceInfoClient<'a, R> {
     }
 
     /// Returns the list of running processes
+    /// The raw `runningProcesses` dictionaries (all keys the device sends).
+    pub async fn running_processes_raw(&mut self) -> Result<Vec<plist::Dictionary>, IdeviceError> {
+        self.channel
+            .call_method(Some(Value::String("runningProcesses".into())), None, true)
+            .await?;
+        let data = self.read_reply().await?;
+        let arr = data
+            .into_array()
+            .ok_or_else(|| IdeviceError::UnexpectedResponse("expected array".into()))?;
+        Ok(arr.into_iter().filter_map(|v| v.into_dictionary()).collect())
+    }
+
     pub async fn running_processes(&mut self) -> Result<Vec<RunningProcess>, IdeviceError> {
         self.channel
             .call_method(Some(Value::String("runningProcesses".into())), None, true)

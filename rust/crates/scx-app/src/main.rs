@@ -1305,7 +1305,7 @@ async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, o
             corps["op"] = json!("presse_ecrire");
             corps["texte"] = json!(String::from_utf8_lossy(&sortie.stdout));
         }
-        "apps" | "icones" | "journal" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
+        "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "compagnon_etat" | "compagnon_installer" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
         _ => return Err("outil inconnu".into()),
     }
     etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await

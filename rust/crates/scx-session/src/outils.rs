@@ -69,7 +69,7 @@ pub async fn infos(provider: &dyn IdeviceProvider) -> Result<Value> {
         }
     }
     let donnees = batterie.get("BatteryData").and_then(|x| x.as_dictionary()).cloned().unwrap_or_default();
-    let sante = nombre(donnees.get("MaximumCapacityPercent")).or_else(|| {
+    let sante = nombre(donnees.get("MaximumCapacityPercent")).map(|v| v.min(100.0)).or_else(|| {
         match (nombre(donnees.get("NominalChargeCapacity")), nombre(donnees.get("DesignCapacity"))) {
             (Some(n), Some(d)) if d > 0.0 => Some((100.0 * n / d).round().min(100.0)),
             _ => None,
