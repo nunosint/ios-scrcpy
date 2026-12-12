@@ -26,6 +26,8 @@ static RACCOURCI_FIN: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mute
 /// Profil Wi-Fi de la ferme en cours de pose, et le dernier résultat (réussi, texte)
 static WIFI_EN_COURS: AtomicBool = AtomicBool::new(false);
 static WIFI_FIN: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::new(None);
+/// La pose du Wi-Fi a déverrouillé l'iPhone : il est reverrouillé à la fin
+static WIFI_DEVERROUILLE: AtomicBool = AtomicBool::new(false);
 /// Où en est la pose du Wi-Fi (dernière ligne « wifi : » du journal), pour le suivi dans l'app.
 static WIFI_ETAPE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 fn etape_wifi(texte: &str) {
@@ -829,9 +831,20 @@ impl Session {
         *WIFI_ETAPE.lock().unwrap() = "dépôt du profil".into();
         let s = self.clone();
         tokio::spawn(async move {
+            *WIFI_ETAPE.lock().unwrap() = "attend son tour (un iPhone à la fois sur ce serveur)".into();
+            let tour = crate::wifi::attendre_son_tour().await;
+            *WIFI_ETAPE.lock().unwrap() = "dépôt du profil".into();
+            WIFI_DEVERROUILLE.store(false, Ordering::SeqCst);
             let r = tokio::time::timeout(Duration::from_secs(120), s.installer_wifi_une_fois(&nom, &mdp, forcer))
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("plus de 2 min")));
+            // rendu comme trouvé : verrouillé s'il l'était
+            if WIFI_DEVERROUILLE.swap(false, Ordering::SeqCst) {
+                let _ = s.bouton("accueil").await;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                let _ = s.bouton("verrouiller").await;
+            }
+            drop(tour);
             let texte = match &r {
                 Ok(t) => t.clone(),
                 Err(e) => format!("Wi-Fi {nom} pas posé : {e:#}"),
@@ -846,7 +859,7 @@ impl Session {
 
     /// Dépose le profil Wi-Fi. iOS le refuse tant que l'iPhone est verrouillé (« L'appareil est verrouillé ») :
     /// la session le déverrouille alors avec son code, au doigt HID (sans WDA), et redépose.
-    async fn deposer_profil_wifi(&self, nom: &str, mdp: &str) -> Result<()> {
+    async fn deposer_profil_wifi(&self, nom: &str, mdp: &str, deverrouiller: bool) -> Result<()> {
         let verrouille = |e: &anyhow::Error| {
             let t = format!("{e:#}").to_lowercase();
             t.contains("verrouill") || t.contains("locked")
@@ -856,24 +869,37 @@ impl Session {
             Err(e) if verrouille(&e) => {}
             Err(e) => return Err(e),
         }
+        // sans WDA, l'écran n'est pas lisible : pas d'appuis à l'aveugle (Wallet, appli ouverte…)
+        if !deverrouiller {
+            bail!("iPhone verrouillé : profil déposé au prochain déverrouillage");
+        }
         if code_iphone().is_empty() {
             bail!("l'iPhone est verrouillé et la ferme n'a pas son code : déverrouille-le puis relance la pose");
         }
-        // deux essais de déverrouillage (le premier tombe parfois pendant que la session démarre), espacés de plus
-        // de 10 s : la session ne tape jamais deux codes en 10 s
-        for essai in 0..2 {
-            etape_wifi(if essai == 0 { "iPhone verrouillé, déverrouillage avant de déposer le profil" } else { "toujours verrouillé : nouvel essai de déverrouillage" });
-            self.bouton("deverrouiller").await?;
-            for _ in 0..8 {
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-                match self.iphone.deposer_profil(scx_device::profil_wifi(nom, mdp)).await {
-                    Ok(()) => return Ok(()),
-                    Err(e) if verrouille(&e) => continue,
-                    Err(e) => return Err(e),
-                }
+        etape_wifi("iPhone verrouillé, déverrouillage avant de déposer le profil");
+        WIFI_DEVERROUILLE.store(true, Ordering::SeqCst);
+        self.bouton("deverrouiller").await?;
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            match self.iphone.deposer_profil(scx_device::profil_wifi(nom, mdp)).await {
+                Ok(()) => return Ok(()),
+                Err(e) if verrouille(&e) => continue,
+                Err(e) => return Err(e),
             }
         }
         bail!("l'iPhone reste verrouillé après le code : déverrouille-le puis relance la pose")
+    }
+
+    /// Wallet ouvert (« Appuyez deux fois pour payer ») : refermé par un retour à l'accueil
+    async fn fermer_wallet(&self) -> Result<bool> {
+        let Ok(a) = self.wda.arbre(40).await else { return Ok(false) };
+        if crate::wifi::trouver(&a, crate::wifi::WALLET, &[]).is_none() {
+            return Ok(false);
+        }
+        etape_wifi("Wallet ouvert : refermé");
+        self.bouton("accueil").await?;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        Ok(true)
     }
 
     async fn installer_wifi_une_fois(&self, nom: &str, mdp: &str, forcer: bool) -> Result<String> {
@@ -884,18 +910,22 @@ impl Session {
             crate::memoire::ecrire(&cle, json!(nom));
             return Ok(format!("Wi-Fi {nom} : profil déjà installé"));
         }
-        self.deposer_profil_wifi(nom, mdp).await?;
+        let wda = self.wda.pret(Duration::from_secs(5)).await;
+        self.deposer_profil_wifi(nom, mdp, wda).await?;
         etape_wifi(&format!("profil « {nom} » déposé, à valider dans Réglages"));
-        if !self.wda.pret(Duration::from_secs(5)).await {
+        if !wda {
             bail!("profil déposé, à valider sur l'iPhone : Réglages › Profil téléchargé › Installer (WDA pas prêt pour le faire, iPhone pas encore signé ?)");
         }
+        self.fermer_wallet().await?;
         let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session (code de l'iPhone)"))?;
         if self.wda.ecran_eteint().await {
             if code_iphone().is_empty() {
                 bail!("profil déposé, mais l'iPhone est verrouillé et la ferme n'a pas son code");
             }
+            WIFI_DEVERROUILLE.store(true, Ordering::SeqCst);
             self.bouton("deverrouiller").await?;
             tokio::time::sleep(Duration::from_millis(1200)).await;
+            self.fermer_wallet().await?;
         }
         // iOS 27 : l'alerte « Profil téléchargé » s'ouvre au dépôt ; la fermer, sinon elle cache Réglages (et son
         // texte, le même que la ligne de Réglages, serait touché à la place)
@@ -920,6 +950,10 @@ impl Session {
         for i in 0..40 {
             tokio::time::sleep(Duration::from_millis(1200)).await;
             let arbre = self.wda.arbre(40).await?;
+            if trouver(&arbre, WALLET, &[]).is_some() {
+                self.fermer_wallet().await?;
+                continue;
+            }
             if trouver(&arbre, INSTALLE, &[]).is_some() {
                 if let Some(p) = trouver(&arbre, FINI, BOUTONS) {
                     self.wda.geste(&[p], 60).await?;
@@ -1001,7 +1035,7 @@ impl Session {
         }
         let depose = format!("wifi_depose:{}", self.o.udid);
         if crate::memoire::lire(&depose).as_str() != Some(nom.as_str()) {
-            match self.deposer_profil_wifi(&nom, &mdp).await {
+            match self.deposer_profil_wifi(&nom, &mdp, false).await {
                 Ok(()) => {
                     crate::memoire::ecrire(&depose, json!(nom));
                     journal(&format!("wifi : profil « {nom} » déposé (pas de WDA) : à valider dans Réglages › Profil téléchargé"));
