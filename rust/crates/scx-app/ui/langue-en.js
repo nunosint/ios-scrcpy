@@ -1165,6 +1165,8 @@ window.TRADUCTION_EN = {
 "normal": "normal",
 "changement de flux…": "switching stream…",
 "Seul le flux vidéo change : les sessions restent ouvertes, sans couper ni verrouiller les iPhones.": "Only the video stream changes: sessions stay open, iPhones are neither cut off nor locked.",
-"Lu par WDA à {2}, sans rien ouvrir sur l'iPhone.": "Read by WDA at {2}, without opening anything on the iPhone.",
-"Lecture par WDA…": "Reading through WDA…"
+"Lecture par WDA…": "Reading through WDA…",
+"En direct ·": "Live ·",
+"{1}lu par WDA {2}, sans rien ouvrir sur l'iPhone.": "{1}read by WDA {2}, without opening anything on the iPhone.",
+"à l'instant": "just now"
 };

@@ -1504,4 +1504,7 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 /* Connectivité (app compagnon) : une liste clé / valeur */
 .sous-outil.connectivite dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 10px; font-size: 13px; }
 .sous-outil.connectivite dt { color: var(--muted); }
-.sous-outil.connectivite dd { margin: 0; font-variant-numeric: tabular-nums; }
+.sous-outil.connectivite dd { margin: 0; font-variant-numeric: tabular-nums; border-radius: 4px; transition: background .6s, color .6s; }
+.sous-outil.connectivite dd.change { background: color-mix(in srgb, var(--accent) 25%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.point-direct { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; animation: point-direct 2s ease-in-out infinite; }
+@keyframes point-direct { 50% { opacity: .35; } }
