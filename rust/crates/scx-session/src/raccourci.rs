@@ -25,14 +25,23 @@ pub fn commande_valide(c: &str) -> bool {
 
 /// L'app au premier plan d'après les instruments (clé foregroundRunning). None : écran d'accueil ou verrouillé.
 pub fn premier_plan(processus: &[plist::Dictionary]) -> Option<String> {
+    devant(processus).into_iter().next()
+}
+
+/// Toutes les apps marquées au premier plan (pour le journal : plusieurs services peuvent l'être)
+pub fn devant(processus: &[plist::Dictionary]) -> Vec<String> {
     processus
         .iter()
         .filter(|p| p.get("isApplication").and_then(|v| v.as_boolean()) == Some(true))
         .filter(|p| p.get("foregroundRunning").and_then(|v| v.as_boolean()) == Some(true))
         .filter(|p| !p.get("realAppName").and_then(|v| v.as_string()).unwrap_or("").starts_with("/System/Library/CoreServices/"))
         .filter_map(|p| p.get("bundleIdentifier").and_then(|v| v.as_string()))
-        .find(|b| !TOUJOURS_DEVANT.contains(b))
+        .filter(|b| !TOUJOURS_DEVANT.contains(b))
+        // rendus de widgets, vues et extensions du système : marqués devant sans être l'app regardée (rouverts,
+        // ils laissaient un écran noir)
+        .filter(|b| !(b.starts_with("com.apple.") && ["WidgetRenderer", "ViewService", "Extension"].iter().any(|m| b.contains(m))))
         .map(str::to_owned)
+        .collect()
 }
 
 /// L'app au premier plan (None dans Some : écran d'accueil ; None : instruments muets). Les instruments passent par
@@ -43,7 +52,10 @@ pub async fn app_devant(iphone: &scx_device::Iphone) -> Option<Option<String>> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
         rt.block_on(async { tokio::time::timeout(Duration::from_secs(8), iphone.processus_bruts()).await.ok()?.ok() })
     });
-    tache.await.ok().flatten().map(|l| premier_plan(&l))
+    let l = tache.await.ok().flatten()?;
+    let d = devant(&l);
+    crate::session::journal(&format!("raccourci : au premier plan {}", if d.is_empty() { "rien (accueil)".into() } else { d.join(", ") }));
+    Some(d.into_iter().next())
 }
 
 /// Réponse du raccourci : « ios-scrcpy:ok:<commande> » ou « ios-scrcpy:etat\nclé=valeur… »
@@ -74,7 +86,8 @@ pub async fn executer(iphone: &scx_device::Iphone, d: &crate::doigt::Doigt, comm
     }
     let avant = app_devant(iphone).await;
     // le presse-papiers sert de boîte aux lettres : marqué, puis rendu tel qu'il était
-    let ancien = borne(d.presse_lire()).await.ok();
+    // (un marqueur resté d'un essai interrompu n'est pas remis)
+    let ancien = borne(d.presse_lire()).await.ok().filter(|t| !t.starts_with("ios-scrcpy:"));
     let marque = format!("ios-scrcpy:attente:{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
     borne(d.presse_ecrire(&marque)).await?;
     let url = format!("shortcuts://run-shortcut?name={NOM}&input=text&text={commande}");
@@ -84,8 +97,10 @@ pub async fn executer(iphone: &scx_device::Iphone, d: &crate::doigt::Doigt, comm
     if lance.is_ok() {
         while debut.elapsed() < Duration::from_secs(20) {
             tokio::time::sleep(Duration::from_millis(400)).await;
+            // seule une réponse du raccourci compte (pas un ancien contenu relu)
             if let Ok(t) = borne(d.presse_lire()).await
                 && t != marque
+                && (t.starts_with("ios-scrcpy:ok:") || t.starts_with("ios-scrcpy:etat"))
             {
                 reponse = Some(t);
                 break;
@@ -132,10 +147,11 @@ mod tests {
             p("com.apple.CarPlayApp", "/System/Library/CoreServices/CarPlay.app/CarPlay", true),
             p("com.apple.InputUI", "/Applications/InputUI.app/InputUI", true),
             p("com.apple.Preferences", "/Applications/Preferences.app/Preferences", false),
+            p("com.apple.chrono.WidgetRenderer-Default", "/System/Library/PrivateFrameworks/X/WidgetRenderer", true),
             p("com.burbn.instagram", "/var/containers/Bundle/Application/X/Instagram.app/Instagram", true),
         ];
         assert_eq!(premier_plan(&l).as_deref(), Some("com.burbn.instagram"));
-        assert_eq!(premier_plan(&l[..3]), None, "écran d'accueil : aucune app devant");
+        assert_eq!(premier_plan(&l[..4]), None, "écran d'accueil : aucune app devant");
     }
 
     #[test]
