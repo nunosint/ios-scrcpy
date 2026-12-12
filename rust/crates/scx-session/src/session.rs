@@ -768,6 +768,99 @@ impl Session {
         Ok(())
     }
 
+    /// Raccourci « ios-scrcpy » installé sur l'iPhone depuis le lien iCloud de l'utilisateur (config de la ferme) :
+    /// fiche ouverte, « Ajouter ce raccourci » touché, puis un premier lancement où « Toujours autoriser » (accès au
+    /// presse-papiers) est touché. Repérés sur des captures, touchés au doigt HID : ni WDA ni signature. Lancé à
+    /// part (jusqu'à une minute) ; noté par iPhone, pas refait sauf `forcer`.
+    pub fn installer_raccourci(self: &Arc<Self>, forcer: bool) -> Result<&'static str> {
+        static EN_COURS: AtomicBool = AtomicBool::new(false);
+        let lien = crate::raccourci::lien_ferme()
+            .ok_or_else(|| anyhow!("pas de lien de raccourci sur ce serveur : crée le tien dans l'app (Paramètres › Raccourci « ios-scrcpy »)"))?;
+        let cle = format!("raccourci:{}", self.o.udid);
+        if !forcer && crate::memoire::lire(&cle).as_str() == Some(lien.as_str()) {
+            return Ok("Raccourci déjà installé sur cet iPhone");
+        }
+        self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+        if EN_COURS.swap(true, Ordering::SeqCst) {
+            return Ok("Installation du raccourci déjà en cours");
+        }
+        let s = self.clone();
+        tokio::spawn(async move {
+            let r = tokio::time::timeout(Duration::from_secs(90), s.installer_raccourci_une_fois(&lien))
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("plus de 90 s")));
+            let texte = match &r {
+                Ok(()) => {
+                    crate::memoire::ecrire(&cle, json!(lien));
+                    "raccourci « ios-scrcpy » installé".to_owned()
+                }
+                Err(e) => format!("raccourci pas installé : {e:#}"),
+            };
+            journal(&texte);
+            s.diffuseur.annoncer(&texte, 0);
+            EN_COURS.store(false, Ordering::SeqCst);
+        });
+        Ok("Installation du raccourci lancée : l'iPhone affiche l'avancement")
+    }
+
+    async fn installer_raccourci_une_fois(&self, lien: &str) -> Result<()> {
+        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+        let toucher = |(x, y): (f64, f64)| -> Result<()> {
+            d.envoyer(Ordre::Poser(x, y))?;
+            std::thread::sleep(Duration::from_millis(80));
+            d.envoyer(Ordre::Lever(None))
+        };
+        let dormait = if self.wda_actif() { self.wda.ecran_eteint().await } else { self.ecran_eteint_coredevice().await == Some(true) };
+        if dormait {
+            if code_iphone().is_empty() {
+                bail!("l'iPhone est verrouillé et son code n'est pas connu de la ferme : déverrouille-le d'abord");
+            }
+            self.bouton("deverrouiller").await?;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+        let r = async {
+            journal("raccourci : fiche iCloud ouverte");
+            d.url("com.apple.shortcuts", lien).await?;
+            // la fiche : un seul grand bouton bleu, en bas
+            let debut = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let b = crate::raccourci::boutons_bleus(&self.capturer().await?);
+                if b.len() == 1 && b[0].1 > 0.7 {
+                    journal("raccourci : « Ajouter ce raccourci »");
+                    toucher(b[0])?;
+                    break;
+                }
+                if debut.elapsed() > Duration::from_secs(20) {
+                    bail!("la fiche du raccourci ne s'est pas affichée (lien iCloud encore valide ? iPhone sur internet ?)");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            // premier lancement : iOS demande l'accès au presse-papiers, « Toujours autoriser » (le dernier bouton)
+            tokio::select! {
+                r = crate::raccourci::executer(&self.iphone, &d, "etat") => r.map(|_| ()),
+                _ = async {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        if let Ok(png) = self.capturer().await {
+                            let b = crate::raccourci::boutons_bleus(&png);
+                            if b.len() >= 2 {
+                                journal("raccourci : accès au presse-papiers, « Toujours autoriser »");
+                                let _ = toucher(b[b.len() - 1]);
+                                tokio::time::sleep(Duration::from_millis(1500)).await;
+                            }
+                        }
+                    }
+                } => unreachable!(),
+            }
+        }
+        .await;
+        if dormait {
+            let _ = self.bouton("verrouiller").await;
+        }
+        r
+    }
+
     /// « Mettre à jour WDA » (clic droit) : WDA arrêté, le WDA signé de la ferme installé par-dessus (même s'il
     /// semblait à jour), puis relancé s'il tournait. Lancé à part (installation et relance dépassent la minute que
     /// la ferme accorde à un outil) ; l'avancement passe par le journal et l'image. Refusé, l'ancien WDA reste.

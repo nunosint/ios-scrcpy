@@ -669,6 +669,7 @@ function pageParametres() {
   else if (WEB) h += `<div class="panneau prefs"><div class="pref"><div><b>Connexion</b><p>Ferme ${esc(window.scxWeb.machine)}. Se déconnecter oublie le code d'accès dans ce navigateur.</p></div>
     <button class="btn" data-deconnecter>Se déconnecter</button></div></div>`;
   h += panneauNouveaux();
+  h += panneauRaccourci();
   h += `<div class="panneau prefs">`;
   for (const [nom, p] of Object.entries(PREFS)) {
     const on = nom === "directCartes" ? etat.directCartes : pref(nom);
@@ -1317,12 +1318,12 @@ async function lancerOutil(t, k, extra = {}) {
     return;
   }
   // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
-  // fiche iCloud du raccourci ouverte sur l'iPhone : « Ajouter » se touche dans la vue de l'iPhone
+  // raccourci installé par la session depuis le lien iCloud de l'utilisateur (Paramètres › Raccourci)
   if (k === "raccourci_installer") {
     const c = o.connect || (o.connect = {});
     try {
-      await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "ouvrir_url", params: { url: RACCOURCI_ICLOUD, bundle: "com.apple.shortcuts" } });
-      c.agi = { ok: true, texte: "Fiche du raccourci ouverte sur l'iPhone : touche « Ajouter ce raccourci ». Au premier essai, iOS demande l'accès au presse-papiers : « Toujours autoriser »." };
+      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci_installer", params: {} });
+      c.agi = { ok: true, texte: r.message || "Installation du raccourci lancée" };
     } catch (err) { c.agi = { ok: false, texte: String(err).replace(/^Error: /, "") }; }
     rendre();
     return;
@@ -1504,6 +1505,51 @@ function pageServeurs() {
   return h + `</div></div>`;
 }
 
+// ---------------------------------------------------------------- raccourci « ios-scrcpy »
+// Chacun crée le sien, avec son compte iCloud : l'app le signe sur ce Mac et l'ouvre dans Raccourcis, l'utilisateur
+// en copie le lien iCloud (le seul qu'iOS accepte d'importer) ; rangé sur chaque ferme, dont les sessions l'installent.
+const lienRaccourci = () => localStorage.getItem("raccourciIcloud") || machinesOk().map((m) => m.ferme.raccourci_icloud).find(Boolean) || "";
+function panneauRaccourci() {
+  const lien = lienRaccourci(), fermes = machinesOk(), avec = fermes.filter((m) => m.ferme.raccourci_icloud === lien && lien);
+  const etape1 = WEB ? "" : `<div class="pref"><div><b>1. Créer ton raccourci</b><p>Il est signé avec le compte iCloud de ce Mac, puis s'ouvre dans Raccourcis : ajoute-le. Ensuite, clic droit dessus › Partager › Copier le lien iCloud.</p></div><button class="btn" data-raccourci-creer>Créer mon raccourci</button></div>`;
+  return `<div class="titre-section">Raccourci « ios-scrcpy »</div><div class="panneau prefs">
+    <div class="pref"><div><b>À quoi il sert</b><p>Il bascule Wi-Fi, mode Avion, données cellulaires, Bluetooth, économie d'énergie, partage de connexion et VPN sur les iPhones, sans WDA ni signature. Chacun crée le sien avec son compte iCloud : aucun lien n'est partagé avec quelqu'un d'autre.</p></div></div>
+    ${etape1}
+    <div class="pref"><div><b>${WEB ? "" : "2. "}Ton lien iCloud</b><p>${lien ? `Rangé sur ${avec.length}/${fermes.length} serveur${fermes.length > 1 ? "s" : ""} ; leurs iPhones l'installent depuis la fiche (Connectivité) ou le clic droit sur le serveur.` : "Colle ici le lien copié depuis Raccourcis."}</p>
+      <div class="ligne-lien champ"><input data-raccourci-lien placeholder="https://www.icloud.com/shortcuts/…" value="${esc(lien)}" spellcheck="false"><button class="btn" data-raccourci-enregistrer>Enregistrer</button></div></div></div>
+  </div>`;
+}
+async function enregistrerRaccourci(lien) {
+  lien = lien.trim();
+  let ok = 0, erreur = "";
+  for (const m of machinesOk()) {
+    try { await invoke("raccourci_icloud", { machine: m.machine, lien }); ok++; } catch (e) { erreur = String(e); }
+  }
+  if (erreur && !ok) return toast(erreur, 8000);
+  if (lien) localStorage.setItem("raccourciIcloud", lien); else localStorage.removeItem("raccourciIcloud");
+  toast(lien ? `Lien du raccourci rangé sur ${ok} serveur${ok > 1 ? "s" : ""}` : "Lien du raccourci retiré", 5000);
+  await lireFlotte();
+}
+// un serveur ajouté plus tard reçoit le lien tout seul (une fois par lancement de l'app)
+function pousserRaccourci() {
+  const lien = localStorage.getItem("raccourciIcloud");
+  if (!lien) return;
+  pousserRaccourci.faits ||= {};
+  for (const m of machinesOk()) {
+    if (m.ferme.raccourci_icloud === lien || pousserRaccourci.faits[m.machine] || !("raccourci_icloud" in m.ferme)) continue;
+    pousserRaccourci.faits[m.machine] = true;
+    invoke("raccourci_icloud", { machine: m.machine, lien }).catch(() => {});
+  }
+}
+// tous les iPhones prêts d'un serveur : chacun l'installe à part (déjà installé : rien)
+async function installerRaccourciServeur(nom) {
+  const tels = telephones(nom).filter((t) => t.etat === "prêt");
+  let lances = 0, erreur = "";
+  for (const t of tels) {
+    try { await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci_installer", params: {} }); lances++; } catch (e) { erreur = String(e); }
+  }
+  toast(lances ? `Raccourci : installation lancée sur ${lances} iPhone${lances > 1 ? "s" : ""} de ${nom} (ceux qui l'ont déjà n'y touchent pas)` : erreur || "Aucun iPhone prêt", 8000);
+}
 // ---------------------------------------------------------------- compte Apple
 // Ce que la ferme fait seule quand on branche un nouvel iPhone : un interrupteur par ferme et par réglage
 const interrupteurFerme = (m, cle, attr, defaut = true) => { const on = defaut ? m.ferme[cle] !== false : m.ferme[cle] === true; return `<button type="button" class="interrupteur ${on ? "on" : ""}" ${attr}="${esc(m.machine)}" role="switch" aria-checked="${on}"><i></i></button>`; };
@@ -2146,6 +2192,7 @@ async function lireFlotte() {
       if (typeof t.verrouille === "boolean" && etat.verrouAvant[cle] !== undefined && etat.verrouAvant[cle] !== t.verrouille) setTimeout(() => lireVignette(t.machine, t.nom), 1200);
       etat.verrouAvant[cle] = t.verrouille;
     }
+    pousserRaccourci();
     for (const m of etat.flotte) if (m.ok) { etat.vuOk[m.machine] = Date.now(); if (etat.redemarrages[m.machine] && Date.now() - etat.redemarrages[m.machine] > 3000) { delete etat.redemarrages[m.machine]; delete etat.allumages[m.machine]; } if (Date.now() - (etat.extinctions[m.machine] || 0) > 60000) delete etat.extinctions[m.machine]; } verifierNotifications(); if (etat.vue === "tel") ouvrirDirect(); if (etat.vue === "flotte" && etat.directCartes) telephones(etat.machine).filter((t) => t.etat === "prêt").slice(0, 12).forEach((t) => ouvrirDirect(t)); } catch (e) { toast(String(e)); }
   lireFlotte.enCours = false; if (lireFlotte.n <= 2) trace("flotte reçue " + lireFlotte.n);
   rendre();
@@ -2648,6 +2695,7 @@ function ouvrirMenuServeur(x, y, nom) {
       if (nonMontes || masques) h += item("masquer_attente", masques ? "oeil_ouvert" : "oeil", masques ? "Montrer les iPhones non montés" : `Masquer les iPhones non montés (${nonMontes})`);
       const debranches = tels.filter((t) => t.etat === "débranché").length;
       if (debranches) h += item("retirer_debranches", "corbeille", `Retirer les iPhones débranchés (${debranches})`);
+      if (prets) h += item("raccourci_tous", "fleche-bas", "Installer le raccourci sur ses iPhones", !!m.ferme?.raccourci_icloud);
       h += item("reglages", "reglages", "Réglages de la machine…");
       h += `<hr>`;
     }
@@ -2730,6 +2778,7 @@ async function actionServeur(nom, action) {
   if (action === "reveil") return activerReveil(nom);
   if (action === "tailscale") return configurerTailscale(nom);
   if (action === "reglages") return ouvrirReglagesMachine(nom);
+  if (action === "raccourci_tous") return installerRaccourciServeur(nom);
   if (action === "retirer_debranches") {
     const liste = (m.ferme.telephones || []).filter((t) => t.etat === "débranché");
     const ok = await confirmer({ titre: `Retirer ${liste.length} iPhone${liste.length > 1 ? "s" : ""} débranché${liste.length > 1 ? "s" : ""} de ${nom} ?`,
@@ -3314,7 +3363,7 @@ async function verifierCle() {
 }
 
 document.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-wda-maj-auto],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
+  const el = ev.target.closest("[data-direct-cartes],[data-tout-deverrouiller],[data-tout-verrouiller],[data-onglet-tel],[data-pref],[data-onglet],[data-vider-cache],[data-notifs-revenir],[data-h264],[data-signer-auto],[data-wda-maj-auto],[data-raccourci-creer],[data-raccourci-enregistrer],[data-mode-dev-auto],[data-oublier-debranches],[data-accessoires],[data-masquer-attente],[data-grouper],[data-ferme-locale],[data-prefs-defaut],[data-video],[data-reessayer],[data-copier],[data-apple],[data-carte],[data-renommer],[data-annuler-renommage],[data-notifier],[data-vue],[data-tel],[data-arrivee],[data-g],[data-lien],[data-retirer],[data-tuto],[data-etape],[data-creer-certificat],[data-tester],#depot");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (el.id === "depot") return choisirCle();
@@ -3351,6 +3400,17 @@ document.addEventListener("click", async (ev) => {
     try { await invoke("mode_dev_auto", { machine: d.modeDevAuto, actif }); toast(actif ? "Mode développeur activé à distance quand iOS le permet" : "Mode développeur activé à la main"); eclat(el, 0.5); }
     catch (e) { el.classList.toggle("on", !actif); toast(String(e), 7000); }
     return lireFlotte();
+  }
+  if (el.hasAttribute("data-raccourci-creer")) {
+    el.disabled = true;
+    try { await invoke("raccourci_creer"); toast("Raccourci ouvert dans Raccourcis : ajoute-le, puis clic droit › Partager › Copier le lien iCloud, et colle le lien ici.", 12000); }
+    catch (e) { toast(String(e), 10000); }
+    el.disabled = false;
+    return;
+  }
+  if (el.hasAttribute("data-raccourci-enregistrer")) {
+    const champ = document.querySelector("[data-raccourci-lien]");
+    return enregistrerRaccourci(champ ? champ.value : "");
   }
   if (d.wdaMajAuto) {
     const actif = !el.classList.contains("on");
@@ -3540,8 +3600,6 @@ setInterval(() => etat.vue === "apple" && lireApple(false), 10000);
 setInterval(() => etat.vue === "tel" && lireInfos(), 60000);
 // Connectivité en direct : relue toutes les CONNECT_PAS ms tant que son panneau est ouvert sur la fiche affichée
 const CONNECT_PAS = 2000;
-// raccourci « ios-scrcpy » (crates/scx-session/raccourci) partagé par iCloud
-const RACCOURCI_ICLOUD = "https://www.icloud.com/shortcuts/9543fd5872ce42d8adbcb14601473f9b";
 setInterval(() => {
   if (etat.vue !== "tel" || document.hidden) return;
   const t = trouverTel(etat.machine, etat.tel), o = t && etat.boites[t.machine + "/" + t.nom];

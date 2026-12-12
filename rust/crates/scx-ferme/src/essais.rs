@@ -1083,6 +1083,24 @@ async fn api_wda_maj_auto() {
 }
 
 #[tokio::test]
+async fn api_raccourci_icloud() {
+    let banc = Banc::nouveau("api-raccourci");
+    let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}]}));
+    let port = api(&chef).await;
+    assert_eq!(chef.resume()["raccourci_icloud"], Value::Null);
+    let lien = "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef";
+    assert_eq!(poster(port, "/api/raccourci_icloud", json!({"lien": lien})).await, (200, json!({"raccourci_icloud": lien})));
+    assert_eq!(chef.resume()["raccourci_icloud"], lien);
+    assert_eq!(banc.lire_config()["raccourci_icloud"], lien, "les sessions le lisent dans la config");
+    for faux in ["https://example.com/x.shortcut", "https://www.icloud.com/shortcuts/abc", "data:,x"] {
+        assert_eq!(poster(port, "/api/raccourci_icloud", json!({"lien": faux})).await.0, 400, "{faux}");
+    }
+    assert_eq!(poster(port, "/api/raccourci_icloud", json!({"lien": ""})).await.0, 200);
+    assert!(banc.lire_config().get("raccourci_icloud").is_none());
+    assert_eq!(chef.resume()["raccourci_icloud"], Value::Null);
+}
+
+#[tokio::test]
 async fn api_video_par_telephone_et_pour_tous() {
     let banc = Banc::nouveau("api-video");
     let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}, {"udid": "B", "nom": "02"}]}));

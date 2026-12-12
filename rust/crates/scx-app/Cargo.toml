@@ -22,6 +22,7 @@ rustls.workspace = true
 scx-apple = { path = "../scx-apple" }
 serde.workspace = true
 serde_json.workspace = true
+plist.workspace = true
 # unstable : une seconde vue web dans la fenêtre (l'écran de la fiche, à part de l'interface)
 tauri = { version = "2", features = ["custom-protocol", "unstable"] }
 tauri-plugin-dialog = "2"

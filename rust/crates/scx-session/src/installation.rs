@@ -114,6 +114,12 @@ pub fn maj_auto() -> bool {
     maj_auto_de(std::env::var_os("SCX_FERME_CONFIG").map(PathBuf::from).as_deref())
 }
 
+/// La config de la ferme qui a lancé cette session (SCX_FERME_CONFIG), relue à chaque appel.
+pub fn config_ferme() -> Option<serde_json::Value> {
+    let f = std::env::var_os("SCX_FERME_CONFIG")?;
+    serde_json::from_slice(&std::fs::read(f).ok()?).ok()
+}
+
 pub fn maj_auto_de(config: Option<&Path>) -> bool {
     config
         .and_then(|f| std::fs::read(f).ok())

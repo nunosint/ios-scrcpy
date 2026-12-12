@@ -1,4 +1,4 @@
-//! Agir sur la connectivité par le raccourci « ios-scrcpy » (raccourci/generer.py) : mode Avion, Wi-Fi, données
+//! Agir sur la connectivité par le raccourci « ios-scrcpy » (généré et signé par l'app sur le Mac de chacun : crates/scx-app/src/raccourci.rs) : mode Avion, Wi-Fi, données
 //! cellulaires, Bluetooth, économie d'énergie, partage de connexion, VPN. iOS ne laisse aucune app basculer ces
 //! réglages ; les actions officielles de Raccourcis, si.
 //! Lancé par CoreDevice (shortcuts://run-shortcut), sans WDA ni toucher l'écran : le raccourci écrit son résultat
@@ -14,6 +14,52 @@ pub const REGLAGES: &[&str] = &["avion", "wifi", "donnees", "bluetooth", "econom
 
 /// Services du système toujours marqués « au premier plan » : ce ne sont pas l'app que l'on regarde.
 const TOUJOURS_DEVANT: &[&str] = &["com.apple.InputUI", "com.apple.CarPlayApp", "com.apple.springboard", "com.apple.shortcuts"];
+
+/// Lien iCloud d'un raccourci (« Copier le lien iCloud » de Raccourcis) : le seul qu'iOS accepte d'importer ; un
+/// fichier ou une autre adresse est refusé (« L'URL de raccourci fournie n'est pas valide »).
+pub fn lien_valide(l: &str) -> bool {
+    l.strip_prefix("https://www.icloud.com/shortcuts/").is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Le lien du raccourci de l'utilisateur, rangé par l'app dans la config de la ferme (« raccourci_icloud »).
+/// Chacun crée le sien depuis son Mac, avec son compte : aucun lien commun.
+pub fn lien_ferme() -> Option<String> {
+    let l = crate::installation::config_ferme()?.get("raccourci_icloud")?.as_str()?.trim().to_owned();
+    lien_valide(&l).then_some(l)
+}
+
+/// Les grands boutons bleus d'une capture (« Ajouter ce raccourci », « Toujours autoriser »…), de haut en bas :
+/// centre (x, y) en fractions de l'écran. Bleu système d'iOS, au moins 60 % de la largeur : la vignette bleue du
+/// raccourci, plus étroite, n'en est pas un.
+pub fn boutons_bleus(png: &[u8]) -> Vec<(f64, f64)> {
+    let Ok(im) = image::load_from_memory(png) else { return vec![] };
+    let im = im.to_rgb8();
+    let (l, h) = im.dimensions();
+    let bleu = |x: u32, y: u32| {
+        let p = im.get_pixel(x, y).0;
+        p[2] > 200 && p[0] < 90 && (90..170).contains(&p[1])
+    };
+    let mut bandes: Vec<(u32, u32, u32, u32)> = vec![];
+    let mut cours: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..h {
+        let xs: Vec<u32> = (0..l).step_by(2).filter(|&x| bleu(x, y)).collect();
+        if xs.len() as f64 * 2.0 > l as f64 * 0.6 {
+            let (a, b) = (xs[0], xs[xs.len() - 1]);
+            cours = Some(match cours {
+                None => (y, y, a, b),
+                Some((y0, _, a0, b0)) => (y0, y, a0.min(a), b0.max(b)),
+            });
+        } else if let Some(c) = cours.take() {
+            bandes.push(c);
+        }
+    }
+    bandes.extend(cours);
+    bandes
+        .into_iter()
+        .filter(|(y0, y1, _, _)| (y1 - y0) as f64 > h as f64 * 0.015)
+        .map(|(y0, y1, a, b)| ((a + b) as f64 / 2.0 / l as f64, (y0 + y1) as f64 / 2.0 / h as f64))
+        .collect()
+}
 
 /// Commande acceptée par le raccourci ?
 pub fn commande_valide(c: &str) -> bool {
@@ -152,6 +198,42 @@ mod tests {
         ];
         assert_eq!(premier_plan(&l).as_deref(), Some("com.burbn.instagram"));
         assert_eq!(premier_plan(&l[..4]), None, "écran d'accueil : aucune app devant");
+    }
+
+    fn capture(boutons: &[(u32, u32, u32, u32)]) -> Vec<u8> {
+        let mut im = image::RgbImage::from_pixel(750, 1334, image::Rgb([242, 242, 247]));
+        for &(x0, y0, x1, y1) in boutons {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    im.put_pixel(x, y, image::Rgb([10, 132, 255]));
+                }
+            }
+        }
+        let mut png = std::io::Cursor::new(vec![]);
+        im.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    }
+
+    #[test]
+    fn boutons_de_la_fiche_et_de_la_demande_d_acces() {
+        // fiche du raccourci : la vignette bleue (étroite) n'est pas un bouton, « Ajouter ce raccourci » si
+        let fiche = boutons_bleus(&capture(&[(185, 315, 485, 515), (48, 1192, 700, 1285)]));
+        assert_eq!(fiche.len(), 1);
+        assert!((fiche[0].0 - 0.499).abs() < 0.01 && (fiche[0].1 - 0.928).abs() < 0.01, "{fiche:?}");
+        // demande d'accès au presse-papiers : « Toujours autoriser » est le dernier
+        let demande = boutons_bleus(&capture(&[(46, 760, 702, 867), (46, 892, 702, 999), (46, 1024, 728, 1131)]));
+        assert_eq!(demande.len(), 3);
+        assert!((demande[2].1 - 0.808).abs() < 0.01);
+        assert!(boutons_bleus(&capture(&[])).is_empty());
+        assert!(boutons_bleus(b"pas une image").is_empty());
+    }
+
+    #[test]
+    fn liens_icloud() {
+        assert!(lien_valide("https://www.icloud.com/shortcuts/9543fd5872ce42d8adbcb14601473f9b"));
+        assert!(!lien_valide("https://www.icloud.com/shortcuts/9543fd58"));
+        assert!(!lien_valide("https://example.com/shortcuts/9543fd5872ce42d8adbcb14601473f9b"));
+        assert!(!lien_valide("data:application/octet-stream;base64,QUVBMQ=="));
     }
 
     #[test]

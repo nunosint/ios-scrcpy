@@ -1511,3 +1511,6 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 .sous-outil.connectivite .mini.occupe { opacity: .6; }
 .point-direct { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; animation: point-direct 2s ease-in-out infinite; }
 @keyframes point-direct { 50% { opacity: .35; } }
+/* Paramètres › Raccourci « ios-scrcpy » : le lien iCloud et son bouton sur une ligne */
+.ligne-lien { display: flex; gap: 8px; margin-top: 8px; }
+.ligne-lien input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 13px; }
