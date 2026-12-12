@@ -5,6 +5,7 @@
 pub mod captures;
 pub mod centre_controle;
 pub mod connectivite;
+pub mod raccourci;
 pub mod coredevice;
 pub mod developpeur;
 pub mod diffusion;

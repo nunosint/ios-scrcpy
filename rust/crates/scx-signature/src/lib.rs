@@ -175,7 +175,15 @@ pub fn signer_ipa(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u
         std::fs::create_dir_all(destination.parent().unwrap())?;
         // Les frameworks et le .xctest sont des bundles à part : chacun signé comme tel (Info.plist lié,
         // ressources scellées), sinon iOS refuse l'installation.
+        let premiere = travail.join("premiere").join(app.file_name().unwrap());
+        std::fs::create_dir_all(premiere.parent().unwrap())?;
         let mut signataire = BundleSigner::new_from_path(&app)?;
+        signataire.collect_nested_bundles()?;
+        signataire.write_signed_bundle(&premiere, &reglages)?;
+        // Seconde passe : à la première, l'app est scellée avant que les signatures des frameworks et du .xctest
+        // (leur _CodeSignature/CodeResources) existent ; iOS les voit alors comme des fichiers ajoutés et refuse
+        // l'installation (0xe8008017). Re-signée, l'app les scelle.
+        let mut signataire = BundleSigner::new_from_path(&premiere)?;
         signataire.collect_nested_bundles()?;
         signataire.write_signed_bundle(&destination, &reglages)?;
         compresser(&signe, sortie)?;
