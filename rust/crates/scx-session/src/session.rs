@@ -810,28 +810,81 @@ impl Session {
             std::thread::sleep(Duration::from_millis(80));
             d.envoyer(Ordre::Lever(None))
         };
-        let dormait = if self.wda_actif() { self.wda.ecran_eteint().await } else { self.ecran_eteint_coredevice().await == Some(true) };
-        if dormait {
+        // juste après un (re)lancement de la ferme, WDA démarre encore : on l'attend (déverrouillage et captures)
+        if self.wda_actif() {
+            let debut = Instant::now();
+            while !self.wda.pret(Duration::from_secs(2)).await && debut.elapsed() < Duration::from_secs(45) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        // capture par WDA s'il filme, sinon (ou s'il ne répond pas) par CoreDevice
+        let capture = || async {
+            match self.capturer().await {
+                Ok(png) => Ok(png),
+                Err(_) => self.ecran.png().await,
+            }
+        };
+        // écran noir vu par WDA ou par CoreDevice (WDA peut être en pleine relance et répondre faux)
+        let dormait = (self.wda_actif() && self.wda.ecran_eteint().await) || self.ecran_eteint_coredevice().await == Some(true);
+        let deverrouiller = || async {
             if code_iphone().is_empty() {
                 bail!("l'iPhone est verrouillé et son code n'est pas connu de la ferme : déverrouille-le d'abord");
             }
             self.bouton("deverrouiller").await?;
             tokio::time::sleep(Duration::from_millis(1200)).await;
+            Ok(())
+        };
+        if dormait {
+            deverrouiller().await?;
         }
         let r = async {
+            // Raccourcis fermé d'abord : une fiche ou une alerte laissée par un essai précédent n'est plus devant
+            if let Ok(paquet) = crate::outils::chemin_app(&*self.provider, "com.apple.shortcuts").await {
+                if let Ok(n) = d.fermer_app(&paquet).await {
+                    if n > 0 {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                    }
+                }
+            }
             journal("raccourci : fiche iCloud ouverte");
-            d.url("com.apple.shortcuts", lien).await?;
-            // la fiche : un seul grand bouton bleu, en bas
+            if let Err(e) = d.url("com.apple.shortcuts", lien).await {
+                if format!("{e:#}").contains("is not installed") {
+                    bail!("l'app Raccourcis n'est pas sur cet iPhone (supprimée ?) : remets-la depuis l'App Store, puis relance");
+                }
+                // iOS refuse d'ouvrir Raccourcis tant que l'iPhone est verrouillé : déverrouillé, on réessaie une fois
+                if !format!("{e:#}").contains("unlocked") {
+                    return Err(e);
+                }
+                journal("raccourci : iPhone verrouillé, déverrouillage");
+                deverrouiller().await?;
+                d.url("com.apple.shortcuts", lien).await?;
+            }
+            // la fiche : un seul grand bouton bleu, en bas. Touché une fois immobile (la fiche monte puis charge le
+            // raccourci) ; s'il est encore là ensuite, le toucher n'a pas pris : on retouche.
             let debut = Instant::now();
+            let mut avant: Option<(f64, f64)> = None;
+            let mut touches = 0;
             loop {
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                let b = crate::raccourci::boutons_bleus(&self.capturer().await?);
-                if b.len() == 1 && b[0].1 > 0.7 {
-                    journal("raccourci : « Ajouter ce raccourci »");
-                    toucher(b[0])?;
-                    break;
+                let b = crate::raccourci::boutons_bleus(&capture().await?);
+                let bouton = (b.len() == 1 && b[0].1 > 0.7).then(|| b[0]);
+                match (bouton, avant) {
+                    (Some(p), Some(q)) if (p.1 - q.1).abs() < 0.005 => {
+                        if touches == 3 {
+                            bail!("« Ajouter ce raccourci » touché 3 fois sans effet");
+                        }
+                        journal("raccourci : « Ajouter ce raccourci »");
+                        toucher(p)?;
+                        touches += 1;
+                        avant = None;
+                        tokio::time::sleep(Duration::from_millis(1300)).await;
+                        continue;
+                    }
+                    (None, _) if touches > 0 => break,
+                    _ => {}
                 }
-                if debut.elapsed() > Duration::from_secs(20) {
+                avant = bouton;
+                if debut.elapsed() > Duration::from_secs(25) {
                     bail!("la fiche du raccourci ne s'est pas affichée (lien iCloud encore valide ? iPhone sur internet ?)");
                 }
             }
@@ -842,7 +895,7 @@ impl Session {
                 _ = async {
                     loop {
                         tokio::time::sleep(Duration::from_millis(800)).await;
-                        if let Ok(png) = self.capturer().await {
+                        if let Ok(png) = capture().await {
                             let b = crate::raccourci::boutons_bleus(&png);
                             if b.len() >= 2 {
                                 journal("raccourci : accès au presse-papiers, « Toujours autoriser »");
