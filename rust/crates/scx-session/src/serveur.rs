@@ -697,6 +697,19 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
             d.url(bundle, url).await?;
             Ok(ok())
         }
+        // Réglages de connectivité par le raccourci « ios-scrcpy » (Avion, Wi-Fi, données, Bluetooth, économie,
+        // partage, VPN) : aucune app ne peut les basculer, les actions de Raccourcis si
+        "raccourci" => {
+            let cmd = c["commande"].as_str().unwrap_or("");
+            if !crate::raccourci::commande_valide(cmd) {
+                return Ok(erreur(StatusCode::BAD_REQUEST, "commande inconnue"));
+            }
+            s.diffuseur.demander(Demande::Reveil);
+            match crate::raccourci::executer(&s.iphone, &d, cmd).await {
+                Ok(r) => Ok(json_rep(StatusCode::OK, json!({"ok": true, "resultat": r}))),
+                Err(e) => Ok(erreur(StatusCode::CONFLICT, format!("{e:#}"))),
+            }
+        }
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
             let g = match c["nom"].as_str() {

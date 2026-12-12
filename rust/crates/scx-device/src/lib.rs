@@ -217,6 +217,26 @@ impl Iphone {
         Ok(true)
     }
 
+    /// Les processus de l'iPhone tels que les instruments les donnent (toutes les clés), par le tunnel CoreDevice.
+    pub async fn processus_bruts(&self) -> Result<Vec<plist::Dictionary>> {
+        let proxy = CoreDeviceProxy::connect(&*self.provider).await.context("tunnel")?;
+        let port = proxy.tunnel_info().server_rsd_port;
+        let mut tunnel = proxy.create_software_tunnel()?.to_async_handle();
+        let flux = tunnel.connect_to_service_port(port).await.context("port RSD")?;
+        let mut rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
+        for _ in 0..4 {
+            let essai = async {
+                let mut dvt = RemoteServerClient::connect_rsd(&mut tunnel, &mut rsd).await?;
+                let p = DeviceInfoClient::new(&mut dvt).await?.running_processes_raw().await?;
+                anyhow::Ok(p)
+            };
+            if let Ok(Ok(p)) = tokio::time::timeout(Duration::from_secs(3), essai).await {
+                return Ok(p);
+            }
+        }
+        anyhow::bail!("instruments muets")
+    }
+
     /// Les apps XCTest installées (les WDA).
     pub async fn runners_wda(&self) -> Result<Vec<String>> {
         let apps = InstallationProxyClient::connect(&*self.provider).await?.get_apps(Some("User"), None).await?;
