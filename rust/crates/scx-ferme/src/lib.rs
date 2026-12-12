@@ -1236,33 +1236,9 @@ impl Chef {
             _ = tokio::signal::ctrl_c() => {}
             _ = terme.recv() => {}
         }
-        // Un iPhone verrouillé sans session ouverte refuse tous ses services (« device is locked ») : la ferme
-        // relancée (mise à jour) ne pouvait plus le reprendre. On déverrouille les iPhones prêts tant que leur
-        // session tourne ; la nouvelle session les reverrouille dès qu'elle est prête.
-        let prets: Vec<Arc<Telephone>> =
-            self.telephones.lock().unwrap().iter().filter(|t| t.etat.lock().unwrap().etat == "prêt").cloned().collect();
-        if !prets.is_empty() {
-            println!("Arrêt de la ferme : {} iPhone(s) déverrouillé(s) pour la reprise…", prets.len());
-            // déjà ouverts (quelqu'un s'en sert) : rien à faire, ni à refermer à la reprise
-            let mut a_ouvrir = Vec::new();
-            for t in prets {
-                let v = http::appel_session(t.port(), &t.jeton, "/verrouille", None, Duration::from_secs(4)).await.ok();
-                if v.and_then(|v| v.get("verrouille").and_then(|x| x.as_bool())) != Some(false) {
-                    a_ouvrir.push(t);
-                }
-            }
-            let prets = a_ouvrir;
-            // noté sur disque : la ferme relancée sait qu'elle les a ouverts elle-même et les referme
-            // ajoutés à ceux déjà notés (mise à jour depuis une ferme d'avant : le script les a notés)
-            let mut cles: Vec<String> = std::fs::read(self.fichier_reprise()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            cles.extend(prets.iter().map(|t| t.cle.clone()).filter(|c| !cles.contains(c)).collect::<Vec<_>>());
-            let _ = std::fs::write(self.fichier_reprise(), serde_json::to_vec(&cles).unwrap_or_default());
-            let mut taches = tokio::task::JoinSet::new();
-            for t in prets {
-                taches.spawn(async move { t.deverrouiller(true).await });
-            }
-            let _ = tokio::time::timeout(Duration::from_secs(20), taches.join_all()).await;
-        }
+        // Plus de déverrouillage de tous les iPhones prêts à l'arrêt (fait jusqu'en 2.1.11 pour la reprise) : tous
+        // allumés en même temps, des iPhones ouvraient Wallet. Les sessions relancées reprennent des iPhones
+        // verrouillés (vu sur octogw le 2026-12-12 : 8 iPhones verrouillés, WDA réinstallé et relancé sans code).
         println!("Arrêt de la ferme : sessions fermées poliment…");
         self.arret.store(true, Ordering::Relaxed);
         self.arret_signal.notify_waiters();
