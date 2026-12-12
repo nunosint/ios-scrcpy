@@ -1,0 +1,39 @@
+/* App de l'iPhone : la charte de l'app Mac (style.css) telle quelle, et seulement ce qui tient à l'iPhone ici. */
+html, body { background: var(--bg); -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; overscroll-behavior: none; }
+/* pas de barre de titre ni de poignée : la barre latérale démarre sous la zone sûre */
+nav { padding: calc(14px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); }
+main { padding: calc(16px + env(safe-area-inset-top)) calc(22px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) 22px; }
+nav a, #onglets-mobile a { cursor: default; }
+nav a:active { background: #1f1f23; }
+
+/* l'écran de l'iPhone, en portrait : la barre d'onglets en bas (déjà dans style.css sous 760 px) */
+@media (max-width: 760px) {
+  main { padding: calc(10px + env(safe-area-inset-top)) 16px calc(92px + env(safe-area-inset-bottom)) !important; }
+  .entete h1 { font-size: 30px; letter-spacing: -.02em; }
+  .tuiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .tuile .v { font-size: 24px; }
+  .panneau { padding: 14px 16px; }
+  .lignes > div { flex-wrap: nowrap; }
+}
+
+/* détails propres à l'iPhone */
+.tuile .v .petit { font-size: 17px; font-weight: 700; letter-spacing: 0; word-break: break-all; }
+.jauge-ligne { border-top: 0 !important; padding: 0 0 6px !important; }
+.jauge-ligne .jauge { flex: 1; margin: 0; }
+.lignes .d { text-align: right; }
+.interfaces > div > svg { color: var(--muted); }
+.interfaces small { font-variant-numeric: tabular-nums; }
+.panneau p.muet { margin: 10px 0 0; font-size: 13px; line-height: 1.5; }
+.panneau > p.muet:first-of-type { margin: 0 0 12px; }
+.choix-langue { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.choix-langue .btn { padding: 10px 0; }
+.btn.carre { margin-top: 4px; min-height: 46px; }
+.bandeau span:not(.voir) { flex: 1; min-width: 0; }
+.bandeau svg { flex: none; }
+.lignes .pastille { margin-left: 8px; }
+/* changement de page : un léger fondu, comme l'app Mac */
+#page > div { animation: page-entre .18s ease-out; }
+@keyframes page-entre { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.lignes > div > span:first-child { white-space: nowrap; }
+.lignes .d { overflow-wrap: anywhere; }
+.lignes > div > b { white-space: nowrap; }

@@ -85,10 +85,10 @@ export function fauxTauri(reponses = {}) {
   };
 }
 
-/// Toute l'interface (comme index.html) : langue-en.js, langue.js, tutoriels.js, app.js.
+/// Toute l'interface (comme index.html) : langue-en.js, langue.js, tutoriels.js, icones.js, app.js.
 export async function app({ langue = "fr", tauri = fauxTauri(), stock = {} } = {}) {
   const ctx = page({ localStorage: stockage({ "pref:langue": langue, ...stock }), __TAURI__: tauri });
-  for (const f of ["langue-en.js", "langue.js", "tutoriels.js", "app.js"]) ctx.executer(lireUi(f), f);
+  for (const f of ["langue-en.js", "langue.js", "tutoriels.js", "icones.js", "app.js"]) ctx.executer(lireUi(f), f);
   // laisse finir le démarrage (lectures de la ferme, premier rendu)
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
   return ctx;

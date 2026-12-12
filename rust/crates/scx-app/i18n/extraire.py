@@ -73,8 +73,8 @@ for nom in ["app.js", "tutoriels.js", "index.html"]:
         for t in morceaux(x):
             trouves.add(t)
     # attributs HTML statiques de index.html déjà couverts ; texte brut de index.html
-# Messages venus du programme (erreurs, états de la ferme, compte Apple) : chaînes Rust affichées par l'app
-RUST = [ICI.parent / "src", ICI.parent.parent / "scx-ferme" / "src", ICI.parent.parent / "scx-apple" / "src"]
+# Messages venus du programme (erreurs, états de la ferme, compte Apple, pages de l'app de l'iPhone) : chaînes Rust affichées
+RUST = [ICI.parent / "src", ICI.parent.parent / "scx-ferme" / "src", ICI.parent.parent / "scx-apple" / "src", ICI.parent.parent / "scx-iphone" / "src"]
 for dossier in RUST:
     for f in sorted(dossier.rglob("*.rs")):
         src = re.sub(r"^\s*//.*$", "", f.read_text(), flags=re.M)

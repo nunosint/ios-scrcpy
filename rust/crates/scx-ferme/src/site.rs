@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 const INDEX: &str = include_str!("../../scx-app/ui/index.html");
 const FICHIERS: &[(&str, &str, &str)] = &[
     ("app.js", "text/javascript", include_str!("../../scx-app/ui/app.js")),
+    ("icones.js", "text/javascript", include_str!("../../scx-app/ui/icones.js")),
     ("style.css", "text/css", include_str!("../../scx-app/ui/style.css")),
     ("langue.js", "text/javascript", include_str!("../../scx-app/ui/langue.js")),
     ("langue-en.js", "text/javascript", include_str!("../../scx-app/ui/langue-en.js")),

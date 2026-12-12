@@ -18,6 +18,7 @@ pub const PORT_PUBLIC: u16 = 9790;
 const INDEX: &str = include_str!("../ui/index.html");
 const FICHIERS: &[(&str, &str, &str)] = &[
     ("app.js", "text/javascript", include_str!("../ui/app.js")),
+    ("icones.js", "text/javascript", include_str!("../ui/icones.js")),
     ("style.css", "text/css", include_str!("../ui/style.css")),
     ("langue.js", "text/javascript", include_str!("../ui/langue.js")),
     ("langue-en.js", "text/javascript", include_str!("../ui/langue-en.js")),
