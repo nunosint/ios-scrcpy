@@ -1643,12 +1643,53 @@ async function enregistrerWifi(nom, mdp) {
   if (!ok) return toast(erreur || "Aucun serveur à jour pour le Wi-Fi", 8000);
   if (!nom) { toast("Wi-Fi des iPhones retiré (les profils déjà posés restent sur les iPhones)", 6000); return lireFlotte(); }
   // posé tout de suite sur les iPhones prêts ; les autres le reçoivent au démarrage de leur session
-  let lances = 0;
-  for (const t of telephones().filter((t) => t.etat === "prêt")) {
-    try { await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "wifi_installer", params: { forcer: true } }); lances++; } catch { /* session d'avant : au prochain démarrage */ }
-  }
-  toast(`Wi-Fi « ${nom} » réglé sur ${ok} serveur${ok > 1 ? "s" : ""} · profil en cours de pose sur ${lances} iPhone${lances > 1 ? "s" : ""}`, 8000);
+  const lances = [];
+  await Promise.all(telephones().filter((t) => t.etat === "prêt").map(async (t) => {
+    try { await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "wifi_installer", params: { forcer: true } }); lances.push(t); } catch { /* session d'avant : au prochain démarrage */ }
+  }));
+  toast(`Wi-Fi « ${nom} » réglé sur ${ok} serveur${ok > 1 ? "s" : ""} · profil en cours de pose sur ${lances.length} iPhone${lances.length > 1 ? "s" : ""}`, 6000);
+  if (lances.length) suivreWifi(nom, lances);
   await lireFlotte();
+}
+
+// Suivi de la pose du Wi-Fi : une ligne par iPhone, son étape du moment puis le résultat (relu toutes les 2 s)
+function suivreWifi(nom, tels) {
+  const cle = "wifi";
+  document.querySelector(`.panneau-suivi[data-cle="${cle}"]`)?.remove();
+  tels = [...tels].sort((a, b) => (a.machine + a.nom).localeCompare(b.machine + b.nom));
+  const ligne = (t, i) => `<div class="etape-test suivi-actif" data-i="${i}"><span class="h">${esc(t.machine)}</span><span class="nom-etape">${esc(t.nom)}<small>lancement</small></span><span class="res">${ic("relance", "tourne")}</span></div>`;
+  document.body.insertAdjacentHTML("beforeend", `<div class="panneau-tests panneau-suivi" data-cle="${cle}" role="status"><div class="tete-tests">${ic("relance", "tourne")}<b>Wi-Fi « ${esc(nom)} » · ${tels.length} iPhone${tels.length > 1 ? "s" : ""}</b><span class="chrono">0 s</span><button class="fermer-tests" title="Fermer">${ic("croix")}</button></div><div class="lignes-suivi">${tels.map(ligne).join("")}</div></div>`);
+  const p = document.querySelector(`.panneau-suivi[data-cle="${cle}"]`), debut = Date.now();
+  p.querySelector(".fermer-tests").onclick = () => fermerPanneauTests(p);
+  const fini = new Array(tels.length).fill(null);
+  const poser = (i, etatLigne, texte) => {
+    const l = p.querySelector(`[data-i="${i}"]`);
+    l.querySelector("small").textContent = texte;
+    if (!etatLigne) return;
+    l.classList.remove("suivi-actif"); l.classList.add(etatLigne);
+    l.querySelector(".res").innerHTML = ic(etatLigne === "ok" ? "coche" : "croix");
+  };
+  const tour = async () => {
+    if (!p.isConnected) return;
+    p.querySelector(".chrono").textContent = Math.round((Date.now() - debut) / 1000) + " s";
+    await Promise.all(tels.map(async (t, i) => {
+      if (fini[i] !== null) return;
+      let r;
+      try { r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "wifi_etat", params: {} }); } catch { return; }
+      if (r.en_cours) return poser(i, "", r.etape || "en cours");
+      if (r.dernier) { fini[i] = r.dernier.ok; poser(i, r.dernier.ok ? "ok" : "bad", r.dernier.texte.replace(/^Wi-Fi .*? (pas posé : |: )/, "")); }
+    }));
+    const restants = fini.filter((x) => x === null).length;
+    if (!restants || Date.now() - debut > 200000) {
+      const bons = fini.filter((x) => x === true).length;
+      p.querySelector(".tete-tests svg").outerHTML = ic(bons === tels.length ? "coche" : "alerte");
+      p.classList.add(bons === tels.length ? "reussi" : "echec");
+      p.querySelector(".tete-tests b").textContent = `Wi-Fi « ${nom} » : posé sur ${bons}/${tels.length}${restants ? ` · ${restants} sans réponse` : ""}`;
+      return;
+    }
+    setTimeout(tour, 2000);
+  };
+  setTimeout(tour, 800);
 }
 
 async function enregistrerRaccourci(lien) {
