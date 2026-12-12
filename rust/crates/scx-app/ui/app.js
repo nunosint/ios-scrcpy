@@ -1190,6 +1190,7 @@ function htmlConnectivite(c) {
   const actions = `<div class="agir"><div class="muet">Agir, par le raccourci « ios-scrcpy » de l'iPhone</div>
     ${agir.map(([r, n]) => `<div class="ligne-agir"><span>${n}</span>${bouton(r + "-oui", "Activer")}${bouton(r + "-non", "Couper")}</div>`).join("")}
     <div class="ligne-agir"><span>VPN</span>${bouton("vpn-connecter", "Connecter")}${bouton("vpn-deconnecter", "Déconnecter")}</div>
+    <div class="ligne-agir"><span class="muet">Pas encore sur cet iPhone ?</span><button class="mini" data-outil="raccourci_installer" ${c.agit ? "disabled" : ""}>Installer le raccourci</button></div>
     ${c.agi ? `<p class="${c.agi.ok ? "muet" : "bad-t"}">${esc(c.agi.texte)}</p>` : ""}</div>`;
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>${actions}
     <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
@@ -1316,6 +1317,16 @@ async function lancerOutil(t, k, extra = {}) {
     return;
   }
   // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
+  // fiche iCloud du raccourci ouverte sur l'iPhone : « Ajouter » se touche dans la vue de l'iPhone
+  if (k === "raccourci_installer") {
+    const c = o.connect || (o.connect = {});
+    try {
+      await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "ouvrir_url", params: { url: RACCOURCI_ICLOUD, bundle: "com.apple.shortcuts" } });
+      c.agi = { ok: true, texte: "Fiche du raccourci ouverte sur l'iPhone : touche « Ajouter ce raccourci ». Au premier essai, iOS demande l'accès au presse-papiers : « Toujours autoriser »." };
+    } catch (err) { c.agi = { ok: false, texte: String(err).replace(/^Error: /, "") }; }
+    rendre();
+    return;
+  }
   // un réglage basculé par le raccourci ; la relecture en direct montre l'effet
   if (k === "raccourci") {
     const c = o.connect || (o.connect = {});
@@ -3511,6 +3522,8 @@ setInterval(() => etat.vue === "apple" && lireApple(false), 10000);
 setInterval(() => etat.vue === "tel" && lireInfos(), 60000);
 // Connectivité en direct : relue toutes les CONNECT_PAS ms tant que son panneau est ouvert sur la fiche affichée
 const CONNECT_PAS = 2000;
+// raccourci « ios-scrcpy » (crates/scx-session/raccourci) partagé par iCloud
+const RACCOURCI_ICLOUD = "https://www.icloud.com/shortcuts/9543fd5872ce42d8adbcb14601473f9b";
 setInterval(() => {
   if (etat.vue !== "tel" || document.hidden) return;
   const t = trouverTel(etat.machine, etat.tel), o = t && etat.boites[t.machine + "/" + t.nom];

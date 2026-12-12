@@ -1174,5 +1174,8 @@
  "Connecter": "Connect",
  "Déconnecter": "Disconnect",
  "Agir, par le raccourci « ios-scrcpy » de l'iPhone": "Act, through the iPhone's “ios-scrcpy” shortcut",
- "Fait : {0} ({1})": "Done: {0} ({1})"
+ "Fait : {0} ({1})": "Done: {0} ({1})",
+ "Pas encore sur cet iPhone ?": "Not on this iPhone yet?",
+ "Installer le raccourci": "Install the shortcut",
+ "Fiche du raccourci ouverte sur l'iPhone : touche « Ajouter ce raccourci ». Au premier essai, iOS demande l'accès au presse-papiers : « Toujours autoriser ».": "The shortcut's page is open on the iPhone: tap “Add Shortcut”. On the first run, iOS asks for clipboard access: “Always Allow”."
 }
