@@ -170,6 +170,27 @@ le jeton de la session de l'iPhone dans la ferme de cette machine) :
 
 Sans ffmpeg, `scx enregistrer --brut` écrit le flux H.264 tel quel (Annex B, lisible par ffplay ou VLC).
 
+### Connectivité et réglages d'un iPhone
+
+La fiche d'un iPhone a un panneau **Connectivité**, relu toutes les 2 s tant qu'il est ouvert, sans rien ouvrir
+sur l'iPhone : réseau utilisé (Wi-Fi ou cellulaire), adresses, VPN, proxy, partage de connexion, radio cellulaire,
+batterie, état thermique. C'est WDA qui le lit (route `/wda/scx/etat`, opération `connectivite` de `/outil`).
+
+Pour **agir** (mode Avion, Wi-Fi, données cellulaires, Bluetooth, économie d'énergie, partage de connexion, VPN),
+iOS ne laisse aucune app basculer ces réglages ; Raccourcis, si. Le raccourci « ios-scrcpy » (bouton « Installer le
+raccourci » du panneau) est lancé par CoreDevice et répond par le presse-papiers, que la session rend tel qu'il
+était (opération `raccourci`, 2 à 5 s). Il marche aussi sur un iPhone pas signé ; un iPhone endormi est
+déverrouillé puis rendormi.
+
+### WDA d'ios-scrcpy
+
+L'app « ios-scrcpy » installée sur l'iPhone est un WebDriverAgent modifié : sa route de connectivité, et il ne
+touche plus à la correction automatique ni à la prédiction du clavier. Les modifications sont dans
+`rust/wda/fork.patch`, `rust/wda/construire.sh` le recompile (Xcode) depuis Appium. Le serveur le signe avec le
+compte Apple et le remplace sur les iPhones à leur prochain lancement de WDA : un nouveau WDA refusé par iOS laisse
+l'ancien en place. Réglage par ferme « Mettre à jour WDA sur les iPhones » ; coupé, clic droit sur l'iPhone ›
+« Mettre à jour WDA ».
+
 ### Où en est la V2
 
 | Fait | Reste à faire |
@@ -207,5 +228,5 @@ Relevé détaillé dans [docs/v1.md](docs/v1.md#ce-que-voient-les-apps-de-liphon
 - V1 (`ios_scrcpy.py`, `capture/`, `detecteur/`) : GPL-3.0-or-later, voir `LICENSE` ; elle utilise
   [pymobiledevice3](https://github.com/doronz88/pymobiledevice3), sous cette licence.
 - V2 (`rust/`) : MIT, voir `rust/LICENSE`. Les bibliothèques de `rust/vendor/` gardent leur licence (MIT).
-- L'app téléchargeable contient [WebDriverAgent](https://github.com/appium/WebDriverAgent) (licence BSD-3-Clause)
-  compilé sans signature, que l'app signe avec ton compte Apple.
+- L'app téléchargeable contient [WebDriverAgent](https://github.com/appium/WebDriverAgent) (licence BSD-3-Clause),
+  modifié (`rust/wda/fork.patch`) et compilé sans signature, que l'app signe avec ton compte Apple.
