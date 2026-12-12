@@ -19,6 +19,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Installation du raccourci en cours (une à la fois par session), et son dernier résultat (réussi, texte)
+static RACCOURCI_EN_COURS: AtomicBool = AtomicBool::new(false);
+static RACCOURCI_FIN: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::new(None);
 use std::time::{Duration, Instant};
 
 /// Comme argparse dans la session Python : une option répétée prend sa dernière valeur (la ferme ajoute toujours
@@ -773,7 +777,6 @@ impl Session {
     /// presse-papiers) est touché. Repérés sur des captures, touchés au doigt HID : ni WDA ni signature. Lancé à
     /// part (jusqu'à une minute) ; noté par iPhone, pas refait sauf `forcer`.
     pub fn installer_raccourci(self: &Arc<Self>, forcer: bool) -> Result<&'static str> {
-        static EN_COURS: AtomicBool = AtomicBool::new(false);
         let lien = crate::raccourci::lien_ferme()
             .ok_or_else(|| anyhow!("pas de lien de raccourci sur ce serveur : crée le tien dans l'app (Paramètres › Raccourci « ios-scrcpy »)"))?;
         let cle = format!("raccourci:{}", self.o.udid);
@@ -781,7 +784,7 @@ impl Session {
             return Ok("Raccourci déjà installé sur cet iPhone");
         }
         self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
-        if EN_COURS.swap(true, Ordering::SeqCst) {
+        if RACCOURCI_EN_COURS.swap(true, Ordering::SeqCst) {
             return Ok("Installation du raccourci déjà en cours");
         }
         let s = self.clone();
@@ -798,9 +801,25 @@ impl Session {
             };
             journal(&texte);
             s.diffuseur.annoncer(&texte, 0);
-            EN_COURS.store(false, Ordering::SeqCst);
+            *RACCOURCI_FIN.lock().unwrap() = Some((r.is_ok(), texte));
+            RACCOURCI_EN_COURS.store(false, Ordering::SeqCst);
         });
+        *RACCOURCI_FIN.lock().unwrap() = None;
         Ok("Installation du raccourci lancée : l'iPhone affiche l'avancement")
+    }
+
+    /// Où en est le raccourci sur cet iPhone : installé (noté avec le lien actuel de la ferme), installation en
+    /// cours, et le résultat de la dernière installation de cette session. L'app le relit jusqu'à la fin.
+    pub fn etat_raccourci(&self) -> serde_json::Value {
+        let lien = crate::raccourci::lien_ferme();
+        let installe = lien.as_deref().is_some_and(|l| crate::memoire::lire(&format!("raccourci:{}", self.o.udid)).as_str() == Some(l));
+        let fin = RACCOURCI_FIN.lock().unwrap().clone();
+        json!({
+            "lien": lien.is_some(),
+            "installe": installe,
+            "en_cours": RACCOURCI_EN_COURS.load(Ordering::SeqCst),
+            "dernier": fin.map(|(ok, texte)| json!({"ok": ok, "texte": texte})),
+        })
     }
 
     async fn installer_raccourci_une_fois(&self, lien: &str) -> Result<()> {

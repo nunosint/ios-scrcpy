@@ -195,10 +195,26 @@ pub fn signer_ipa(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u
 
 /// Les UDID du profil embarqué dans une IPA (les iPhones sur lesquels elle s'installe).
 pub fn iphones_du_profil_ipa(ipa: &Path) -> Result<Vec<String>> {
+    Ok(infos_profil_ipa(ipa)?.iphones)
+}
+
+/// Le profil embarqué dans une IPA : iPhones couverts, fin de validité (secondes Unix) et équipe.
+pub struct InfosProfil {
+    pub iphones: Vec<String>,
+    pub expire: Option<i64>,
+    pub equipe: Option<String>,
+}
+
+pub fn infos_profil_ipa(ipa: &Path) -> Result<InfosProfil> {
     let infos = plist_du_profil(&profil_embarque(ipa)?)?;
-    Ok(infos
+    let iphones = infos
         .get("ProvisionedDevices")
         .and_then(|d| d.as_array())
         .map(|d| d.iter().filter_map(|u| u.as_string().map(str::to_owned)).collect())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    let expire = infos.get("ExpirationDate").and_then(|d| d.as_date()).and_then(|d| {
+        std::time::SystemTime::from(d).duration_since(std::time::UNIX_EPOCH).ok().map(|x| x.as_secs() as i64)
+    });
+    let equipe = infos.get("TeamName").and_then(|v| v.as_string()).map(str::to_owned);
+    Ok(InfosProfil { iphones, expire, equipe })
 }

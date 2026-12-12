@@ -716,6 +716,7 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
         }
         // raccourci « ios-scrcpy » installé depuis le lien iCloud de l'utilisateur : lancé à part
         "raccourci_installer" => Ok(ok_msg(s.installer_raccourci(c["forcer"].as_bool() == Some(true))?)),
+        "raccourci_etat" => Ok(json_rep(StatusCode::OK, s.etat_raccourci())),
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
             let g = match c["nom"].as_str() {

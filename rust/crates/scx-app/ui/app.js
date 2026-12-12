@@ -1018,7 +1018,18 @@ function droiteTel(t) {
   const tourne = (g) => (etat.occupe[cle + g] ? ic("relance", "tourne") : "");
   // Prêt : rien à dire (le délai de verrouillage se règle dans Paramètres) ; sinon l'étape en cours
   const statut = !pret ? `<div class="statut">${esc(t.message || libelle(t))}</div>` : "";
-  const tuile = (l, val, cls = "") => `<div class="tuile"><div class="l">${l}</div><div class="v ${cls}">${val}</div></div>`;
+  const tuile = (l, val, cls = "", titre = "") => `<div class="tuile"${titre ? ` title="${esc(titre)}"` : ""}><div class="l">${l}</div><div class="v ${cls}">${val}</div></div>`;
+  // WDA signé pour cet iPhone : jusqu'à quand le profil de la ferme le couvre (orange à moins de 7 jours)
+  const tuileSignature = (t) => {
+    const p = etat.flotte.find((x) => x.machine === t.machine)?.ferme?.profil_wda;
+    if (t.signature_en_cours) return tuile("Signature WDA", "en cours", "warn", "Inscription chez Apple puis WDA re-signé");
+    if (t.signe === false) return tuile("Signature WDA", "non signé", "bad", "Le profil de WDA de ce serveur ne couvre pas cet iPhone");
+    if (t.signe !== true || !p?.expire) return tuile("Signature WDA", "—");
+    const fin = new Date(p.expire * 1000), jours = Math.floor((fin - Date.now()) / 86400000);
+    const titre = `Profil ${p.equipe ? "de l'équipe " + p.equipe + " " : ""}valable jusqu'au ${fin.toLocaleDateString("fr-FR")} · ${p.iphones} iPhone(s) couverts`;
+    if (jours < 0) return tuile("Signature WDA", "expirée", "bad", titre);
+    return tuile("Signature WDA", jours < 60 ? `${jours} j` : fin.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "2-digit" }), jours < 7 ? "warn" : "", titre);
+  };
   const ligneTest = (nom, r, d) => `<div class="test"><span class="coche ${r ? (r.ok ? "ok" : "bad") : ""}">${r ? ic(r.ok ? "coche" : "croix") : ""}</span>${nom}<span class="d">${r ? esc(d(r)) : "—"}</span></div>`;
   const journal = (machinesOk().find((x) => x.machine === t.machine)?.ferme.journal || [])
     .filter((l) => l.tel === t.nom || cleDe(l.tel) === cleDe(t.udid)).slice(-80).reverse();
@@ -1045,11 +1056,12 @@ function droiteTel(t) {
   else corps = `<div class="t">${ic("horloge")}Journal de la ferme<span class="droite bascule-journal"><button data-journal-vue="iphone">En direct</button><button class="actif">Ferme</button></span></div>
     <div class="journal selectionnable">${journal.length ? journal.map((l) => `<div><span class="h">${esc(l.heure.slice(11, 19))}</span>${esc(l.cause)}${l.suite ? ` <span class="h">(${esc(l.suite)})</span>` : ""}</div>`).join("") : `<div class="muet">Rien pour l'instant.</div>`}</div>`;
   return `${statut}
-    <div class="tuiles quatre">
+    <div class="tuiles quatre cinq">
       ${m.temperature != null ? tuile("Température", Math.round(m.temperature) + "°", m.temperature >= 40 ? "bad" : "") : tuile("Cycles", m.cycles ?? "—")}
       ${tuile("Batterie", m.batterie != null ? m.batterie + " %" : "—", m.batterie != null && m.batterie < 20 ? "bad" : "")}
       ${tuile("Santé", m.sante != null ? m.sante + " %" : "—", m.sante != null && m.sante < 80 ? "warn" : "")}
       ${tuile("Stockage libre", inf.stockage_libre_go != null ? Math.round(inf.stockage_libre_go) + " Go" : "—")}
+      ${tuileSignature(t)}
     </div>
     <div class="onglets-tel">${ONGLETS_TEL.map(([k, icone, texte]) => `<button class="${k === onglet ? "actif" : ""}" data-onglet-tel="${k}">${ic(icone)}${texte.replace(" installées", `<span class="sauf-mobile"> installées</span>`)}</button>`).join("")}</div>
     <div class="corps-tel ${["outils", "tests"].includes(onglet) ? "" : "panneau"}" data-onglet="${onglet}">${corps}</div>`;
@@ -1189,13 +1201,35 @@ function htmlConnectivite(c) {
   const neuf = (k) => maintenant - c.vues[k].depuis < 4000 ? ` class="change"` : "";
   const age = Math.max(0, Math.round((maintenant - c.quand) / 1000));
   const lu = age < 3 ? "à l'instant" : `il y a ${age} s`;
-  // Agir : par le raccourci « ios-scrcpy » de l'iPhone (aucune app ne peut basculer ces réglages)
-  const agir = [["avion", "Mode Avion"], ["wifi", "Wi-Fi"], ["donnees", "Données cellulaires"], ["bluetooth", "Bluetooth"], ["economie", "Économie d'énergie"], ["partage", "Partage de connexion"]];
-  const bouton = (cmd, texte) => `<button class="mini${c.agit === cmd ? " occupe" : ""}" data-outil="raccourci" data-cmd="${cmd}" ${c.agit ? "disabled" : ""}>${texte}</button>`;
+  // Agir : par le raccourci « ios-scrcpy » de l'iPhone (aucune app ne peut basculer ces réglages). Un interrupteur
+  // par réglage, comme dans iOS : l'état lu par WDA quand il le dit, sinon le dernier demandé, sinon inconnu (gris).
+  const lus = {
+    avion: radios.length ? false : null,
+    wifi: ipv4 || res.par === "wifi" ? true : null,
+    donnees: res.par === "cellulaire" ? true : null,
+    bluetooth: null,
+    economie: e.economie_energie == null ? null : !!e.economie_energie,
+    partage: e.partage_connexion == null ? null : !!e.partage_connexion,
+    vpn: vpn.actif == null ? null : !!vpn.actif,
+  };
+  c.voulus ||= {};
+  const agir = [["avion", "Mode Avion"], ["wifi", "Wi-Fi"], ["donnees", "Données cellulaires"], ["bluetooth", "Bluetooth"], ["economie", "Économie d'énergie"], ["partage", "Partage de connexion"], ["vpn", "VPN"]];
+  const cmdDe = (r, on) => r === "vpn" ? (on ? "vpn-connecter" : "vpn-deconnecter") : `${r}-${on ? "oui" : "non"}`;
+  const inter = (r, n) => {
+    const v = lus[r] ?? c.voulus[r] ?? null;
+    const occupe = c.agit && c.agit.startsWith(r === "vpn" ? "vpn-" : r + "-");
+    return `<div class="ligne-agir"><span>${n}</span><button class="interrupteur${v ? " on" : ""}${v == null ? " inconnu" : ""}${occupe ? " occupe" : ""}" data-outil="raccourci" data-cmd="${cmdDe(r, !v)}" ${c.agit || rc.installe === false ? "disabled" : ""} title="${v == null ? "État pas lisible : touche pour activer" : v ? "Touche pour couper" : "Touche pour activer"}"><i></i></button></div>`;
+  };
+  // le raccourci lui-même : installé ou non sur cet iPhone, suivi jusqu'au bout pendant l'installation
+  const rc = c.raccourci || {};
+  const ligneRaccourci = rc.en_cours
+    ? `<div class="ligne-agir"><span class="muet">${ic("relance", "tourne")} Installation du raccourci : l'iPhone affiche l'avancement</span></div>`
+    : rc.installe
+      ? `<div class="ligne-agir"><span class="ok-t">${ic("coche")} Raccourci « ios-scrcpy » installé</span><button class="mini" data-outil="raccourci_installer" data-cmd="forcer" ${c.agit ? "disabled" : ""}>Réinstaller</button></div>`
+      : `<div class="ligne-agir"><span class="muet">${rc.lien === false ? "Pas de lien de raccourci sur ce serveur (Paramètres › Raccourci)" : "Raccourci pas encore sur cet iPhone"}</span><button class="mini bleu" data-outil="raccourci_installer" ${c.agit || rc.lien === false ? "disabled" : ""}>Installer le raccourci</button></div>`;
   const actions = `<div class="agir"><div class="muet">Agir, par le raccourci « ios-scrcpy » de l'iPhone</div>
-    ${agir.map(([r, n]) => `<div class="ligne-agir"><span>${n}</span>${bouton(r + "-oui", "Activer")}${bouton(r + "-non", "Couper")}</div>`).join("")}
-    <div class="ligne-agir"><span>VPN</span>${bouton("vpn-connecter", "Connecter")}${bouton("vpn-deconnecter", "Déconnecter")}</div>
-    <div class="ligne-agir"><span class="muet">Pas encore sur cet iPhone ?</span><button class="mini" data-outil="raccourci_installer" ${c.agit ? "disabled" : ""}>Installer le raccourci</button></div>
+    ${agir.map(([r, n]) => inter(r, n)).join("")}
+    ${ligneRaccourci}
     ${c.agi ? `<p class="${c.agi.ok ? "muet" : "bad-t"}">${esc(c.agi.texte)}</p>` : ""}</div>`;
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>${actions}
     <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
@@ -1313,6 +1347,26 @@ function blocApps(t, lancer) {
   return `<div class="t">${ic("apps")}Apps installées<span class="droite">${o.apps ? liste.length + " apps" : ""}</span></div>${cherche}
     <div class="zone-liste liste-apps">${o.apps ? (vues.length ? vues.map(ligne).join("") : `<div class="muet">Aucune app</div>`) : attente}</div>`;
 }
+// Le raccourci de l'iPhone : installé ou non, relu toutes les 2 s tant qu'une installation tourne (90 s au plus)
+async function suivreRaccourci(t, o) {
+  if (o.suitRaccourci) return;
+  o.suitRaccourci = true;
+  try {
+    for (let i = 0; i < 60; i++) {
+      let r;
+      try { r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci_etat", params: {} }); }
+      catch { break; } // session d'avant cette version : on garde l'affichage tel quel
+      const c = o.connect || (o.connect = {});
+      const avant = c.raccourci?.en_cours;
+      c.raccourci = r;
+      if (avant && !r.en_cours && r.dernier && !r.dernier.ok) c.agi = { ok: false, texte: r.dernier.texte };
+      if (o.panneau === "connectivite") rendre();
+      if (!r.en_cours) break;
+      await new Promise((f) => setTimeout(f, 2000));
+    }
+  } finally { o.suitRaccourci = false; }
+}
+
 async function lancerOutil(t, k, extra = {}) {
   const cle = t.machine + "/" + t.nom, o = (etat.boites[cle] ||= { filtre: "", ouvert: false });
   if (k === "position" || k === "taper" || k === "connectivite") {
@@ -1326,10 +1380,13 @@ async function lancerOutil(t, k, extra = {}) {
   if (k === "raccourci_installer") {
     const c = o.connect || (o.connect = {});
     try {
-      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci_installer", params: {} });
-      c.agi = { ok: true, texte: r.message || "Installation du raccourci lancée" };
+      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci_installer", params: extra.cmd === "forcer" ? { forcer: true } : {} });
+      c.agi = null;
+      if (/déjà installé/.test(r.message || "")) c.agi = { ok: true, texte: r.message };
+      else c.raccourci = { ...(c.raccourci || {}), en_cours: true };
     } catch (err) { c.agi = { ok: false, texte: String(err).replace(/^Error: /, "") }; }
     rendre();
+    suivreRaccourci(t, o);
     return;
   }
   // un réglage basculé par le raccourci ; la relecture en direct montre l'effet
@@ -1337,10 +1394,11 @@ async function lancerOutil(t, k, extra = {}) {
     const c = o.connect || (o.connect = {});
     if (c.agit) return;
     c.agit = extra.cmd; c.agi = null; rendre();
+    const [reglage, sens] = extra.cmd.split("-");
     try {
       await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "raccourci", params: { commande: extra.cmd } });
-      (o.connect ||= {}).agi = { ok: true, texte: `Fait : ${extra.cmd} (${new Date().toLocaleTimeString().slice(0, 5)})` };
-    } catch (err) { (o.connect ||= {}).agi = { ok: false, texte: String(err).replace(/^Error: /, "") }; }
+      (o.connect.voulus ||= {})[reglage] = sens === "oui" || sens === "connecter";
+    } catch (err) { o.connect.agi = { ok: false, texte: String(err).replace(/^Error: /, "") }; }
     o.connect.agit = null; rendre();
     return;
   }
@@ -1352,7 +1410,8 @@ async function lancerOutil(t, k, extra = {}) {
     else { o.connect = { lecture: true }; rendre(); }
     try {
       const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "connectivite", params: {} });
-      o.connect = { etat: r.etat, quand: Date.now(), vues: o.connect?.vues, agit: o.connect?.agit, agi: o.connect?.agi };
+      o.connect = { etat: r.etat, quand: Date.now(), vues: o.connect?.vues, agit: o.connect?.agit, agi: o.connect?.agi, voulus: o.connect?.voulus, raccourci: o.connect?.raccourci };
+      if (!o.connect.raccourci) suivreRaccourci(t, o);
     } catch (err) {
       const m = String(err).replace(/^Error: /, "");
       // une relecture ratée garde les dernières valeurs, avec l'erreur en dessous
