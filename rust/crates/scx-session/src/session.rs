@@ -817,7 +817,22 @@ impl Session {
 
     /// WDA arrêté (app quittée sur l'iPhone, XCTest tué par iOS) : relancé, puis le doigt refait.
     pub async fn relancer_wda(&self) -> Result<()> {
+        // une relance réussie il y a moins de 20 s, WDA qui répond : celle-ci attendait son tour (WDA muet pendant
+        // une mise à jour) et tuerait le WDA tout neuf
+        static DERNIERE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
         let _r = self.relance.lock().await;
+        if DERNIERE.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(20)) && self.wda.pret(Duration::from_secs(2)).await {
+            journal("WDA vient d'être relancé et répond : pas de nouvelle relance");
+            return Ok(());
+        }
+        let r = self.relancer_wda_sous_verrou().await;
+        if r.is_ok() {
+            *DERNIERE.lock().unwrap() = Some(Instant::now());
+        }
+        r
+    }
+
+    async fn relancer_wda_sous_verrou(&self) -> Result<()> {
         if let Some(h) = self.runner.lock().await.take() {
             h.abort();
         }
