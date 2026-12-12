@@ -1173,9 +1173,19 @@ function htmlConnectivite(c) {
     ["Économie d'énergie", oui(e.economie_energie)],
     ["État thermique", { normal: "normal", tiede: "tiède", chaud: "chaud", critique: "critique" }[e.thermique] || "?"],
   ];
-  return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    <div class="lieux"><button class="btn" data-outil="connectivite_lire">${ic("relance")}Relire</button></div>
-    <p class="muet">Lu par WDA à ${new Date(c.quand).toLocaleTimeString().slice(0, 5)}, sans rien ouvrir sur l'iPhone.</p></div>`;
+  // en direct : une valeur qui vient de changer s'allume quelques secondes
+  const maintenant = Date.now();
+  c.vues ||= {};
+  for (const [k, v] of lignes) {
+    const vu = c.vues[k];
+    if (!vu) c.vues[k] = { v, depuis: 0 };
+    else if (vu.v !== v) c.vues[k] = { v, depuis: maintenant };
+  }
+  const neuf = (k) => maintenant - c.vues[k].depuis < 4000 ? ` class="change"` : "";
+  const age = Math.max(0, Math.round((maintenant - c.quand) / 1000));
+  const lu = age < 3 ? "à l'instant" : `il y a ${age} s`;
+  return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>
+    <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
 }
 function blocOutils(t) {
   const cle = t.machine + "/" + t.nom, pret = t.etat === "prêt";
@@ -1299,14 +1309,21 @@ async function lancerOutil(t, k, extra = {}) {
     return;
   }
   // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
+  // relue en direct (CONNECT_PAS) tant que le panneau est ouvert : les valeurs restent affichées pendant la relecture
   if (k === "connectivite_lire") {
-    if (o.connect?.lecture) return;
-    o.connect = { ...(o.connect || {}), lecture: true }; rendre();
+    if (o.connect?.lecture || o.connect?.encours) return;
+    const relecture = !!o.connect?.etat;
+    if (relecture) o.connect.encours = true;
+    else { o.connect = { lecture: true }; rendre(); }
     try {
       const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "connectivite", params: {} });
-      o.connect = { etat: r.etat, quand: Date.now() };
-    } catch (err) { o.connect = { erreur: String(err).replace(/^Error: /, "") }; }
-    rendre();
+      o.connect = { etat: r.etat, quand: Date.now(), vues: o.connect?.vues };
+    } catch (err) {
+      const m = String(err).replace(/^Error: /, "");
+      // une relecture ratée garde les dernières valeurs, avec l'erreur en dessous
+      o.connect = relecture ? { ...o.connect, encours: false, panne: m } : { erreur: m };
+    }
+    if (o.panneau === "connectivite") rendre();
     return;
   }
   if (k === "redemarrer" && !(await confirmer({ titre: `Redémarrer ${t.nom} ?`, texte: "L'iPhone s'éteint puis se rallume (1 à 2 min). Après un redémarrage, il faut le déverrouiller une fois à la main avant que la session reparte.", bouton: "Redémarrer", danger: true }))) return;
@@ -3473,6 +3490,14 @@ setInterval(rafraichirVignettes, 1500);
 setInterval(majComptes, 1000);
 setInterval(() => etat.vue === "apple" && lireApple(false), 10000);
 setInterval(() => etat.vue === "tel" && lireInfos(), 60000);
+// Connectivité en direct : relue toutes les CONNECT_PAS ms tant que son panneau est ouvert sur la fiche affichée
+const CONNECT_PAS = 2000;
+setInterval(() => {
+  if (etat.vue !== "tel" || document.hidden) return;
+  const t = trouverTel(etat.machine, etat.tel), o = t && etat.boites[t.machine + "/" + t.nom];
+  if (!t || t.etat !== "prêt" || o?.panneau !== "connectivite" || o.connect?.erreur) return;
+  lancerOutil(t, "connectivite_lire");
+}, CONNECT_PAS);
 
 // ---- barre latérale redimensionnable : glisser la séparation (en dessous de 120 px : icônes seules)
 (() => {
