@@ -1021,7 +1021,8 @@ function droiteTel(t) {
   const tourne = (g) => (etat.occupe[cle + g] ? ic("relance", "tourne") : "");
   // Prêt : rien à dire (le délai de verrouillage se règle dans Paramètres) ; sinon l'étape en cours
   const statut = !pret ? `<div class="statut">${esc(t.message || libelle(t))}</div>` : "";
-  const tuile = (l, val, cls = "", titre = "") => `<div class="tuile"${titre ? ` title="${esc(titre)}"` : ""}><div class="l">${l}</div><div class="v ${cls}">${val}</div></div>`;
+  // valeur longue (« chez Apple », « 12/12/27 ») : plus petite quand les cinq tuiles sont serrées
+  const tuile = (l, val, cls = "", titre = "") => `<div class="tuile"${titre ? ` title="${esc(titre)}"` : ""}><div class="l">${l}</div><div class="v ${cls}${String(val).length > 6 ? " long" : ""}">${val}</div></div>`;
   // WDA signé pour cet iPhone : jusqu'à quand le profil de la ferme le couvre (orange à moins de 7 jours)
   const tuileSignature = (t) => {
     const p = etat.flotte.find((x) => x.machine === t.machine)?.ferme?.profil_wda;
@@ -1171,8 +1172,8 @@ const LIEUX = [["Paris", 48.8566, 2.3522], ["Lyon", 45.764, 4.8357], ["Marseille
 // Connectivité : lue par WDA (route du fork), quel que soit le mode vidéo ; rien ne s'ouvre sur l'iPhone
 const RADIOS = { NRNSA: "5G (NSA)", NR: "5G", LTE: "4G", WCDMA: "3G", HSDPA: "3G+", HSUPA: "3G+", CDMA1x: "2G", CDMAEVDORev0: "3G", CDMAEVDORevA: "3G", CDMAEVDORevB: "3G", eHRPD: "3G", Edge: "2G (EDGE)", GPRS: "2G" };
 function htmlConnectivite(c) {
-  if (!c || c.lecture) return `<div class="sous-outil"><p class="muet">${ic("relance", "tourne")} Lecture par WDA…</p></div>`;
-  if (c.erreur) {
+  if (!c?.sansWda && (!c || c.lecture)) return `<div class="sous-outil"><p class="muet">${ic("relance", "tourne")} Lecture par WDA…</p></div>`;
+  if (c.erreur && !c.sansWda) {
     return `<div class="sous-outil"><p class="bad-t">${esc(c.erreur)}</p>
       <div class="lieux"><button class="btn" data-outil="connectivite_lire">Réessayer</button></div></div>`;
   }
@@ -1182,7 +1183,7 @@ function htmlConnectivite(c) {
   const radios = Object.values(cell.radios || {}).map((x) => RADIOS[x] || x);
   const proxy = [px.http && "HTTP " + px.http, px.https && "HTTPS " + px.https, px.pac && "PAC " + px.pac].filter(Boolean).join(" · ") || "aucun";
   const wifi = (e.interfaces || {}).en0 || [], ipv4 = wifi.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
-  const lignes = [
+  const lignes = c.sansWda ? [] : [
     ["Connexion", res.etat === "connecte" ? `${par}${res.couteux ? " · facturée" : ""}${res.econome ? " · économie de données" : ""}` : res.etat === "aucun" ? "aucune" : esc(res.etat || "?")],
     ["Cellulaire", radios.length ? radios.map((x, i) => (radios.length > 1 ? `Ligne ${i + 1} : ` : "") + esc(x)).join(" · ") : "aucune ligne"],
     ["VPN", vpn.actif ? `actif${(vpn.interfaces || []).length ? ` (${esc(vpn.interfaces.join(", "))})` : ""}${vpn.tout_le_trafic ? " · tout le trafic" : ""}` : "non"],
@@ -1242,6 +1243,7 @@ function htmlConnectivite(c) {
     ${ligneRaccourci}
     ${ligneWifi}
     ${c.agi ? `<p class="${c.agi.ok ? "muet" : "bad-t"}">${esc(c.agi.texte)}</p>` : ""}</div>`;
+  if (c.sansWda) return `<div class="sous-outil connectivite">${actions}</div>${c.sansWda}`;
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>${actions}
     <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
 }
@@ -1250,7 +1252,7 @@ function htmlSansWda(t, quoi) {
   const suite = t.signature_en_cours
     ? `Apple traite son inscription : WDA sera re-signé avec lui ensuite, tout seul.${t.signature?.texte ? ` <span class="muet">(${esc(t.signature.texte)})</span>` : ""}`
     : `Signe-le : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».`;
-  return `<div class="sous-outil"><p>${quoi}, qui ne démarre pas tant que cet iPhone n'est pas signé.</p><p class="muet">${suite}</p></div>`;
+  return `<div class="sous-outil"><p>${quoi}, qui ne démarre pas tant que cet iPhone n'est pas signé. Le raccourci et le Wi-Fi ci-dessus marchent sans lui.</p><p class="muet">${suite}</p></div>`;
 }
 
 function blocOutils(t) {
@@ -1295,7 +1297,7 @@ function blocOutils(t) {
   if (o.panneau === "taper") {
     h += `<form class="sous-outil form-texte" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("crayon")}<input name="texte" placeholder="Texte tapé dans le champ actif de l'iPhone" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Taper</button></form>`;
   }
-  if (o.panneau === "connectivite") h += t.signe === false ? htmlSansWda(t, "La connectivité se lit par WDA") : htmlConnectivite(o.connect);
+  if (o.panneau === "connectivite") h += htmlConnectivite(t.signe === false ? { ...(o.connect || {}), sansWda: htmlSansWda(t, "La lecture en direct passe par WDA") } : o.connect);
   if (o.panneau === "position") {
     h += `<div class="sous-outil"><div class="lieux">${LIEUX.map(([n, la, lo]) => `<button class="puce-o ${o.lieu === n ? "choisie" : ""}" data-lieu="${la},${lo}" data-nom="${n}">${n}</button>`).join("")}</div>
       <form class="form-lieu" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("epingle")}<input name="coords" placeholder="Latitude, longitude" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Simuler</button>
@@ -1395,6 +1397,8 @@ async function lancerOutil(t, k, extra = {}) {
     o.panneau = o.panneau === k ? null : k; rendre();
     if (o.panneau === "taper") document.querySelector(".form-texte input")?.focus();
     if (o.panneau === "connectivite" && t.signe !== false) lancerOutil(t, "connectivite_lire");
+    // pas signé : pas de lecture par WDA, mais le raccourci et le Wi-Fi marchent sans lui
+    else if (o.panneau === "connectivite") { o.connect ||= {}; suivreRaccourci(t, o); suivreEtat(t, o, "wifi"); }
     return;
   }
   // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
@@ -3735,7 +3739,7 @@ const CONNECT_PAS = 2000;
 setInterval(() => {
   if (etat.vue !== "tel" || document.hidden) return;
   const t = trouverTel(etat.machine, etat.tel), o = t && etat.boites[t.machine + "/" + t.nom];
-  if (!t || t.etat !== "prêt" || o?.panneau !== "connectivite" || o.connect?.erreur) return;
+  if (!t || t.etat !== "prêt" || t.signe === false || o?.panneau !== "connectivite" || o.connect?.erreur) return;
   lancerOutil(t, "connectivite_lire");
 }, CONNECT_PAS);
 

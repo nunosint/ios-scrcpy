@@ -635,6 +635,11 @@ nav, main { position: relative; z-index: 1; }
 .tuiles.quatre { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .tuiles.quatre .tuile .v { white-space: nowrap; }
 .tuiles.quatre.cinq { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* cinq tuiles dans une fiche étroite : libellé sur une ligne, valeur à la taille de la tuile (« chez Apple ») */
+.tuiles.quatre.cinq .tuile { container-type: inline-size; min-width: 0; overflow: hidden; padding: 12px 13px 13px; }
+.tuiles.quatre.cinq .tuile .l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tuiles.quatre.cinq .tuile .v { font-size: min(27px, 26cqi); overflow: hidden; text-overflow: ellipsis; }
+.tuiles.quatre.cinq .tuile .v.long { font-size: min(27px, 15.5cqi); line-height: 1.75; }
 /* en-tête de la fiche : « ‹ nom » comme le titre de la flotte */
 .entete-tel { align-items: center; }
 .titre-tel { min-width: 0; }
