@@ -13,7 +13,7 @@ pub async fn lire(wda: &crate::wda::Wda) -> Result<Value> {
         Err(e) => {
             let t = format!("{e:#}");
             if t.contains("404") || t.to_lowercase().contains("unknown command") || t.contains("Unhandled endpoint") {
-                Err(anyhow!("le WDA de cet iPhone est trop ancien pour lire la connectivité : réinstalle WDA (Préparer l'iPhone)"))
+                Err(anyhow!("le WDA de cet iPhone est trop ancien pour lire la connectivité : mets la ferme à jour (flèche bleue) : WDA y est remplacé au prochain lancement"))
             } else {
                 Err(anyhow!("connectivité : WDA ne répond pas ({t})"))
             }

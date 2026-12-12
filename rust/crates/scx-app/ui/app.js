@@ -1153,9 +1153,8 @@ const RADIOS = { NRNSA: "5G (NSA)", NR: "5G", LTE: "4G", WCDMA: "3G", HSDPA: "3G
 function htmlConnectivite(c) {
   if (!c || c.lecture) return `<div class="sous-outil"><p class="muet">${ic("relance", "tourne")} Lecture par WDA…</p></div>`;
   if (c.erreur) {
-    const ancien = /trop ancien/i.test(c.erreur);
     return `<div class="sous-outil"><p class="bad-t">${esc(c.erreur)}</p>
-      <div class="lieux">${ancien ? `<button class="btn bleu" data-outil="preparer">Préparer l'iPhone</button>` : ""}<button class="btn" data-outil="connectivite_lire">Réessayer</button></div></div>`;
+      <div class="lieux"><button class="btn" data-outil="connectivite_lire">Réessayer</button></div></div>`;
   }
   const e = c.etat || {}, res = e.reseau || {}, vpn = e.vpn || {}, px = e.proxy || {}, cell = e.cellulaire || {};
   const oui = (b) => b ? "oui" : "non";
