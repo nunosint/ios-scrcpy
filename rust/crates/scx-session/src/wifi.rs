@@ -35,6 +35,40 @@ pub const INSTALLER: &[&str] = &["Installer", "Install"];
 pub const FINI: &[&str] = &["Terminé", "OK", "Done"];
 pub const INSTALLE: &[&str] = &["Profil installé", "Profile Installed"];
 pub const CODE: &[&str] = &["Tapez votre code", "Saisir le code", "Saisissez le code", "Saisissez votre code", "Enter Passcode", "Enter your passcode", "Enter Your Passcode"];
+/// Wallet ouvert par un appui de trop (« Appuyez deux fois pour payer ») : à refermer
+pub const WALLET: &[&str] = &["Appuyez deux fois pour payer", "Double-Click to Pay", "Double-click to Pay", "Double-Click to Pay with Face ID"];
+
+/// Un seul iPhone à la fois par ferme pose son Wi-Fi (sinon tous s'allument et se déverrouillent ensemble) :
+/// fichier « wifi.tour » à côté de la config de la ferme, créé en exclusif, retiré à la fin (ou périmé après 4 min).
+pub struct Tour(Option<std::path::PathBuf>);
+impl Drop for Tour {
+    fn drop(&mut self) {
+        if let Some(f) = &self.0 {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+pub async fn attendre_son_tour() -> Tour {
+    let Some(dossier) = std::env::var_os("SCX_FERME_CONFIG").and_then(|f| std::path::Path::new(&f).parent().map(|d| d.to_path_buf())) else {
+        return Tour(None); // session seule, sans ferme
+    };
+    let f = dossier.join("wifi.tour");
+    for _ in 0..180 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) {
+            Ok(_) => return Tour(Some(f)),
+            Err(_) => {
+                let perime = std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 240);
+                if perime {
+                    let _ = std::fs::remove_file(&f);
+                    continue;
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+    Tour(None) // 15 min d'attente : on passe quand même
+}
+
 /// iOS 27 : juste après le dépôt, une alerte « Profil téléchargé » (« Vérifiez le profil dans l'app Réglages… ») à fermer
 pub const FERMER: &[&str] = &["Fermer", "Close", "Ignorer", "Dismiss"];
 
