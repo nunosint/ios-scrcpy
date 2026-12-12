@@ -1226,5 +1226,21 @@
  "lien iCloud de raccourci attendu (https://www.icloud.com/shortcuts/…)": "iCloud shortcut link expected (https://www.icloud.com/shortcuts/…)",
  "WDA mis à jour sur les iPhones seulement à la demande": "WDA updated on the iPhones only on request",
  "lien du raccourci enregistré": "shortcut link saved",
- "lien du raccourci retiré": "shortcut link removed"
+ "lien du raccourci retiré": "shortcut link removed",
+ "Signature WDA": "WDA signature",
+ "Inscription chez Apple puis WDA re-signé": "Registering with Apple, then WDA re-signed",
+ "Le profil de WDA de ce serveur ne couvre pas cet iPhone": "This server's WDA profile doesn't cover this iPhone",
+ "Pas de lien de raccourci sur ce serveur (Paramètres › Raccourci)": "No shortcut link on this server (Settings › Shortcut)",
+ "Profil {0}valable jusqu'au {1} · {2} iPhone(s) couverts": "Profile {0}valid until {1} · {2} iPhone(s) covered",
+ "Raccourci pas encore sur cet iPhone": "Shortcut not on this iPhone yet",
+ "Réinstaller": "Reinstall",
+ "Touche pour activer": "Tap to turn on",
+ "Touche pour couper": "Tap to turn off",
+ "État pas lisible : touche pour activer": "State unreadable: tap to turn on",
+ "en cours": "in progress",
+ "expirée": "expired",
+ "non signé": "not signed",
+ "{0} Installation du raccourci : l'iPhone affiche l'avancement": "{0} Installing the shortcut: the iPhone shows the progress",
+ "{0} Raccourci « ios-scrcpy » installé": "{0} “ios-scrcpy” shortcut installed",
+ "de l'équipe": "of team"
 }

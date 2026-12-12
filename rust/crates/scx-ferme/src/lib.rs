@@ -139,6 +139,8 @@ pub struct Chef {
     a_signer: Mutex<HashMap<String, u64>>,
     /// iPhones couverts par le profil de WDA, relu quand wda.ipa change : (date du fichier, clés)
     cache_couverts: Mutex<Option<(Option<std::time::SystemTime>, Option<HashSet<String>>)>>,
+    /// Le profil de WDA lu avec la couverture : fin de validité, équipe, nombre d'iPhones (null : aucun)
+    profil_wda: Mutex<Value>,
     adopter_nouveaux: bool,
     verrou_config: tokio::sync::Mutex<()>,
     arret: AtomicBool,
@@ -523,6 +525,7 @@ impl Chef {
                     .unwrap_or_default(),
             ),
             cache_couverts: Mutex::new(None),
+            profil_wda: Mutex::new(Value::Null),
             adopter_nouveaux: config.get("adopter_nouveaux").and_then(|v| v.as_bool()).unwrap_or(false)
                 || config.get("adopter_nouveaux").and_then(|v| v.as_str()) == Some("demander"),
             verrou_config: tokio::sync::Mutex::new(()),
@@ -1096,6 +1099,8 @@ impl Chef {
             "reglages_video": self.reglages_video(),
             "attente_apple": *self.attente_apple.lock().unwrap(),
             "signer_auto": self.signer_auto(),
+            // profil de WDA de la ferme : l'app affiche jusqu'à quand chaque iPhone couvert est signé
+            "profil_wda": signature::profil(self),
             "wda_maj_auto": self.wda_maj_auto.load(std::sync::atomic::Ordering::Relaxed),
             // lien iCloud du raccourci « ios-scrcpy » de l'utilisateur (créé depuis son Mac), installé par les sessions
             "raccourci_icloud": self.raccourci_icloud.lock().unwrap().clone(),

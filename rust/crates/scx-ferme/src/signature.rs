@@ -7,7 +7,7 @@ use crate::{Chef, cle_de};
 use anyhow::{Result, anyhow, bail};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 const RONDE: Duration = Duration::from_secs(60);
@@ -51,14 +51,21 @@ pub(crate) fn couverts(chef: &Chef) -> Option<HashSet<String>> {
     {
         return c.clone();
     }
-    let c = match scx_signature::iphones_du_profil_ipa(&chef.reglages.ipa_wda) {
-        Ok(l) => Some(cles_du_profil(&l)),
+    let (c, profil) = match scx_signature::infos_profil_ipa(&chef.reglages.ipa_wda) {
+        Ok(p) => (Some(cles_du_profil(&p.iphones)), json!({"expire": p.expire, "equipe": p.equipe, "iphones": p.iphones.len()})),
         // WDA livré sans signature (version téléchargée) : aucun iPhone couvert, tous à inscrire puis signer
-        Err(e) if e.to_string().starts_with("pas de profil dans") => Some(HashSet::new()),
-        Err(_) => None,
+        Err(e) if e.to_string().starts_with("pas de profil dans") => (Some(HashSet::new()), Value::Null),
+        Err(_) => (None, Value::Null),
     };
     *chef.cache_couverts.lock().unwrap() = Some((date, c.clone()));
+    *chef.profil_wda.lock().unwrap() = profil;
     c
+}
+
+/// Le profil de WDA de la ferme (fin de validité, équipe, nombre d'iPhones), null s'il n'y en a pas.
+pub(crate) fn profil(chef: &Chef) -> Value {
+    couverts(chef);
+    chef.profil_wda.lock().unwrap().clone()
 }
 
 /// Les UDID d'un profil en clés de la ferme (sans tirets, en majuscules).
