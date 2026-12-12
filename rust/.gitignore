@@ -1,1 +1,4 @@
 target/
+
+# raccourci local (généré et signé par l'app sur chaque Mac : crates/scx-app/src/raccourci.rs)
+crates/scx-session/raccourci/
