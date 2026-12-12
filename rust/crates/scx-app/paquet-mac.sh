@@ -13,13 +13,6 @@ cp "$ICI/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
 # Tout dans l'app pour une version téléchargée : la ferme (scx, à côté de l'app) et WDA non signé s'ils existent
 [ -f "$ICI/../../target/$PROFIL/scx" ] && cp "$ICI/../../target/$PROFIL/scx" "$APP/Contents/MacOS/scx"
 [ -n "${WDA_NON_SIGNE:-}" ] && [ -f "$WDA_NON_SIGNE" ] && cp "$WDA_NON_SIGNE" "$APP/Contents/Resources/wda.ipa"
-# App compagnon de l'iPhone, non signée (la session la signe pour chaque iPhone à l'installation) : il faut le
-# SDK iOS de Xcode ; sans lui, l'app se construit quand même, sans compagnon
-if xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 && COMPAGNON=$(sh "$ICI/../../compagnon/construire.sh" 2>/dev/null | tail -1) && [ -f "$COMPAGNON" ]; then
-  cp "$COMPAGNON" "$APP/Contents/Resources/compagnon.ipa"
-else
-  echo "compagnon non construit (SDK iOS absent ?)" >&2
-fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

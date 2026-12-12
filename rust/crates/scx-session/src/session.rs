@@ -266,6 +266,21 @@ impl Session {
         *self.source.lock().unwrap() = Some(tache);
     }
 
+    /// WDA lancé s'il ne tourne pas (modes coredevice et captures) : lecture de la connectivité, arbre…
+    pub async fn assurer_wda(self: &Arc<Self>) -> Result<()> {
+        let _b = self.bascule.lock().await;
+        if self.wda_actif() && self.wda.pret(Duration::from_secs(3)).await {
+            return Ok(());
+        }
+        let _occupe = self.occuper();
+        self.demarrer_wda().await?;
+        self.wda_actif.store(true, Ordering::Relaxed);
+        if let Err(e) = self.refaire_doigt().await {
+            journal(&format!("doigt HID après WDA : {e:#}"));
+        }
+        Ok(())
+    }
+
     /// Change la vidéo sans arrêter la session : l'iPhone, le doigt et WDA restent ; seule la source change.
     /// Ce qu'il faut au nouveau mode (WDA lancé, service d'affichage vérifié) est prêt avant de couper l'ancien.
     pub async fn changer_video(self: &Arc<Self>, mode: &str) -> Result<String> {
@@ -697,10 +712,17 @@ impl Session {
             self.wda.oublier_session();
             match self.wda.preparer().await {
                 Ok(()) => {
-                    match self.wda.rendre_clavier().await {
-                        Ok((Some(true), Some(true))) => {}
-                        Ok((c, p)) => journal(&format!("clavier : correction automatique et prédiction réactivées (WDA les avait mises à {c:?} / {p:?})")),
-                        Err(e) => journal(&format!("clavier : réglages pas remis ({e:#})")),
+                    // Les anciens WDA coupaient correction automatique et prédiction à chaque lancement ; celui
+                    // d'ios-scrcpy n'y touche plus. Remis une seule fois par iPhone : ensuite, ses réglages sont les siens.
+                    let cle = format!("clavier-rendu:{}", self.o.udid);
+                    if crate::memoire::lire(&cle).is_null() {
+                        match self.wda.rendre_clavier().await {
+                            Ok(_) => {
+                                journal("clavier : correction automatique et prédiction remises (coupées par l'ancien WDA)");
+                                crate::memoire::ecrire(&cle, json!(true));
+                            }
+                            Err(e) => journal(&format!("clavier : réglages pas remis ({e:#})")),
+                        }
                     }
                     return Ok(());
                 }

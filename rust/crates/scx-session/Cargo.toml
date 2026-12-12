@@ -25,7 +25,5 @@ uuid = { version = "1", features = ["v4"] }
 # décodeur AAC-ELD du son de l'iPhone (libfdk-aac compilée depuis ses sources : rien à installer)
 fdk-aac-sys = "0.5"
 scx-device = { path = "../scx-device" }
-# signer l'app compagnon à l'installation (certificat de la machine, profil qui couvre l'iPhone)
-scx-signature = { path = "../scx-signature" }
 # le profil de signature rangé dans l'ipa de WDA (lecture seule)
 zip = { version = "2", default-features = false, features = ["deflate"] }

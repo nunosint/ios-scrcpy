@@ -1,0 +1,1959 @@
+diff --git a/WebDriverAgentLib/Commands/FBCustomCommands.m b/WebDriverAgentLib/Commands/FBCustomCommands.m
+index 192c2e99..d39a3135 100644
+--- a/WebDriverAgentLib/Commands/FBCustomCommands.m
++++ b/WebDriverAgentLib/Commands/FBCustomCommands.m
+@@ -8,6 +8,23 @@
+ 
+ #import "FBCustomCommands.h"
+ 
++@import VideoToolbox;
++@import Network;
++@import CoreTelephony;
++@import CFNetwork;
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <netdb.h>
++@import ImageIO;
++@import CoreVideo;
++@import UniformTypeIdentifiers;
++#import "FBScreenshot.h"
++#import "XCUIScreen.h"
++
++NSDictionary *FBH264Configure(VTCompressionSessionRef s, NSUInteger bitrate);
++NSDictionary *FBH264StatsTake(void);
++void FBMjpegWake(void);
++
+ #if TARGET_OS_WATCH
+ @import WatchKit;
+ #endif
+@@ -49,6 +66,10 @@ + (NSArray *)routes
+     [[FBRoute POST:@"/wda/lock"] respondWithTarget:self action:@selector(handleLock:)],
+     [[FBRoute POST:@"/wda/unlock"].withoutSession respondWithTarget:self action:@selector(handleUnlock:)],
+     [[FBRoute POST:@"/wda/unlock"] respondWithTarget:self action:@selector(handleUnlock:)],
++    [[FBRoute GET:@"/wda/h264test"].withoutSession respondWithTarget:self action:@selector(handleH264Test:)],
++    [[FBRoute GET:@"/wda/h264stats"].withoutSession respondWithTarget:self action:@selector(handleH264Stats:)],
++    [[FBRoute POST:@"/wda/reveil"].withoutSession respondWithTarget:self action:@selector(handleWake:)],
++    [[FBRoute GET:@"/wda/scx/etat"].withoutSession respondWithTarget:self action:@selector(handleScxEtat:)],
+     [[FBRoute GET:@"/wda/locked"].withoutSession respondWithTarget:self action:@selector(handleIsLocked:)],
+     [[FBRoute GET:@"/wda/locked"] respondWithTarget:self action:@selector(handleIsLocked:)],
+     [[FBRoute GET:@"/wda/screen"] respondWithTarget:self action:@selector(handleGetScreen:)],
+@@ -761,4 +782,237 @@ + (NSString *)timeZone
+   return FBResponseWithObject(result);
+ }
+ 
++
++#pragma mark - Reveil de la capture
++
++// Un toucher HID passe a cote de WDA : sans ce signal, un ecran immobile resterait
++// capture au ralenti (4 i/s) jusqu'a ce que le changement soit vu.
+++ (id<FBResponsePayload>)handleWake:(FBRouteRequest *)request
++{
++  FBMjpegWake();
++  return FBResponseWithOK();
++}
++
++#pragma mark - Compteurs H.264
++
+++ (id<FBResponsePayload>)handleH264Stats:(FBRouteRequest *)request
++{
++  return FBResponseWithObject(FBH264StatsTake());
++}
++
++#pragma mark - Essai H.264
++
++// Essai : l'encodeur materiel H.264 est-il accessible au runner pendant qu'une
++// autre app est au premier plan ? Capture -> image BGRA -> 30 images encodees.
+++ (id<FBResponsePayload>)handleH264Test:(FBRouteRequest *)request
++{
++  NSMutableDictionary *r = [NSMutableDictionary dictionary];
++  r[@"premier_plan"] = XCUIApplication.fb_activeApplication.bundleID ?: @"?";
++  NSError *err = nil;
++  long long sid = [XCUIScreen.mainScreen displayID];
++  CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
++  NSData *jpeg = [FBScreenshot takeInOriginalResolutionWithScreenID:sid compressionQuality:0.8 uti:UTTypeJPEG timeout:5 error:&err];
++  if (nil == jpeg) {
++    return FBResponseWithUnknownError(err);
++  }
++  r[@"capture_ms"] = @((CFAbsoluteTimeGetCurrent() - t) * 1000);
++
++  t = CFAbsoluteTimeGetCurrent();
++  CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
++  CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCacheImmediately: @YES});
++  CFRelease(src);
++  size_t w = CGImageGetWidth(img) & ~(size_t)1, h = CGImageGetHeight(img) & ~(size_t)1;
++  r[@"taille"] = [NSString stringWithFormat:@"%zux%zu", w, h];
++  CVPixelBufferRef pb = NULL;
++  CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
++                      (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &pb);
++  CVPixelBufferLockBaseAddress(pb, 0);
++  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
++  CGContextRef ctx = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(pb), w, h, 8, CVPixelBufferGetBytesPerRow(pb), cs,
++                                           kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
++  CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), img);
++  CVPixelBufferUnlockBaseAddress(pb, 0);
++  r[@"decodage_ms"] = @((CFAbsoluteTimeGetCurrent() - t) * 1000);
++
++  VTCompressionSessionRef s = NULL;
++  OSStatus st = VTCompressionSessionCreate(NULL, (int32_t)w, (int32_t)h, kCMVideoCodecType_H264, NULL, NULL, NULL, NULL, NULL, &s);
++  r[@"creation"] = @(st);
++  if (noErr == st) {
++    r[@"proprietes"] = FBH264Configure(s, 6000000);
++    CFNumberRef avg = NULL;
++    VTSessionCopyProperty(s, kVTCompressionPropertyKey_AverageBitRate, NULL, &avg);
++    r[@"average_lu"] = avg ? (__bridge_transfer NSNumber *)avg : (id)[NSNull null];
++    // 60 images a 30 i/s : la capture decalee de 40 px a chaque image, comme un
++    // defilement continu. Le debit reel se lit sur la somme des tailles.
++    __block NSUInteger octets = 0;
++    t = CFAbsoluteTimeGetCurrent();
++    for (int i = 0; i < 60; i++) {
++      CVPixelBufferLockBaseAddress(pb, 0);
++      CGContextDrawImage(ctx, CGRectMake(0, -(CGFloat)((i * 40) % (h / 2)), w, h), img);
++      CVPixelBufferUnlockBaseAddress(pb, 0);
++      VTCompressionSessionEncodeFrameWithOutputHandler(s, pb, CMTimeMake(i, 30), kCMTimeInvalid, NULL, NULL,
++          ^(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
++        if (sb) { octets += CMSampleBufferGetTotalSampleSize(sb); }
++      });
++      VTCompressionSessionCompleteFrames(s, CMTimeMake(i, 30));
++    }
++    r[@"encodage_60_ms"] = @((CFAbsoluteTimeGetCurrent() - t) * 1000);
++    r[@"mbits_par_s"] = @(octets * 8 / 2.0 / 1e6);
++    VTCompressionSessionInvalidate(s);
++    CFRelease(s);
++  }
++  CGContextRelease(ctx);
++  CGColorSpaceRelease(cs);
++  CGImageRelease(img);
++  CVPixelBufferRelease(pb);
++  return FBResponseWithObject(r);
++}
++
++#pragma mark - ios-scrcpy : état de l'iPhone (réseau, VPN, proxy, batterie…) lu dans le processus de WDA
++
++static NSString *scxGenre(nw_interface_type_t t)
++{
++  switch (t) {
++    case nw_interface_type_wifi: return @"wifi";
++    case nw_interface_type_cellular: return @"cellulaire";
++    case nw_interface_type_wired: return @"filaire";
++    case nw_interface_type_loopback: return @"boucle";
++    case nw_interface_type_other: return @"autre";
++    default: return @"inconnu";
++  }
++}
++
+++ (id<FBResponsePayload>)handleScxEtat:(FBRouteRequest *)request
++{
++  // chemin réseau : la première réponse du moniteur (au plus 2 s)
++  nw_path_monitor_t moniteur = nw_path_monitor_create();
++  dispatch_queue_t file = dispatch_queue_create("scx.chemin", DISPATCH_QUEUE_SERIAL);
++  __block nw_path_t chemin = nil;
++  dispatch_semaphore_t pret = dispatch_semaphore_create(0);
++  nw_path_monitor_set_queue(moniteur, file);
++  nw_path_monitor_set_update_handler(moniteur, ^(nw_path_t p) {
++    if (chemin == nil) { chemin = p; dispatch_semaphore_signal(pret); }
++  });
++  nw_path_monitor_start(moniteur);
++  dispatch_semaphore_wait(pret, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
++  nw_path_monitor_cancel(moniteur);
++
++  NSProcessInfo *p = NSProcessInfo.processInfo;
++  __block NSMutableDictionary *e = [NSMutableDictionary dictionary];
++  dispatch_block_t ui = ^{
++    UIDevice *d = UIDevice.currentDevice;
++    d.batteryMonitoringEnabled = YES;
++    e[@"ios"] = d.systemVersion;
++    e[@"batterie"] = d.batteryLevel < 0 ? (id)NSNull.null : @((NSInteger)lround(d.batteryLevel * 100));
++    NSArray *charges = @[@"inconnue", @"debranche", @"en_charge", @"pleine"];
++    e[@"charge"] = charges[MIN((NSUInteger)d.batteryState, 3u)];
++  };
++  if (NSThread.isMainThread) { ui(); } else { dispatch_sync(dispatch_get_main_queue(), ui); }
++  e[@"version"] = @5;
++  e[@"source"] = @"wda";
++  e[@"quand"] = @((NSInteger)NSDate.date.timeIntervalSince1970);
++  e[@"economie_energie"] = p.isLowPowerModeEnabled ? @YES : @NO;
++  NSArray *thermique = @[@"normal", @"tiede", @"chaud", @"critique"];
++  e[@"thermique"] = thermique[MIN((NSUInteger)p.thermalState, 3u)];
++  e[@"allume_depuis_s"] = @((NSInteger)p.systemUptime);
++  e[@"memoire_mo"] = @(p.physicalMemory / 1048576);
++  e[@"fuseau"] = NSTimeZone.localTimeZone.name;
++  e[@"langue"] = NSLocale.preferredLanguages.firstObject ?: @"";
++  NSNumber *libre = nil;
++  [[NSURL fileURLWithPath:NSHomeDirectory()] getResourceValue:&libre forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
++  if (libre) { e[@"stockage_libre_mo"] = @(libre.longLongValue / 1048576); }
++
++  // réseau
++  NSMutableArray *dispo = [NSMutableArray array];
++  __block NSString *principal = nil;
++  NSString *etat = @"inconnu";
++  NSMutableDictionary *reseau = [NSMutableDictionary dictionary];
++  if (chemin != nil) {
++    switch (nw_path_get_status(chemin)) {
++      case nw_path_status_satisfied: etat = @"connecte"; break;
++      case nw_path_status_unsatisfied: etat = @"aucun"; break;
++      case nw_path_status_satisfiable: etat = @"a_la_demande"; break;
++      default: break;
++    }
++    nw_path_enumerate_interfaces(chemin, ^bool(nw_interface_t i) {
++      NSString *g = scxGenre(nw_interface_get_type(i));
++      if (principal == nil) { principal = g; }
++      [dispo addObject:@{@"nom": [NSString stringWithUTF8String:nw_interface_get_name(i)], @"type": g}];
++      return true;
++    });
++    reseau[@"couteux"] = nw_path_is_expensive(chemin) ? @YES : @NO;
++    reseau[@"econome"] = nw_path_is_constrained(chemin) ? @YES : @NO;
++    reseau[@"ipv4"] = nw_path_has_ipv4(chemin) ? @YES : @NO;
++    reseau[@"ipv6"] = nw_path_has_ipv6(chemin) ? @YES : @NO;
++  }
++  reseau[@"etat"] = etat;
++  reseau[@"par"] = principal ?: @"aucun";
++  reseau[@"disponibles"] = dispo;
++  e[@"reseau"] = reseau;
++
++  // adresses par interface (en0 = Wi-Fi, pdp_ip* = cellulaire, utun/ipsec = tunnels, bridge = partage)
++  NSMutableDictionary<NSString *, NSMutableArray *> *adresses = [NSMutableDictionary dictionary];
++  struct ifaddrs *liste = NULL;
++  if (getifaddrs(&liste) == 0) {
++    for (struct ifaddrs *a = liste; a != NULL; a = a->ifa_next) {
++      if (a->ifa_addr == NULL || !(a->ifa_flags & IFF_UP)) { continue; }
++      int famille = a->ifa_addr->sa_family;
++      if (famille != AF_INET && famille != AF_INET6) { continue; }
++      char hote[NI_MAXHOST];
++      if (getnameinfo(a->ifa_addr, a->ifa_addr->sa_len, hote, sizeof(hote), NULL, 0, NI_NUMERICHOST) != 0) { continue; }
++      NSString *nom = [NSString stringWithUTF8String:a->ifa_name];
++      NSString *adresse = [NSString stringWithUTF8String:hote];
++      if ([nom isEqualToString:@"lo0"] || [adresse hasPrefix:@"fe80"]) { continue; }
++      if (adresses[nom] == nil) { adresses[nom] = [NSMutableArray array]; }
++      [adresses[nom] addObject:adresse];
++    }
++    freeifaddrs(liste);
++  }
++  e[@"interfaces"] = adresses;
++  BOOL partage = NO;
++  for (NSString *nom in adresses) { if ([nom hasPrefix:@"bridge"]) { partage = YES; } }
++  e[@"partage_connexion"] = partage ? @YES : @NO;
++
++  // proxy et VPN : un tunnel a ses propres réglages réseau (__SCOPED__), pas les tunnels du système
++  NSDictionary *brut = CFBridgingRelease(CFNetworkCopySystemProxySettings());
++  NSMutableDictionary *proxy = [@{@"http": NSNull.null, @"https": NSNull.null, @"pac": NSNull.null} mutableCopy];
++  if ([brut[@"HTTPEnable"] intValue] == 1 && brut[@"HTTPProxy"]) {
++    proxy[@"http"] = [NSString stringWithFormat:@"%@:%@", brut[@"HTTPProxy"], brut[@"HTTPPort"] ?: @0];
++  }
++  if ([brut[@"HTTPSEnable"] intValue] == 1 && brut[@"HTTPSProxy"]) {
++    proxy[@"https"] = [NSString stringWithFormat:@"%@:%@", brut[@"HTTPSProxy"], brut[@"HTTPSPort"] ?: @0];
++  }
++  if ([brut[@"ProxyAutoConfigEnable"] intValue] == 1) {
++    proxy[@"pac"] = brut[@"ProxyAutoConfigURLString"] ?: @"auto";
++  }
++  e[@"proxy"] = proxy;
++  NSMutableArray *tunnels = [NSMutableArray array];
++  for (NSString *nom in [(NSDictionary *)brut[@"__SCOPED__"] allKeys]) {
++    for (NSString *debut in @[@"utun", @"ipsec", @"ppp", @"tun", @"tap"]) {
++      if ([nom hasPrefix:debut]) { [tunnels addObject:nom]; break; }
++    }
++  }
++  [tunnels sortUsingSelector:@selector(compare:)];
++  BOOL tout = NO;
++  if (dispo.count > 0) {
++    NSDictionary *premiere = dispo.firstObject;
++    tout = [premiere[@"type"] isEqualToString:@"autre"] && [tunnels containsObject:premiere[@"nom"]];
++  }
++  e[@"vpn"] = @{@"actif": tunnels.count > 0 ? @YES : @NO, @"interfaces": tunnels, @"tout_le_trafic": tout ? @YES : @NO};
++
++  // cellulaire : la radio de chaque ligne (5G, 4G…) et celle des données
++  CTTelephonyNetworkInfo *info = [CTTelephonyNetworkInfo new];
++  NSMutableDictionary *radios = [NSMutableDictionary dictionary];
++  [info.serviceCurrentRadioAccessTechnology enumerateKeysAndObjectsUsingBlock:^(NSString *k, NSString *v, BOOL *stop) {
++    radios[k] = [v stringByReplacingOccurrencesOfString:@"CTRadioAccessTechnology" withString:@""];
++  }];
++  NSMutableDictionary *cell = [@{@"radios": radios, @"lignes": @(radios.count)} mutableCopy];
++  if (info.dataServiceIdentifier && radios[info.dataServiceIdentifier]) {
++    cell[@"donnees_par"] = radios[info.dataServiceIdentifier];
++  }
++  e[@"cellulaire"] = cell;
++  return FBResponseWithObject(e);
++}
++
+ @end
++
+diff --git a/WebDriverAgentLib/Commands/FBTouchActionCommands.m b/WebDriverAgentLib/Commands/FBTouchActionCommands.m
+index 7788175e..5e8983a8 100644
+--- a/WebDriverAgentLib/Commands/FBTouchActionCommands.m
++++ b/WebDriverAgentLib/Commands/FBTouchActionCommands.m
+@@ -12,6 +12,76 @@
+ #import "FBRouteRequest.h"
+ #import "FBSession.h"
+ #import "XCUIApplication+FBTouchAction.h"
++@import Photos;
++
++static BOOL FBWaitForPhotoLibraryAuthorization(NSError **error)
++{
++  __block PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelAddOnly];
++  if (PHAuthorizationStatusNotDetermined == status) {
++    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
++    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus newStatus) {
++      status = newStatus;
++      dispatch_semaphore_signal(semaphore);
++    }];
++    if (0 != dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)))) {
++      *error = [NSError errorWithDomain:@"com.facebook.WebDriverAgent" code:2
++                               userInfo:@{NSLocalizedDescriptionKey: @"Timed out waiting for Photos permission"}];
++      return NO;
++    }
++  }
++  if (PHAuthorizationStatusAuthorized != status && PHAuthorizationStatusLimited != status) {
++    *error = [NSError errorWithDomain:@"com.facebook.WebDriverAgent" code:3
++                             userInfo:@{NSLocalizedDescriptionKey: @"Photos access is denied. Allow access for WebDriverAgentRunner in iOS Settings."}];
++    return NO;
++  }
++  return YES;
++}
++
++static NSString *FBImportMedia(NSString *name, NSString *mimeType, NSString *base64Data, NSError **error)
++{
++  if (0 == name.length || 0 == base64Data.length || 0 == mimeType.length) {
++    *error = [NSError errorWithDomain:@"com.facebook.WebDriverAgent" code:4
++                             userInfo:@{NSLocalizedDescriptionKey: @"name, mimeType, and base64 data are required"}];
++    return nil;
++  }
++  NSData *data = [[NSData alloc] initWithBase64EncodedString:base64Data options:0];
++  if (nil == data) {
++    *error = [NSError errorWithDomain:@"com.facebook.WebDriverAgent" code:5
++                             userInfo:@{NSLocalizedDescriptionKey: @"Media data is not valid base64"}];
++    return nil;
++  }
++  if (!FBWaitForPhotoLibraryAuthorization(error)) {
++    return nil;
++  }
++  NSString *safeName = [name lastPathComponent];
++  NSURL *fileURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
++                                           [NSString stringWithFormat:@"%@-%@", NSUUID.UUID.UUIDString, safeName]]];
++  if (![data writeToURL:fileURL options:NSDataWritingAtomic error:error]) {
++    return nil;
++  }
++  __block NSString *identifier = nil;
++  __block BOOL succeeded = NO;
++  __block NSError *changeError = nil;
++  dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
++  [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
++    PHAssetChangeRequest *request = [mimeType hasPrefix:@"video/"]
++      ? [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:fileURL]
++      : [PHAssetChangeRequest creationRequestForAssetFromImageAtFileURL:fileURL];
++    identifier = request.placeholderForCreatedAsset.localIdentifier;
++  } completionHandler:^(BOOL success, NSError *operationError) {
++    succeeded = success;
++    changeError = operationError;
++    dispatch_semaphore_signal(semaphore);
++  }];
++  long waitResult = dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_SEC)));
++  [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
++  if (0 != waitResult || !succeeded) {
++    *error = changeError ?: [NSError errorWithDomain:@"com.facebook.WebDriverAgent" code:6
++                                            userInfo:@{NSLocalizedDescriptionKey: @"Timed out importing media into Photos"}];
++    return nil;
++  }
++  return identifier;
++}
+ 
+ @implementation FBTouchActionCommands
+ 
+@@ -22,11 +92,23 @@ + (NSArray *)routes
+   return
+   @[
+     [[FBRoute POST:@"/actions"] respondWithTarget:self action:@selector(handlePerformW3CTouchActions:)],
++    [[FBRoute POST:@"/wda/import-media"].withoutSession respondWithTarget:self action:@selector(handleImportMedia:)],
+   ];
+ }
+ 
+ #pragma mark - Commands
+ 
+++ (id<FBResponsePayload>)handleImportMedia:(FBRouteRequest *)request
++{
++  NSError *error;
++  NSString *identifier = FBImportMedia(request.arguments[@"name"], request.arguments[@"mimeType"], request.arguments[@"data"], &error);
++  if (nil == identifier) {
++    return FBResponseWithUnknownError(error);
++  }
++  // Pas de lecture de la pellicule ici : elle ferait demander l'accès à toute la photothèque, l'ajout suffit.
++  return FBResponseWithObject(@{ @"localIdentifier": identifier });
++}
++
+ + (id<FBResponsePayload>)handlePerformW3CTouchActions:(FBRouteRequest *)request
+ {
+   XCUIApplication *application = request.session.activeApplication;
+diff --git a/WebDriverAgentLib/Routing/FBTCPSocket.h b/WebDriverAgentLib/Routing/FBTCPSocket.h
+index 37603ba9..c07c72a7 100644
+--- a/WebDriverAgentLib/Routing/FBTCPSocket.h
++++ b/WebDriverAgentLib/Routing/FBTCPSocket.h
+@@ -70,7 +70,15 @@ NS_ASSUME_NONNULL_BEGIN
+ 
+  @param client The client, which sent the data
+ */
+-- (void)didClientSendData:(GCDAsyncSocket *)client;
++- (void)client:(GCDAsyncSocket *)client didReadData:(NSData *)data;
++
++/**
++ The callback which is fired when a write to a client completes
++
++ @param client The client the data was written to
++ @param tag The tag given to the write
++ */
++- (void)client:(GCDAsyncSocket *)client didWriteDataWithTag:(long)tag;
+ 
+ /**
+  The callback which is fired when TCP client disconnects
+diff --git a/WebDriverAgentLib/Routing/FBTCPSocket.m b/WebDriverAgentLib/Routing/FBTCPSocket.m
+index ba4cdcc9..968bb158 100644
+--- a/WebDriverAgentLib/Routing/FBTCPSocket.m
++++ b/WebDriverAgentLib/Routing/FBTCPSocket.m
+@@ -276,7 +276,18 @@ - (void)socket:(GCDAsyncSocket *)sock didReadData:(NSData *)data withTag:(long)t
+ {
+   id<FBTCPSocketDelegate> delegate = self.delegate;
+   if (nil != delegate) {
+-    [delegate didClientSendData:sock];
++    [delegate client:sock didReadData:data];
++  }
++}
++
++// Sans ce relais, le serveur MJPEG ne savait jamais qu'une image etait partie :
++// sa contre-pression (« on jette l'image tant que la precedente n'est pas
++// ecrite ») ne s'est jamais declenchee.
++- (void)socket:(GCDAsyncSocket *)sock didWriteDataWithTag:(long)tag
++{
++  id<FBTCPSocketDelegate> delegate = self.delegate;
++  if (nil != delegate) {
++    [delegate client:sock didWriteDataWithTag:tag];
+   }
+ }
+ 
+diff --git a/WebDriverAgentLib/Utilities/FBConfiguration.m b/WebDriverAgentLib/Utilities/FBConfiguration.m
+index 65bb3724..8e12938d 100644
+--- a/WebDriverAgentLib/Utilities/FBConfiguration.m
++++ b/WebDriverAgentLib/Utilities/FBConfiguration.m
+@@ -205,23 +205,8 @@ - (void)configureDefaultKeyboardPreferences
+   Class controllerClass = NSClassFromString(controllerClassName);
+ 
+   TIPreferencesController *controller = [controllerClass sharedPreferencesController];
+-  // Auto-Correction in Keyboards
+-  // 'setAutocorrectionEnabled' Was in TextInput.framework/TIKeyboardState.h over iOS 10.3
+-  if ([controller respondsToSelector:@selector(setAutocorrectionEnabled:)]) {
+-    // Under iOS 10.2
+-    controller.autocorrectionEnabled = NO;
+-  } else if ([controller respondsToSelector:@selector(setValue:forPreferenceKey:)]) {
+-    // Over iOS 10.3
+-    [controller setValue:@NO forPreferenceKey:FBKeyboardAutocorrectionKey];
+-  }
+-
+-  // Predictive in Keyboards
+-  if ([controller respondsToSelector:@selector(setPredictionEnabled:)]) {
+-    controller.predictionEnabled = NO;
+-  } else if ([controller respondsToSelector:@selector(setValue:forPreferenceKey:)]) {
+-    [controller setValue:@NO forPreferenceKey:FBKeyboardPredictionKey];
+-  }
+-
++  // ios-scrcpy : les réglages du clavier de l'iPhone (correction automatique, prédiction) ne sont plus
++  // touchés : c'est un iPhone qu'on utilise aussi à la main. Ils restent réglables par /appium/settings.
+   // To dismiss keyboard tutorial on iOS 11+ (iPad)
+   if ([controller respondsToSelector:@selector(setValue:forPreferenceKey:)]) {
+     [controller setValue:@YES forPreferenceKey:@"DidShowGestureKeyboardIntroduction"];
+diff --git a/WebDriverAgentLib/Utilities/FBImageProcessor.m b/WebDriverAgentLib/Utilities/FBImageProcessor.m
+index a38b5bf6..f0220332 100644
+--- a/WebDriverAgentLib/Utilities/FBImageProcessor.m
++++ b/WebDriverAgentLib/Utilities/FBImageProcessor.m
+@@ -8,6 +8,8 @@
+ 
+ #import "FBImageProcessor.h"
+ 
++@import ImageIO;
++
+ #import <ImageIO/ImageIO.h>
+ #import <UIKit/UIKit.h>
+ @import UniformTypeIdentifiers;
+@@ -32,6 +34,37 @@ @interface FBImageProcessor ()
+ 
+ @end
+ 
++static NSData *FBScaledJpeg(NSData *jpeg, CGFloat scale, CGFloat quality)
++{
++  CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
++  if (NULL == src) {
++    return nil;
++  }
++  NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
++  CGFloat side = MAX([props[(id)kCGImagePropertyPixelWidth] doubleValue], [props[(id)kCGImagePropertyPixelHeight] doubleValue]);
++  CGImageRef img = side > 0 ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
++    (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
++    (id)kCGImageSourceCreateThumbnailWithTransform: @NO,
++    (id)kCGImageSourceThumbnailMaxPixelSize: @((NSInteger)round(side * scale)),
++  }) : NULL;
++  CFRelease(src);
++  if (NULL == img) {
++    return nil;
++  }
++  NSMutableData *out = [NSMutableData data];
++  CGImageDestinationRef dst = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out,
++                                                               (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
++  if (NULL == dst) {
++    CGImageRelease(img);
++    return nil;
++  }
++  CGImageDestinationAddImage(dst, img, (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality: @(quality)});
++  BOOL ok = CGImageDestinationFinalize(dst);
++  CFRelease(dst);
++  CGImageRelease(img);
++  return ok ? out : nil;
++}
++
+ @implementation FBImageProcessor
+ 
+ - (id)init
+@@ -80,9 +113,10 @@ - (void)submitImageData:(NSData *)image
+         }
+         [self.nextImageLock unlock];
+ 
+-        // We do not want this value to be too high because then we get images larger in size than original ones
+-        // Although, we also don't want to lose too much of the quality on recompression
+-        CGFloat recompressionQuality = MAX(0.9,
++        // La qualite demandee, telle quelle. L'original imposait au moins 0,9 des
++        // qu'on reduisait l'image : -q n'avait alors plus aucun effet (mesure : 187 Ko
++        // par image a q=60, 170 Ko a q=1, en --echelle 50).
++        CGFloat recompressionQuality = MAX(0.01,
+                                            MIN(FBMaxCompressionQuality, (double)FBConfiguration.sharedInstance.mjpegServerScreenshotQuality / 100.0));
+         NSData *thumbnailData = [self.class fixedImageDataWithImageData:nextImageData
+                                                           scalingFactor:scalingFactor
+@@ -116,9 +150,27 @@ + (nullable NSData *)fixedImageDataWithImageData:(NSData *)imageData
+ #else
+     BOOL usesScaling = scalingFactor > 0.0 && scalingFactor < FBMaxScalingFactor;
+     if (!usesScaling && !fixOrientation) {
+-      return [uti conformsToType:UTTypePNG] ? FBToPngData(imageData) : FBToJpegData(imageData, compressionQuality);
++      // Rien a faire : l'image est deja un JPEG a la qualite demandee. La
++      // decoder pour la reencoder a l'identique coute du CPU pour rien.
++      // On passe quand meme par ici (et non en court-circuitant le
++      // processeur) car c'est lui qui ne retient que la derniere image
++      // soumise : cette coalescence est la contre-pression qui empeche la
++      // file d'envoi de croitre jusqu'a faire tuer le runner par iOS.
++      if (![uti conformsToType:UTTypePNG]) {
++        return imageData;
++      }
++      return FBToPngData(imageData);
+     }
+   
++    if (usesScaling && !fixOrientation && ![uti conformsToType:UTTypePNG]) {
++      // Le decodeur JPEG d'ImageIO reduit pendant le decodage (bien plus rapide
++      // que UIImage : decoder en grand puis redimensionner), puis on reencode a
++      // la qualite demandee.
++      NSData *fast = FBScaledJpeg(imageData, scalingFactor, compressionQuality);
++      if (nil != fast) {
++        return fast;
++      }
++    }
+     UIImage *image = [UIImage imageWithData:imageData];
+     if (nil == image
+         || ((image.imageOrientation == UIImageOrientationUp || !fixOrientation) && !usesScaling)) {
+diff --git a/WebDriverAgentLib/Utilities/FBMjpegServer.m b/WebDriverAgentLib/Utilities/FBMjpegServer.m
+index f9005878..cd31549a 100644
+--- a/WebDriverAgentLib/Utilities/FBMjpegServer.m
++++ b/WebDriverAgentLib/Utilities/FBMjpegServer.m
+@@ -9,6 +9,7 @@
+ #import "FBMjpegServer.h"
+ 
+ #import <mach/mach_time.h>
++#import <stdatomic.h>
+ @import UniformTypeIdentifiers;
+ 
+ #import "GCDAsyncSocket.h"
+@@ -19,14 +20,759 @@
+ #import "FBImageUtils.h"
+ #import "XCUIScreen.h"
+ 
++@import VideoToolbox;
++@import CoreMedia;
++@import ImageIO;
++@import CoreVideo;
++
++/**
++ Encodeur H.264 materiel. Recoit les captures JPEG de la pompe, les decode a la
++ taille voulue et les passe a VideoToolbox. Sort des images Annex B (parametres
++ SPS/PPS en tete de chaque image-cle).
++ Comme FBImageProcessor, il ne garde que la DERNIERE capture soumise : s'il prend
++ du retard, les captures intermediaires sont sautees, jamais empilees.
++ */
++// Compteurs de l'encodeur, lus (et remis a zero) par GET /wda/h264stats.
++static NSMutableDictionary<NSString *, NSNumber *> *FBH264StatsDict(void)
++{
++  static NSMutableDictionary *d;
++  static dispatch_once_t once;
++  dispatch_once(&once, ^{ d = [NSMutableDictionary dictionary]; });
++  return d;
++}
++
++static void FBH264Count(NSString *name, double value)
++{
++  NSMutableDictionary *d = FBH264StatsDict();
++  @synchronized (d) {
++    NSString *n = [name stringByAppendingString:@"_n"], *t = [name stringByAppendingString:@"_total"], *m = [name stringByAppendingString:@"_max"];
++    d[n] = @([d[n] doubleValue] + 1);
++    d[t] = @([d[t] doubleValue] + value);
++    d[m] = @(MAX([d[m] doubleValue], value));
++  }
++}
++
++NSDictionary *FBH264StatsTake(void)
++{
++  NSMutableDictionary *d = FBH264StatsDict();
++  NSMutableDictionary *out = [NSMutableDictionary dictionary];
++  @synchronized (d) {
++    for (NSString *k in d) {
++      if ([k hasSuffix:@"_n"]) {
++        NSString *base = [k substringToIndex:k.length - 2];
++        double n = [d[k] doubleValue];
++        out[base] = @{@"n": @(n),
++                      @"moy": @(n > 0 ? [d[[base stringByAppendingString:@"_total"]] doubleValue] / n : 0),
++                      @"max": d[[base stringByAppendingString:@"_max"]] ?: @0};
++      }
++    }
++    [d removeAllObjects];
++  }
++  return out;
++}
++
++static double FBMs(CFAbsoluteTime since) { return (CFAbsoluteTimeGetCurrent() - since) * 1000; }
++
++#pragma mark - SPS sans reordonnancement
++
++typedef struct { const uint8_t *d; size_t n; size_t p; BOOL bad; } FBBits;
++
++static uint32_t FBBitsU(FBBits *b, int count)
++{
++  uint32_t v = 0;
++  for (int i = 0; i < count; i++) {
++    if ((b->p >> 3) >= b->n) { b->bad = YES; return 0; }
++    v = (v << 1) | ((b->d[b->p >> 3] >> (7 - (b->p & 7))) & 1);
++    b->p++;
++  }
++  return v;
++}
++
++static uint32_t FBBitsUE(FBBits *b)
++{
++  int zeros = 0;
++  while (!b->bad && 0 == FBBitsU(b, 1)) {
++    if (++zeros > 31) { b->bad = YES; return 0; }
++  }
++  return (uint32_t)((1u << zeros) - 1 + FBBitsU(b, zeros));
++}
++
++static int32_t FBBitsSE(FBBits *b)
++{
++  uint32_t k = FBBitsUE(b);
++  return (k & 1) ? (int32_t)((k + 1) / 2) : -(int32_t)(k / 2);
++}
++
++static void FBHrd(FBBits *b)
++{
++  uint32_t n = FBBitsUE(b) + 1;
++  FBBitsU(b, 8);
++  for (uint32_t i = 0; i < n && !b->bad; i++) { FBBitsUE(b); FBBitsUE(b); FBBitsU(b, 1); }
++  FBBitsU(b, 20);
++}
++
++typedef struct { NSMutableData *out; uint8_t cur; int used; } FBBitWriter;
++
++static void FBPut(FBBitWriter *w, uint32_t v, int count)
++{
++  for (int i = count - 1; i >= 0; i--) {
++    w->cur = (uint8_t)((w->cur << 1) | ((v >> i) & 1));
++    if (8 == ++w->used) { [w->out appendBytes:&w->cur length:1]; w->cur = 0; w->used = 0; }
++  }
++}
++
++static void FBPutUE(FBBitWriter *w, uint32_t v)
++{
++  uint32_t x = v + 1;
++  int len = 0;
++  for (uint32_t t = x; t; t >>= 1) { len++; }
++  FBPut(w, 0, len - 1);
++  FBPut(w, x, len);
++}
++
++/**
++ SPS (en-tete NAL compris) -> le meme, annoncant 0 image reordonnee et une reserve
++ d'une image. VideoToolbox n'ecrit pas cette mention : sans elle, la norme fait
++ garder au decodeur jusqu'a 16 images (WebKit : 300 a 2 600 ms de retard
++ mesures). nil si le SPS n'a pas la forme attendue (on garde alors l'original).
++ */
++NSData *FBSpsWithoutReorder(NSData *nal)
++{
++  if (nal.length < 4) { return nil; }
++  // RBSP : sans les octets anti-emulation.
++  NSMutableData *rbsp = [NSMutableData dataWithCapacity:nal.length];
++  const uint8_t *src = nal.bytes;
++  int zeros = 0;
++  for (NSUInteger i = 1; i < nal.length; i++) {
++    if (zeros >= 2 && 3 == src[i]) { zeros = 0; continue; }
++    [rbsp appendBytes:&src[i] length:1];
++    zeros = 0 == src[i] ? zeros + 1 : 0;
++  }
++  FBBits b = { rbsp.bytes, rbsp.length, 0, NO };
++  uint32_t profile = FBBitsU(&b, 8);
++  FBBitsU(&b, 16);
++  FBBitsUE(&b);
++  if (100 == profile || 110 == profile || 122 == profile || 244 == profile || 44 == profile
++      || 83 == profile || 86 == profile || 118 == profile || 128 == profile || 138 == profile
++      || 139 == profile || 134 == profile || 135 == profile) {
++    uint32_t chroma = FBBitsUE(&b);
++    if (3 == chroma) { FBBitsU(&b, 1); }
++    FBBitsUE(&b); FBBitsUE(&b); FBBitsU(&b, 1);
++    if (FBBitsU(&b, 1)) {
++      for (int i = 0; i < (3 != chroma ? 8 : 12) && !b.bad; i++) {
++        if (FBBitsU(&b, 1)) {
++          int size = i < 6 ? 16 : 64, last = 8, next = 8;
++          for (int j = 0; j < size && !b.bad; j++) {
++            if (next) { next = (last + FBBitsSE(&b) + 256) % 256; }
++            last = next ?: last;
++          }
++        }
++      }
++    }
++  }
++  FBBitsUE(&b);
++  uint32_t poc = FBBitsUE(&b);
++  if (0 == poc) {
++    FBBitsUE(&b);
++  } else if (1 == poc) {
++    FBBitsU(&b, 1); FBBitsSE(&b); FBBitsSE(&b);
++    uint32_t n = FBBitsUE(&b);
++    for (uint32_t i = 0; i < n && !b.bad; i++) { FBBitsSE(&b); }
++  }
++  uint32_t refs = FBBitsUE(&b);
++  FBBitsU(&b, 1); FBBitsUE(&b); FBBitsUE(&b);
++  if (!FBBitsU(&b, 1)) { FBBitsU(&b, 1); }
++  FBBitsU(&b, 1);
++  if (FBBitsU(&b, 1)) { FBBitsUE(&b); FBBitsUE(&b); FBBitsUE(&b); FBBitsUE(&b); }
++  size_t beforeVui = b.p;
++  BOOL vui = FBBitsU(&b, 1);
++  size_t cut = 0;
++  if (vui) {
++    if (FBBitsU(&b, 1) && 255 == FBBitsU(&b, 8)) { FBBitsU(&b, 32); }
++    if (FBBitsU(&b, 1)) { FBBitsU(&b, 1); }
++    if (FBBitsU(&b, 1)) { FBBitsU(&b, 4); if (FBBitsU(&b, 1)) { FBBitsU(&b, 24); } }
++    if (FBBitsU(&b, 1)) { FBBitsUE(&b); FBBitsUE(&b); }
++    if (FBBitsU(&b, 1)) { FBBitsU(&b, 32); FBBitsU(&b, 32); FBBitsU(&b, 1); }
++    BOOL nalHrd = FBBitsU(&b, 1);
++    if (nalHrd) { FBHrd(&b); }
++    BOOL vclHrd = FBBitsU(&b, 1);
++    if (vclHrd) { FBHrd(&b); }
++    if (nalHrd || vclHrd) { FBBitsU(&b, 1); }
++    FBBitsU(&b, 1);
++    cut = b.p;
++  }
++  if (b.bad) { return nil; }
++  FBBitWriter w = { [NSMutableData data], 0, 0 };
++  FBBits copy = { rbsp.bytes, rbsp.length, 0, NO };
++  size_t keep = vui ? cut : beforeVui;
++  for (size_t i = 0; i < keep; i++) { FBPut(&w, FBBitsU(&copy, 1), 1); }
++  if (!vui) {
++    FBPut(&w, 1, 1);   // vui_parameters_present_flag
++    FBPut(&w, 0, 8);   // aspect, overscan, signal, chroma, timing, HRD NAL, HRD VCL, pic_struct : absents
++  }
++  FBPut(&w, 1, 1);     // bitstream_restriction_flag
++  FBPut(&w, 1, 1);     // motion_vectors_over_pic_boundaries_flag
++  FBPutUE(&w, 2); FBPutUE(&w, 1); FBPutUE(&w, 16); FBPutUE(&w, 16);
++  FBPutUE(&w, 0);                       // max_num_reorder_frames
++  FBPutUE(&w, MAX(1u, refs));           // max_dec_frame_buffering
++  FBPut(&w, 1, 1);                      // rbsp_stop_one_bit
++  while (0 != w.used) { FBPut(&w, 0, 1); }
++  // Retour en EBSP (octets anti-emulation) avec l'en-tete NAL.
++  NSMutableData *out = [NSMutableData dataWithBytes:src length:1];
++  const uint8_t *r = w.out.bytes;
++  zeros = 0;
++  for (NSUInteger i = 0; i < w.out.length; i++) {
++    if (zeros >= 2 && r[i] <= 3) { uint8_t three = 3; [out appendBytes:&three length:1]; zeros = 0; }
++    [out appendBytes:&r[i] length:1];
++    zeros = 0 == r[i] ? zeros + 1 : 0;
++  }
++  return out;
++}
++
++@interface FBH264Encoder : NSObject
++@property (atomic, assign) NSUInteger bitrate;      // bits/s
++@property (atomic, assign) CGFloat scale;           // 0..1
++@property (atomic, assign) NSUInteger framerate;
++- (instancetype)initWithOutput:(void (^)(NSData *annexB, BOOL key, NSString *codec))output;
++- (void)submitJpeg:(NSData *)jpeg;
++- (void)forceKeyFrame;
++- (void)invalidate;
++@end
++
++@interface FBH264Encoder ()
++@property (nonatomic, copy) void (^output)(NSData *, BOOL, NSString *);
++@property (nonatomic, readonly) dispatch_queue_t queue;
++@property (nonatomic, readonly) NSLock *lock;
++@property (nonatomic, strong) NSData *nextJpeg;
++@property (nonatomic, assign) BOOL scheduled;
++@property (atomic, assign) BOOL wantKey;
++@property (nonatomic, strong) NSData *lastJpeg;
++@property (nonatomic, assign) VTCompressionSessionRef session;
++@property (nonatomic, assign) size_t width;
++@property (nonatomic, assign) size_t height;
++@property (nonatomic, assign) NSUInteger sessionBitrate;
++@property (nonatomic, assign) CVPixelBufferRef lastBuffer;
++@property (nonatomic, assign) BOOL invalid;
++@property (nonatomic, assign) int64_t frameIndex;
++@property (nonatomic, assign) CFAbsoluteTime lastKeyTime;
++// Decodeur JPEG materiel (VideoToolbox) : sort directement l'image au format de
++// l'encodeur, reduite si besoin, sans passer par le processeur.
++@property (nonatomic, assign) VTDecompressionSessionRef jpegSession;
++@property (nonatomic, assign) CMVideoFormatDescriptionRef jpegFormat;
++@property (nonatomic, assign) size_t jpegW;
++@property (nonatomic, assign) size_t jpegH;
++@property (nonatomic, assign) size_t jpegOutW;
++@property (nonatomic, assign) size_t jpegOutH;
++@property (nonatomic, assign) BOOL hwJpegFailed;
++@property (nonatomic, assign) OSType sessionFormat;
++@end
++
++@implementation FBH264Encoder
++
++- (instancetype)initWithOutput:(void (^)(NSData *, BOOL, NSString *))output
++{
++  if ((self = [super init])) {
++    _output = [output copy];
++    _queue = dispatch_queue_create("H264 Encoder Queue",
++        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
++    _lock = [[NSLock alloc] init];
++    _bitrate = 6000000;
++    _scale = 1.0;
++    _framerate = 30;
++    _wantKey = YES;
++  }
++  return self;
++}
++
++- (void)submitJpeg:(NSData *)jpeg
++{
++  [self.lock lock];
++  if (nil != self.nextJpeg) {
++    FBH264Count(@"capture_sautee", 0);
++  }
++  self.nextJpeg = jpeg;
++  BOOL schedule = !self.scheduled;
++  self.scheduled = YES;
++  [self.lock unlock];
++  if (!schedule) {
++    return;
++  }
++  __weak typeof(self) weakSelf = self;
++  dispatch_async(self.queue, ^{
++    while (YES) {
++      @autoreleasepool {
++        __strong typeof(weakSelf) me = weakSelf;
++        if (nil == me) { return; }
++        [me.lock lock];
++        NSData *jpeg = me.nextJpeg;
++        me.nextJpeg = nil;
++        if (nil == jpeg) {
++          me.scheduled = NO;
++          [me.lock unlock];
++          return;
++        }
++        [me.lock unlock];
++        [me encodeJpeg:jpeg];
++      }
++    }
++  });
++}
++
++- (void)forceKeyFrame
++{
++  self.wantKey = YES;
++  // Ecran immobile : aucune capture nouvelle n'arrivera. On reencode la derniere
++  // image pour que le nouveau lecteur ait tout de suite quelque chose.
++  __weak typeof(self) weakSelf = self;
++  dispatch_async(self.queue, ^{
++    __strong typeof(weakSelf) me = weakSelf;
++    if (nil != me && me.wantKey && NULL != me.lastBuffer && NULL != me.session) {
++      [me encodeBuffer:me.lastBuffer];
++    }
++  });
++}
++
++- (void)invalidate
++{
++  dispatch_sync(self.queue, ^{
++    self.invalid = YES;
++    [self dropSession];
++    [self dropJpegSession];
++    if (NULL != self.lastBuffer) {
++      CVPixelBufferRelease(self.lastBuffer);
++      self.lastBuffer = NULL;
++    }
++  });
++}
++
++- (void)dropSession
++{
++  if (NULL != self.session) {
++    VTCompressionSessionInvalidate(self.session);
++    CFRelease(self.session);
++    self.session = NULL;
++  }
++}
++
++static OSStatus FBSet(VTCompressionSessionRef s, CFStringRef key, CFTypeRef value, NSMutableDictionary *report)
++{
++  OSStatus st = VTSessionSetProperty(s, key, value);
++  report[(__bridge NSString *)key] = @(st);
++  if (noErr != st) {
++    [FBLogger logFmt:@"H264 : propriete %@ refusee (%d)", key, (int)st];
++  }
++  return st;
++}
++
++/**
++ Reglages de l'encodeur, partages avec la route d'essai /wda/h264test.
++ Renvoie le statut de chaque propriete (0 = acceptee).
++ */
++NSDictionary *FBH264Configure(VTCompressionSessionRef s, NSUInteger bitrate)
++{
++  NSMutableDictionary *r = [NSMutableDictionary dictionary];
++  FBSet(s, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue, r);
++  // Constrained Baseline : pas de reordonnancement possible, donc le decodeur du
++  // navigateur rend chaque image des qu'il la recoit. En High, Safari en gardait
++  // une reserve par precaution : 300 a 500 ms de retard mesures, jusqu'a 2,6 s
++  // pour les dernieres images d'un mouvement.
++  if (noErr != FBSet(s, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel, r)) {
++    FBSet(s, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel, r);
++  }
++  FBSet(s, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse, r);
++  // Debit moyen plafonne, pas debit constant : en ConstantBitRate l'encodeur
++  // remplit chaque image jusqu'a sa part (~24 Ko a 6 Mbit/s), meme ecran
++  // immobile -- 4 Mbit/s pour rien, et ces images empechaient de passer au
++  // ralenti. Le depassement de la moyenne seule (33 Mbit/s pour 6) venait des
++  // horodatages a l'heure reelle, corriges depuis : le plafond sur une seconde
++  // suffit.
++  FBSet(s, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(bitrate), r);
++  FBSet(s, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)@[@(bitrate * 3 / 2 / 8), @1], r);
++  // Pas de ExpectedFrameRate : la cadence change en cours de route (2 i/s page
++  // cachee, 30 a 60 regardee) et l'encodeur repartissait le debit pour 2 images
++  // par seconde. Il se cale sur les horodatages reels.
++  FBSet(s, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFTypeRef)@5, r);
++  // Aucune image retenue dans l'encodeur : chacune sort des qu'elle est encodee.
++  FBSet(s, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFTypeRef)@0, r);
++  return r;
++}
++
++- (BOOL)ensureSessionWidth:(size_t)w height:(size_t)h
++{
++  return [self ensureSessionWidth:w height:h format:kCVPixelFormatType_32BGRA];
++}
++
++- (BOOL)ensureSessionWidth:(size_t)w height:(size_t)h format:(OSType)format
++{
++  NSUInteger bitrate = self.bitrate;
++  if (NULL != self.session && w == self.width && h == self.height && bitrate == self.sessionBitrate
++      && format == self.sessionFormat) {
++    return YES;
++  }
++  [self dropSession];
++  self.sessionFormat = format;
++  NSDictionary *source = @{
++    (id)kCVPixelBufferPixelFormatTypeKey: @(format),
++    (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
++    (id)kCVPixelBufferWidthKey: @(w),
++    (id)kCVPixelBufferHeightKey: @(h),
++  };
++  VTCompressionSessionRef s = NULL;
++  OSStatus st = VTCompressionSessionCreate(NULL, (int32_t)w, (int32_t)h, kCMVideoCodecType_H264, NULL,
++                                           (__bridge CFDictionaryRef)source, NULL, NULL, NULL, &s);
++  if (noErr != st || NULL == s) {
++    [FBLogger logFmt:@"H264 : creation de l'encodeur refusee (%d)", (int)st];
++    return NO;
++  }
++  FBH264Configure(s, bitrate);
++  VTCompressionSessionPrepareToEncodeFrames(s);
++  self.session = s;
++  self.width = w;
++  self.height = h;
++  self.sessionBitrate = bitrate;
++  self.wantKey = YES;
++  return YES;
++}
++
++- (void)encodeJpeg:(NSData *)jpeg
++{
++  if (self.invalid) {
++    return;
++  }
++  // Ecran immobile = captures identiques : rien a encoder.
++  if (!self.wantKey && nil != self.lastJpeg && [self.lastJpeg isEqualToData:jpeg]) {
++    FBH264Count(@"identique", 0);
++    return;
++  }
++  CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
++  self.lastJpeg = jpeg;
++  if (!self.hwJpegFailed && [self encodeJpegHardware:jpeg since:t0]) {
++    return;
++  }
++  CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL);
++  if (NULL == src) {
++    return;
++  }
++  CGImageRef img = NULL;
++  CGFloat scale = self.scale;
++  if (scale > 0 && scale < 1) {
++    NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
++    CGFloat side = MAX([props[(id)kCGImagePropertyPixelWidth] doubleValue], [props[(id)kCGImagePropertyPixelHeight] doubleValue]);
++    // Le decodeur JPEG d'ImageIO reduit directement pendant le decodage : bien
++    // plus rapide que decoder en grand puis redimensionner.
++    img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
++      (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
++      (id)kCGImageSourceCreateThumbnailWithTransform: @NO,
++      (id)kCGImageSourceShouldCacheImmediately: @YES,
++      (id)kCGImageSourceThumbnailMaxPixelSize: @((NSInteger)round(side * scale)),
++    });
++  } else {
++    // Pas de cache immediat : le JPEG se decode une seule fois, directement dans
++    // le tampon de l'encodeur (CGContextDrawImage), au lieu d'etre decode puis
++    // recopie (11 Mo par image en pleine resolution).
++    img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
++  }
++  CFRelease(src);
++  if (NULL == img) {
++    return;
++  }
++  size_t w = CGImageGetWidth(img) & ~(size_t)1, h = CGImageGetHeight(img) & ~(size_t)1;
++  if (![self ensureSessionWidth:w height:h]) {
++    CGImageRelease(img);
++    return;
++  }
++  CVPixelBufferRef pb = NULL;
++  CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(self.session);
++  if (NULL == pool || kCVReturnSuccess != CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb)) {
++    // Reserve epuisee : un tampon hors reserve plutot qu'une image perdue.
++    FBH264Count(@"reserve_vide", 0);
++    CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_32BGRA,
++                        (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &pb);
++    if (NULL == pb) {
++      CGImageRelease(img);
++      return;
++    }
++  }
++  CVPixelBufferLockBaseAddress(pb, 0);
++  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
++  CGContextRef ctx = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(pb), w, h, 8, CVPixelBufferGetBytesPerRow(pb), cs,
++                                           kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
++  CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
++  CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), img);
++  CGContextRelease(ctx);
++  CGColorSpaceRelease(cs);
++  CVPixelBufferUnlockBaseAddress(pb, 0);
++  CGImageRelease(img);
++  FBH264Count(@"decodage_ms", FBMs(t0));
++  if (NULL != self.lastBuffer) {
++    CVPixelBufferRelease(self.lastBuffer);
++  }
++  self.lastBuffer = pb;   // garde la reference du pool
++  [self encodeBuffer:pb];
++}
++
++/** Largeur et hauteur lues dans l'en-tete JPEG (segment SOF), sans decoder. */
++static BOOL FBJpegSize(NSData *jpeg, size_t *w, size_t *h)
++{
++  const uint8_t *d = jpeg.bytes;
++  size_t n = jpeg.length, i = 2;
++  if (n < 4 || 0xFF != d[0] || 0xD8 != d[1]) {
++    return NO;
++  }
++  while (i + 9 < n) {
++    if (0xFF != d[i]) { return NO; }
++    uint8_t m = d[i + 1];
++    if (0xFF == m) { i++; continue; }
++    size_t len = ((size_t)d[i + 2] << 8) | d[i + 3];
++    if ((m >= 0xC0 && m <= 0xC3) || (m >= 0xC5 && m <= 0xC7) || (m >= 0xC9 && m <= 0xCB) || (m >= 0xCD && m <= 0xCF)) {
++      *h = ((size_t)d[i + 5] << 8) | d[i + 6];
++      *w = ((size_t)d[i + 7] << 8) | d[i + 8];
++      return *w > 0 && *h > 0;
++    }
++    if (0xDA == m) { return NO; }
++    i += 2 + len;
++  }
++  return NO;
++}
++
++- (void)dropJpegSession
++{
++  if (NULL != self.jpegSession) {
++    VTDecompressionSessionInvalidate(self.jpegSession);
++    CFRelease(self.jpegSession);
++    self.jpegSession = NULL;
++  }
++  if (NULL != self.jpegFormat) {
++    CFRelease(self.jpegFormat);
++    self.jpegFormat = NULL;
++  }
++}
++
++/**
++ Voie materielle : le JPEG est decode par VideoToolbox, qui sort directement une
++ image 4:2:0 a la taille voulue, prete pour l'encodeur. Le decodage logiciel
++ (ImageIO + CGContextDrawImage) coutait ~12 ms de processeur par image, soit
++ ~35 % d'un coeur a 33 i/s. NO si la voie n'est pas disponible : on retombe alors
++ sur le decodage logiciel, pour de bon si l'echec vient du decodeur.
++ */
++- (BOOL)encodeJpegHardware:(NSData *)jpeg since:(CFAbsoluteTime)t0
++{
++  size_t w = 0, h = 0;
++  if (!FBJpegSize(jpeg, &w, &h)) {
++    return NO;
++  }
++  CGFloat scale = self.scale > 0 && self.scale < 1 ? self.scale : 1;
++  size_t ow = ((size_t)round(w * scale)) & ~(size_t)1, oh = ((size_t)round(h * scale)) & ~(size_t)1;
++  OSType format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
++  if (NULL == self.jpegSession || w != self.jpegW || h != self.jpegH || ow != self.jpegOutW || oh != self.jpegOutH) {
++    [self dropJpegSession];
++    CMVideoFormatDescriptionRef fmt = NULL;
++    if (noErr != CMVideoFormatDescriptionCreate(NULL, kCMVideoCodecType_JPEG, (int32_t)w, (int32_t)h, NULL, &fmt)) {
++      self.hwJpegFailed = YES;
++      return NO;
++    }
++    NSDictionary *dest = @{
++      (id)kCVPixelBufferPixelFormatTypeKey: @(format),
++      (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
++      (id)kCVPixelBufferWidthKey: @(ow),
++      (id)kCVPixelBufferHeightKey: @(oh),
++    };
++    VTDecompressionSessionRef ds = NULL;
++    OSStatus st = VTDecompressionSessionCreate(NULL, fmt, NULL, (__bridge CFDictionaryRef)dest, NULL, &ds);
++    if (noErr != st || NULL == ds) {
++      [FBLogger logFmt:@"H264 : decodeur JPEG materiel refuse (%d), decodage logiciel", (int)st];
++      FBH264Count(@"jpeg_materiel_refuse", st);
++      CFRelease(fmt);
++      self.hwJpegFailed = YES;
++      return NO;
++    }
++    self.jpegSession = ds;
++    self.jpegFormat = fmt;
++    self.jpegW = w; self.jpegH = h; self.jpegOutW = ow; self.jpegOutH = oh;
++  }
++  CMBlockBufferRef bb = NULL;
++  if (kCMBlockBufferNoErr != CMBlockBufferCreateWithMemoryBlock(NULL, (void *)jpeg.bytes, jpeg.length, kCFAllocatorNull,
++                                                                NULL, 0, jpeg.length, 0, &bb)) {
++    return NO;
++  }
++  CMSampleBufferRef sb = NULL;
++  size_t size = jpeg.length;
++  OSStatus st = CMSampleBufferCreateReady(NULL, bb, self.jpegFormat, 1, 0, NULL, 1, &size, &sb);
++  CFRelease(bb);
++  if (noErr != st || NULL == sb) {
++    return NO;
++  }
++  __block CVPixelBufferRef out = NULL;
++  __block OSStatus decodeStatus = noErr;
++  st = VTDecompressionSessionDecodeFrameWithOutputHandler(self.jpegSession, sb, 0, NULL,
++      ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime pts, CMTime duration) {
++    decodeStatus = status;
++    if (noErr == status && NULL != image) {
++      out = CVPixelBufferRetain(image);
++    }
++  });
++  // Decodage synchrone : le JPEG (memoire empruntee) doit vivre jusque-la.
++  VTDecompressionSessionWaitForAsynchronousFrames(self.jpegSession);
++  CFRelease(sb);
++  if (noErr != st || NULL == out) {
++    [FBLogger logFmt:@"H264 : decodage JPEG materiel en echec (%d / %d), decodage logiciel", (int)st, (int)decodeStatus];
++    FBH264Count(@"jpeg_materiel_echec", 0);
++    [self dropJpegSession];
++    self.hwJpegFailed = YES;
++    return NO;
++  }
++  if (![self ensureSessionWidth:CVPixelBufferGetWidth(out) height:CVPixelBufferGetHeight(out) format:format]) {
++    CVPixelBufferRelease(out);
++    return YES;
++  }
++  FBH264Count(@"decodage_materiel_ms", FBMs(t0));
++  if (NULL != self.lastBuffer) {
++    CVPixelBufferRelease(self.lastBuffer);
++  }
++  self.lastBuffer = out;
++  [self encodeBuffer:out];
++  return YES;
++}
++
++- (void)encodeBuffer:(CVPixelBufferRef)pb
++{
++  // Images-cles forcees au plus toutes les 300 ms : un lecteur en retard en
++  // redemandait a chaque image, et ces grosses images aggravaient son retard.
++  CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
++  BOOL key = self.wantKey && (0 == self.lastKeyTime || now - self.lastKeyTime > 0.3);
++  if (key) {
++    self.wantKey = NO;
++    self.lastKeyTime = now;
++  }
++  NSDictionary *opts = key ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES} : nil;
++  // Horodatage a pas regulier (1/30 s), pas a l'heure reelle : apres une seconde
++  // d'ecran immobile, l'encodeur croyait avoir une seconde de debit en reserve
++  // et la depensait sur l'image suivante (2,1 Mo mesures pour une seule image,
++  // d'ou le delai puis la saccade). Chaque image a ainsi le meme budget.
++  CMTime pts = CMTimeMake(++self.frameIndex, 30);
++  __weak typeof(self) weakSelf = self;
++  CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
++  OSStatus st = VTCompressionSessionEncodeFrameWithOutputHandler(self.session, pb, pts, kCMTimeInvalid,
++      (__bridge CFDictionaryRef)opts, NULL, ^(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
++    FBH264Count(@"encodage_ms", FBMs(t0));
++    if (noErr != status || NULL == sb) {
++      FBH264Count(@"encodage_echec", 0);
++      return;
++    }
++    FBH264Count(key ? @"sortie_cle_ko" : @"sortie_ko", CMSampleBufferGetTotalSampleSize(sb) / 1024.0);
++    [weakSelf emit:sb];
++  });
++  if (noErr != st) {
++    [FBLogger logFmt:@"H264 : encodage refuse (%d)", (int)st];
++    self.wantKey = YES;
++    // Une session devenue invalide (app suspendue, encodeur repris) se recree
++    // a la prochaine image.
++    [self dropSession];
++    return;
++  }
++}
++
++- (void)emit:(CMSampleBufferRef)sb
++{
++  BOOL key = YES;
++  CFArrayRef att = CMSampleBufferGetSampleAttachmentsArray(sb, false);
++  if (NULL != att && CFArrayGetCount(att) > 0) {
++    CFDictionaryRef d = CFArrayGetValueAtIndex(att, 0);
++    key = !CFDictionaryContainsKey(d, kCMSampleAttachmentKey_NotSync);
++  }
++  static const uint8_t code[4] = {0, 0, 0, 1};
++  NSMutableData *out = [NSMutableData data];
++  NSString *codec = nil;
++  CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sb);
++  if (key && NULL != fmt) {
++    size_t count = 0;
++    CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &count, NULL);
++    for (size_t i = 0; i < count; i++) {
++      const uint8_t *ps = NULL;
++      size_t len = 0;
++      if (noErr == CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &len, NULL, NULL)) {
++        [out appendBytes:code length:4];
++        NSData *sps = (len > 0 && 7 == (ps[0] & 0x1F)) ? FBSpsWithoutReorder([NSData dataWithBytes:ps length:len]) : nil;
++        if (nil != sps) {
++          [out appendData:sps];
++        } else {
++          [out appendBytes:ps length:len];
++        }
++        if (0 == i && len >= 4) {
++          codec = [NSString stringWithFormat:@"avc1.%02x%02x%02x", ps[1], ps[2], ps[3]];
++        }
++      }
++    }
++  }
++  CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
++  size_t total = 0;
++  char *base = NULL;
++  if (NULL == bb || kCMBlockBufferNoErr != CMBlockBufferGetDataPointer(bb, 0, NULL, &total, &base)) {
++    return;
++  }
++  // AVCC (longueur sur 4 octets) -> Annex B (code de depart).
++  size_t off = 0;
++  while (off + 4 <= total) {
++    uint32_t n = 0;
++    memcpy(&n, base + off, 4);
++    n = CFSwapInt32BigToHost(n);
++    off += 4;
++    if (off + n > total) {
++      break;
++    }
++    [out appendBytes:code length:4];
++    [out appendBytes:base + off length:n];
++    off += n;
++  }
++  self.output(out, key, codec);
++}
++
++- (void)dealloc
++{
++  [self dropSession];
++  [self dropJpegSession];
++  if (NULL != _lastBuffer) {
++    CVPixelBufferRelease(_lastBuffer);
++  }
++}
++
++@end
++
+ static const NSUInteger MAX_FPS = 60;
+-static const NSTimeInterval FRAME_TIMEOUT = 1.;
++// Nombre de captures laissees en vol. L'appel _XCT_requestScreenshot est un
++// aller-retour XPC vers testmanagerd : sa latence domine le cout par image,
++// donc en recouvrir plusieurs multiplie la cadence.
++// Chaque requete en vol fait exister une capture pleine resolution cote
++// appareil. A 1124x2436, huit simultanees suffisent a faire tuer le runner par
++// iOS pour pression memoire. Quatre suffisent : mesure 37,9 img/s contre 44.
++static const NSUInteger MAX_IN_FLIGHT = 4;
++// Un client lent n'est plus deconnecte : on saute ses images (contre-pression).
++static const NSTimeInterval FRAME_TIMEOUT = 10.;
++static const long MJPEG_WRITE_TAG = 42;
++static const long H264_WRITE_TAG = 43;
++// Images encore en cours d'ecriture au-dela desquelles on saute (MJPEG) ou on
++// attend la prochaine image-cle (H.264, une image intermediaire ne se saute pas).
++static const NSUInteger MJPEG_MAX_PENDING = 2;
++static const NSUInteger H264_MAX_PENDING = 4;
+ static const NSTimeInterval FAILURE_BACKOFF_MIN = 1.0;
+ static const NSTimeInterval FAILURE_BACKOFF_MAX = 10.0;
+ 
+ static NSString *const SERVER_NAME = @"WDA MJPEG Server";
+ static const char *QUEUE_NAME = "JPEG Screenshots Provider Queue";
+ 
++// Ecran immobile depuis IDLE_AFTER : on ne capture plus qu'IDLE_FPS fois par
++// seconde (mesure : 295 captures identiques sur 444, ~33/s pour rien). Un
++// changement d'image ou un reveil (« R » sur la connexion video, POST
++// /wda/reveil : un toucher HID que WDA ne voit pas passer) rend la cadence pleine.
++static const uint64_t IDLE_AFTER_NS = NSEC_PER_SEC;
++static const NSUInteger IDLE_FPS = 4;
++static _Atomic uint64_t FBWakeNs = 0;
++
++void FBMjpegWake(void)
++{
++  FBWakeNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++}
++
+ static NSUInteger FBNormalizedMjpegFramerate(NSUInteger framerate)
+ {
+   return (0 == framerate || framerate > MAX_FPS) ? MAX_FPS : framerate;
+@@ -36,6 +782,7 @@ static NSUInteger FBNormalizedMjpegFramerate(NSUInteger framerate)
+ @interface FBMjpegServer()
+ 
+ @property (nonatomic, readonly) dispatch_queue_t backgroundQueue;
++@property (nonatomic, readonly) dispatch_queue_t sendQueue;
+ @property (nonatomic, readonly) NSMutableArray<GCDAsyncSocket *> *listeningClients;
+ @property (nonatomic, readonly) FBImageProcessor *imageProcessor;
+ @property (nonatomic, readonly) long long mainScreenID;
+@@ -43,6 +790,27 @@ @interface FBMjpegServer()
+ @property (atomic, assign) BOOL isStreaming;
+ @property (nonatomic, assign) NSUInteger sentFramesCount;
+ @property (nonatomic, assign) NSUInteger sentBytesCount;
++@property (nonatomic, assign) NSUInteger inFlight;
++@property (nonatomic, assign) uint64_t lastIssueNs;
++@property (nonatomic, assign) double gridScale;   // 1 = cadence demandee
++@property (nonatomic, assign) NSUInteger skips;
++@property (nonatomic, assign) uint64_t lastTuneNs;
++@property (nonatomic, assign) uint64_t seqIssued;
++@property (nonatomic, assign) uint64_t seqSent;
++@property (nonatomic, strong) NSData *lastSentData;
++@property (nonatomic, strong) NSMutableDictionary<NSValue *, NSNumber *> *pendingWrites;
++@property (nonatomic, assign) uint64_t lastSentNs;
++@property (nonatomic, readonly) NSMutableArray<GCDAsyncSocket *> *h264Clients;
++@property (nonatomic, readonly) NSMutableSet<NSValue *> *h264WaitingKey;
++@property (nonatomic, readonly) NSMutableSet<NSValue *> *h264ConfigSent;
++@property (nonatomic, strong) FBH264Encoder *h264Encoder;
++@property (nonatomic, copy) NSString *h264Codec;
++@property (nonatomic, assign) uint64_t lastChangeNs;
++@property (nonatomic, strong) NSData *lastCaptureData;
++@property (nonatomic, assign) BOOL wasIdle;
++@property (nonatomic, readonly) NSMutableDictionary<NSValue *, NSArray<NSNumber *> *> *h264Params;
++@property (atomic, assign) CGFloat h264CaptureQuality;   // 0 = celle du MJPEG
++@property (atomic, assign) BOOL h264CaptureHeic;
+ 
+ @end
+ 
+@@ -53,93 +821,239 @@ - (instancetype)init
+ {
+   if ((self = [super init])) {
+     _consecutiveScreenshotFailures = 0;
++    _inFlight = 0;
++    _lastIssueNs = 0;
++    _gridScale = 1.0;
++    _skips = 0;
++    _lastTuneNs = 0;
++    _seqIssued = 0;
++    _seqSent = 0;
++    _lastSentData = nil;
++    _pendingWrites = [NSMutableDictionary dictionary];
++    _lastSentNs = 0;
+     _isStreaming = YES;
+     _sentFramesCount = 0;
+     _sentBytesCount = 0;
+     _listeningClients = [NSMutableArray array];
++    _h264Clients = [NSMutableArray array];
++    _h264WaitingKey = [NSMutableSet set];
++    _h264ConfigSent = [NSMutableSet set];
++    _h264Params = [NSMutableDictionary dictionary];
+     _imageProcessor = [[FBImageProcessor alloc] init];
+     _mainScreenID = [XCUIScreen.mainScreen displayID];
+-    dispatch_queue_attr_t queueAttributes = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
++    dispatch_queue_attr_t queueAttributes = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+     _backgroundQueue = dispatch_queue_create(QUEUE_NAME, queueAttributes);
++    // L'envoi aux clients a sa PROPRE queue : sinon un client lent (reseau
++    // charge) fait refluer la pression jusque dans la boucle de capture, et
++    // les trous se retrouvent graves dans les horodatages eux-memes.
++    _sendQueue = dispatch_queue_create("JPEG Screenshots Send Queue",
++        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+     __weak typeof(self) weakSelf = self;
+     dispatch_async(_backgroundQueue, ^{
+-      [weakSelf streamScreenshot];
++      [weakSelf pump];
+     });
+   }
+   return self;
+ }
+ 
+-- (void)scheduleNextScreenshotWithInterval:(uint64_t)timerInterval timeStarted:(uint64_t)timeStarted
++/**
++ Pompe de capture. Contrairement a la boucle d'origine (une capture
++ synchrone a la fois, bloquee sur un semaphore), on garde jusqu'a
++ MAX_IN_FLIGHT requetes simultanees : la latence de l'aller-retour XPC se
++ recouvre au lieu de s'additionner.
++ Doit toujours s'executer sur backgroundQueue.
++ */
++- (void)pump
+ {
+   if (!self.isStreaming) {
+     return;
+   }
+-  uint64_t timeElapsed = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - timeStarted;
+-  int64_t nextTickDelta = (int64_t)timerInterval - (int64_t)timeElapsed;
++  dispatch_queue_t queue = self.backgroundQueue;
+   __weak typeof(self) weakSelf = self;
+-  if (nextTickDelta > 0) {
+-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, nextTickDelta), self.backgroundQueue, ^{
+-      [weakSelf streamScreenshot];
+-    });
+-  } else {
+-    // Try to do our best to keep the FPS at a decent level
+-    dispatch_async(self.backgroundQueue, ^{
+-      [weakSelf streamScreenshot];
+-    });
++
++  BOOL hasClients;
++  @synchronized (self.listeningClients) {
++    hasClients = self.listeningClients.count > 0 || self.h264Clients.count > 0;
+   }
+-}
+ 
+-- (void)streamScreenshot
+-{
+-  if (!self.isStreaming) {
++  NSUInteger framerate = FBNormalizedMjpegFramerate(FBConfiguration.sharedInstance.mjpegServerFramerate);
++  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++  uint64_t active = MAX(self.lastChangeNs, (uint64_t)FBWakeNs);
++  BOOL idle = 0 != active && now > active + IDLE_AFTER_NS;
++  if (idle) {
++    framerate = MIN(framerate, IDLE_FPS);
++  } else if (self.wasIdle) {
++    self.lastIssueNs = now;   // reveil : on repart tout de suite, pas a la prochaine echeance lente
++  }
++  self.wasIdle = idle;
++
++  // Grille auto-adaptative. Quand les reponses tardent (bus USB partage entre
++  // plusieurs telephones), toutes les requetes sont en vol et la pompe saute
++  // des creneaux : le trou se grave alors dans les horodatages et se voit a
++  // l'ecran. On prefere ralentir la grille et rester regulier.
++  if (self.lastTuneNs == 0) { self.lastTuneNs = now; }
++  if (idle) {
++    self.skips = 0;
++  }
++  if (now - self.lastTuneNs > NSEC_PER_SEC) {
++    if (self.skips > 2) {
++      self.gridScale = MIN(4.0, self.gridScale * 1.35);      // on ralentit
++    } else if (self.skips == 0) {
++      self.gridScale = MAX(1.0, self.gridScale * 0.92);      // on retente plus vite
++    }
++    self.skips = 0;
++    self.lastTuneNs = now;
++  }
++  uint64_t interval = (uint64_t)(self.gridScale / (double)framerate * NSEC_PER_SEC);
++
++  if (!hasClients) {
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC / 10)), queue, ^{
++      [weakSelf pump];
++    });
+     return;
+   }
+-  NSUInteger framerate = FBNormalizedMjpegFramerate(FBConfiguration.sharedInstance.mjpegServerFramerate);
+-  uint64_t timerInterval = (uint64_t)(1.0 / (double)framerate * NSEC_PER_SEC);
+-  uint64_t timeStarted = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+-  @synchronized (self.listeningClients) {
+-    if (0 == self.listeningClients.count) {
+-      [self scheduleNextScreenshotWithInterval:timerInterval timeStarted:timeStarted];
+-      return;
++
++  // Les requetes partent sur une GRILLE FIXE, pas des qu'un emplacement se
++  // libere : c'est l'instant d'emission qui date l'image, donc une emission
++  // irreguliere produit un flux irregulier, quelle que soit la cadence
++  // moyenne. Plusieurs requetes restent en vol pour garder le debit.
++  if (self.lastIssueNs == 0) {
++    self.lastIssueNs = now;
++  }
++  if (self.inFlight >= MAX_IN_FLIGHT && now + interval / 4 >= self.lastIssueNs) {
++    self.skips++;                       // creneau manque faute d'emplacement
++  }
++  while (self.inFlight < MAX_IN_FLIGHT && now + interval / 4 >= self.lastIssueNs) {
++    uint64_t issuedNs = self.lastIssueNs;      // instant theorique de la grille
++    self.lastIssueNs += interval;
++    if (now > self.lastIssueNs + 4 * interval) {
++      self.lastIssueNs = now + interval;       // trop de retard : on se recale
++    }
++    self.inFlight += 1;
++    uint64_t seq = ++self.seqIssued;
++    CGFloat compressionQuality = MAX(FBMinCompressionQuality,
++                                     MIN(FBMaxCompressionQuality, (double)FBConfiguration.sharedInstance.mjpegServerScreenshotQuality / 100.0));
++    // H.264 seul : la capture n'est qu'une etape (l'image est reencodee), on
++    // peut la demander plus legere ou en HEIC (encode et decode par le circuit
++    // dedie) si le lecteur l'a voulu.
++    UTType *uti = UTTypeJPEG;
++    BOOL mjpegClients;
++    @synchronized (self.listeningClients) {
++      mjpegClients = self.listeningClients.count > 0;
++    }
++    if (!mjpegClients) {
++      if (self.h264CaptureQuality > 0) {
++        compressionQuality = self.h264CaptureQuality;
++      }
++      if (self.h264CaptureHeic) {
++        uti = UTTypeHEIC;
++      }
+     }
++    CFAbsoluteTime capT0 = CFAbsoluteTimeGetCurrent();
++    [FBScreenshot takeInOriginalResolutionWithScreenID:self.mainScreenID
++                                    compressionQuality:compressionQuality
++                                                   uti:uti
++                                            completion:^(NSData *data, NSError *err) {
++      FBH264Count(@"capture_ms", FBMs(capT0));
++      dispatch_async(queue, ^{
++        [weakSelf handleFrame:data sequence:seq issued:issuedNs error:err];
++      });
++    }];
+   }
+ 
+-  NSError *error;
+-  CGFloat compressionQuality = MAX(FBMinCompressionQuality,
+-                                   MIN(FBMaxCompressionQuality, (double)FBConfiguration.sharedInstance.mjpegServerScreenshotQuality / 100.0));
+-  NSData *screenshotData = [FBScreenshot takeInOriginalResolutionWithScreenID:self.mainScreenID
+-                                                           compressionQuality:compressionQuality
+-                                                                          uti:UTTypeJPEG
+-                                                                      timeout:FRAME_TIMEOUT
+-                                                                        error:&error];
++  // Prochain reveil : juste avant la prochaine echeance de la grille, et au plus
++  // tard dans 20 ms pour qu'un reveil (toucher) ne reste pas en attente du
++  // creneau lent de l'ecran immobile.
++  int64_t delay = (int64_t)self.lastIssueNs - (int64_t)now - (int64_t)(interval / 4);
++  if (delay < (int64_t)(NSEC_PER_SEC / 2000)) {
++    delay = (int64_t)(NSEC_PER_SEC / 2000);
++  }
++  if (delay > (int64_t)(NSEC_PER_SEC / 50)) {
++    delay = (int64_t)(NSEC_PER_SEC / 50);
++  }
++  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), queue, ^{
++    [weakSelf pump];
++  });
++}
++
++- (void)handleFrame:(NSData *)screenshotData sequence:(uint64_t)seq issued:(uint64_t)issuedNs error:(NSError *)error
++{
++  if (self.inFlight > 0) {
++    self.inFlight -= 1;
++  }
+   if (nil == screenshotData) {
+     [FBLogger logFmt:@"%@", error.description];
+     self.consecutiveScreenshotFailures++;
+-    NSTimeInterval backoffSeconds = MIN(FAILURE_BACKOFF_MAX,
+-                                        FAILURE_BACKOFF_MIN * (1 << MIN(self.consecutiveScreenshotFailures, 4)));
+-    uint64_t backoffInterval = (uint64_t)(backoffSeconds * NSEC_PER_SEC);
+-    [self scheduleNextScreenshotWithInterval:backoffInterval timeStarted:timeStarted];
+     return;
+   }
+-
+   self.consecutiveScreenshotFailures = 0;
+ 
++  // Les reponses XPC peuvent revenir dans le desordre : on jette les retardataires
++  // plutot que de faire reculer l'image.
++  if (seq <= self.seqSent) {
++    return;
++  }
++  self.seqSent = seq;
++  // MJPEG seul : un JPEG different = l'ecran a change. Avec le H.264, c'est la
++  // taille de l'image encodee qui en juge (sendH264) : iOS rend parfois un JPEG
++  // aux octets differents pour un ecran identique (~1 fois par seconde mesure),
++  // ce qui empechait de jamais passer au ralenti.
++  BOOL encoding;
++  @synchronized (self.listeningClients) {
++    encoding = self.h264Clients.count > 0;
++  }
++  if (!encoding && (nil == self.lastCaptureData || ![self.lastCaptureData isEqualToData:screenshotData])) {
++    self.lastChangeNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++  }
++  self.lastCaptureData = screenshotData;
++
++  BOOL mjpeg, h264;
++  @synchronized (self.listeningClients) {
++    mjpeg = self.listeningClients.count > 0;
++    h264 = self.h264Clients.count > 0;
++  }
++  if (h264) {
++    [self.h264Encoder submitJpeg:screenshotData];
++  }
++  if (!mjpeg) {
++    return;
++  }
+   CGFloat scalingFactor = FBConfiguration.sharedInstance.mjpegScalingFactor / 100.0;
+   __weak typeof(self) weakSelf = self;
+   [self.imageProcessor submitImageData:screenshotData
+                          scalingFactor:scalingFactor
+-                     completionHandler:^(NSData * _Nonnull scaled) {
+-    [weakSelf sendScreenshot:scaled];
++                     completionHandler:^(NSData * _Nonnull prete) {
++    __strong typeof(weakSelf) strongSelf = weakSelf;
++    if (nil == strongSelf) { return; }
++    dispatch_async(strongSelf.sendQueue, ^{
++      [strongSelf sendScreenshot:prete captured:issuedNs];
++    });
+   }];
+-
+-  [self scheduleNextScreenshotWithInterval:timerInterval timeStarted:timeStarted];
+ }
+ 
+-- (void)sendScreenshot:(NSData *)screenshotData {
++- (void)sendScreenshot:(NSData *)screenshotData captured:(uint64_t)capturedNs {
+   if (!self.isStreaming) {
+     return;
+   }
+-  NSString *chunkHeader = [NSString stringWithFormat:@"--BoundaryString\r\nContent-type: image/jpeg\r\nContent-Length: %@\r\n\r\n", @(screenshotData.length)];
++
++  // Un ecran immobile produit des images strictement identiques. Les envoyer
++  // sature l'USB pour rien -- surtout avec plusieurs telephones sur le meme
++  // bus. On les jette, avec une image de rappel par seconde pour qu'un client
++  // qui vient de se connecter ait toujours quelque chose a afficher.
++  uint64_t nowNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++  if (nil != self.lastSentData
++      && [self.lastSentData isEqualToData:screenshotData]
++      && nowNs - self.lastSentNs < NSEC_PER_SEC) {
++    return;
++  }
++  self.lastSentData = screenshotData;
++  self.lastSentNs = nowNs;
++  // Instant de capture transporte avec l'image : sans lui, le client ne peut
++  // que deviner la cadence a partir des instants d'arrivee, que le
++  // dedoublonnage et la gigue du transport rendent irreguliers.
++  NSString *chunkHeader = [NSString stringWithFormat:
++      @"--BoundaryString\r\nContent-type: image/jpeg\r\nX-Capture-Us: %llu\r\nContent-Length: %@\r\n\r\n",
++      capturedNs / 1000, @(screenshotData.length)];
+   NSMutableData *chunk = [[chunkHeader dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+   [chunk appendData:screenshotData];
+   [chunk appendData:(id)[@"\r\n\r\n" dataUsingEncoding:NSUTF8StringEncoding]];
+@@ -147,10 +1061,23 @@ - (void)sendScreenshot:(NSData *)screenshotData {
+     if (!self.isStreaming || 0 == self.listeningClients.count) {
+       return;
+     }
+-    NSUInteger clientCount = self.listeningClients.count;
++    NSUInteger clientCount = 0;
+     for (GCDAsyncSocket *client in self.listeningClients) {
+-      // Slow clients should fail/close instead of buffering indefinitely.
+-      [client writeData:chunk withTimeout:FRAME_TIMEOUT tag:0];
++      // Contre-pression : tant que les ecritures precedentes ne sont pas
++      // terminees, on JETTE l'image au lieu de l'empiler. Sans cela, un lecteur
++      // plus lent que la capture fait croitre la file d'envoi : image figee
++      // puis rattrapage en accelere, jusqu'a ce qu'iOS tue le runner.
++      NSValue *key = [NSValue valueWithNonretainedObject:client];
++      NSUInteger pending = [self.pendingWrites[key] unsignedIntegerValue];
++      if (pending >= MJPEG_MAX_PENDING) {
++        continue;
++      }
++      self.pendingWrites[key] = @(pending + 1);
++      [client writeData:chunk withTimeout:FRAME_TIMEOUT tag:MJPEG_WRITE_TAG];
++      clientCount++;
++    }
++    if (0 == clientCount) {
++      return;
+     }
+     self.sentFramesCount++;
+     self.sentBytesCount += chunk.length * clientCount;
+@@ -171,12 +1098,30 @@ - (void)didClientConnect:(GCDAsyncSocket *)newClient
+   [newClient readDataWithTimeout:-1 tag:0];
+ }
+ 
+-- (void)didClientSendData:(GCDAsyncSocket *)client
++- (void)client:(GCDAsyncSocket *)client didReadData:(NSData *)data
+ {
++  BOOL isH264, isMjpeg;
+   @synchronized (self.listeningClients) {
+-    if ([self.listeningClients containsObject:client]) {
+-      return;
++    isMjpeg = [self.listeningClients containsObject:client];
++    isH264 = [self.h264Clients containsObject:client];
++  }
++  if (isH264 || isMjpeg) {
++    // Un lecteur peut ecrire a tout moment : « R » = un toucher vient de partir
++    // (cadence pleine tout de suite), « K » = il veut une image-cle (H.264).
++    if (memchr(data.bytes, 'R', data.length) != NULL) {
++      FBMjpegWake();
++    }
++    if (isH264 && memchr(data.bytes, 'K', data.length) != NULL) {
++      [self.h264Encoder forceKeyFrame];
+     }
++    [client readDataWithTimeout:-1 tag:0];
++    return;
++  }
++  NSString *head = [[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, MIN(data.length, (NSUInteger)512))]
++                                         encoding:NSASCIIStringEncoding] ?: @"";
++  if ([head hasPrefix:@"GET /h264"]) {
++    [self startH264ForClient:client request:head];
++    return;
+   }
+ 
+   [FBLogger logFmt:@"Starting screenshots broadcast for the client at %@:%d", client.connectedHost, client.connectedPort];
+@@ -185,12 +1130,181 @@ - (void)didClientSendData:(GCDAsyncSocket *)client
+   @synchronized (self.listeningClients) {
+     [self.listeningClients addObject:client];
+   }
++  FBMjpegWake();
++  [client readDataWithTimeout:-1 tag:0];
++}
++
++- (void)client:(GCDAsyncSocket *)sock didWriteDataWithTag:(long)tag
++{
++  if (MJPEG_WRITE_TAG != tag && H264_WRITE_TAG != tag) {
++    return;
++  }
++  @synchronized (self.listeningClients) {
++    NSValue *key = [NSValue valueWithNonretainedObject:sock];
++    NSUInteger n = [self.pendingWrites[key] unsignedIntegerValue];
++    self.pendingWrites[key] = n > 0 ? @(n - 1) : @0;
++  }
++}
++
++#pragma mark - H.264
++
++static NSString *FBQueryValue(NSString *request, NSString *name)
++{
++  NSString *line = [request componentsSeparatedByString:@"\r\n"].firstObject ?: @"";
++  NSRange q = [line rangeOfString:@"?"];
++  if (NSNotFound == q.location) {
++    return nil;
++  }
++  NSString *query = [[line substringFromIndex:q.location + 1] componentsSeparatedByString:@" "].firstObject;
++  for (NSString *pair in [query componentsSeparatedByString:@"&"]) {
++    NSArray<NSString *> *kv = [pair componentsSeparatedByString:@"="];
++    if (2 == kv.count && [kv[0] isEqualToString:name]) {
++      return kv[1];
++    }
++  }
++  return nil;
++}
++
++/**
++ GET /h264?debit=BITS&echelle=POURCENT
++ Corps : une suite de messages [taille u32 BE][type u8][donnees], taille
++ comptant l'octet de type. Type 16 = configuration JSON {"codec": "avc1.xxxxxx"},
++ 0 = image-cle (SPS+PPS+IDR en Annex B), 1 = image intermediaire.
++ */
++- (void)startH264ForClient:(GCDAsyncSocket *)client request:(NSString *)request
++{
++  [FBLogger logFmt:@"Starting H264 broadcast for the client at %@:%d", client.connectedHost, client.connectedPort];
++  NSString *header = @"HTTP/1.0 200 OK\r\nServer: WDA H264\r\nConnection: close\r\nCache-Control: no-cache, private\r\nContent-Type: application/octet-stream\r\n\r\n";
++  [client writeData:(id)[header dataUsingEncoding:NSUTF8StringEncoding] withTimeout:-1 tag:0];
++  @synchronized (self.listeningClients) {
++    if (nil == self.h264Encoder) {
++      __weak typeof(self) weakSelf = self;
++      self.h264Encoder = [[FBH264Encoder alloc] initWithOutput:^(NSData *annexB, BOOL key, NSString *codec) {
++        __strong typeof(weakSelf) me = weakSelf;
++        if (nil == me) { return; }
++        dispatch_async(me.sendQueue, ^{
++          [me sendH264:annexB key:key codec:codec];
++        });
++      }];
++    }
++    NSInteger debit = [FBQueryValue(request, @"debit") integerValue];
++    NSInteger echelle = [FBQueryValue(request, @"echelle") integerValue];
++    NSInteger qcapture = [FBQueryValue(request, @"qcapture") integerValue];
++    NSValue *key = [NSValue valueWithNonretainedObject:client];
++    self.h264Params[key] = @[@(debit > 0 ? debit : 6000000), @(echelle > 0 ? MIN(100, echelle) : 100)];
++    [self applyH264Params];
++    self.h264CaptureQuality = qcapture > 0 ? MIN(100, qcapture) / 100.0 : 0;
++    self.h264CaptureHeic = [FBQueryValue(request, @"capture") isEqualToString:@"heic"];
++    self.h264Encoder.framerate = FBNormalizedMjpegFramerate(FBConfiguration.sharedInstance.mjpegServerFramerate);
++    [self.h264WaitingKey addObject:key];
++    [self.h264Clients addObject:client];
++  }
++  FBMjpegWake();
++  [self.h264Encoder forceKeyFrame];
++  [client readDataWithTimeout:-1 tag:0];
++}
++
++/**
++ Plusieurs lecteurs : le plus exigeant (debit et taille) gagne, et le rend en
++ partant. Avant, le dernier branche imposait les siens a tous : une vignette
++ degradait le direct d'un autre. Appele sous le verrou des clients.
++ */
++- (void)applyH264Params
++{
++  NSUInteger bitrate = 0, echelle = 0;
++  for (NSArray<NSNumber *> *p in self.h264Params.allValues) {
++    bitrate = MAX(bitrate, p[0].unsignedIntegerValue);
++    echelle = MAX(echelle, p[1].unsignedIntegerValue);
++  }
++  if (0 == bitrate) {
++    return;
++  }
++  self.h264Encoder.bitrate = bitrate;
++  self.h264Encoder.scale = echelle / 100.0;
++}
++
++static NSData *FBMessage(uint8_t type, NSData *body)
++{
++  uint32_t n = CFSwapInt32HostToBig((uint32_t)body.length + 1);
++  NSMutableData *m = [NSMutableData dataWithCapacity:body.length + 5];
++  [m appendBytes:&n length:4];
++  [m appendBytes:&type length:1];
++  [m appendData:body];
++  return m;
++}
++
++- (void)sendH264:(NSData *)annexB key:(BOOL)key codec:(NSString *)codec
++{
++  if (!self.isStreaming) {
++    return;
++  }
++  if (nil != codec && ![codec isEqualToString:self.h264Codec ?: @""]) {
++    self.h264Codec = codec;
++    @synchronized (self.listeningClients) {
++      [self.h264ConfigSent removeAllObjects];   // nouveau codec : tout le monde le recoit
++    }
++  }
++  if (key || annexB.length > 3000) {
++    self.lastChangeNs = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++  }
++  NSData *frame = FBMessage(key ? 0 : 1, annexB);
++  NSData *config = nil;
++  if (nil != self.h264Codec) {
++    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"codec": self.h264Codec} options:0 error:nil];
++    config = FBMessage(16, json);
++  }
++  BOOL askKey = NO;
++  @synchronized (self.listeningClients) {
++    for (GCDAsyncSocket *client in self.h264Clients) {
++      NSValue *k = [NSValue valueWithNonretainedObject:client];
++      NSUInteger pending = [self.pendingWrites[k] unsignedIntegerValue];
++      if (pending >= H264_MAX_PENDING) {
++        FBH264Count(@"lecteur_en_retard", 0);
++        // Lecteur en retard : on ne peut pas sauter une image intermediaire sans
++        // abimer les suivantes. On attend la prochaine image-cle pour lui.
++        [self.h264WaitingKey addObject:k];
++        askKey = YES;
++        continue;
++      }
++      if ([self.h264WaitingKey containsObject:k]) {
++        if (!key) {
++          askKey = YES;
++          continue;
++        }
++        [self.h264WaitingKey removeObject:k];
++      }
++      if (key && nil != config && ![self.h264ConfigSent containsObject:k]) {
++        [client writeData:config withTimeout:-1 tag:0];
++        [self.h264ConfigSent addObject:k];
++      }
++      self.pendingWrites[k] = @(pending + 1);
++      [client writeData:frame withTimeout:-1 tag:H264_WRITE_TAG];
++    }
++  }
++  if (askKey) {
++    [self.h264Encoder forceKeyFrame];
++  }
+ }
+ 
+ - (void)didClientDisconnect:(GCDAsyncSocket *)client
+ {
+   @synchronized (self.listeningClients) {
+     [self.listeningClients removeObject:client];
++    NSValue *key = [NSValue valueWithNonretainedObject:client];
++    [self.pendingWrites removeObjectForKey:key];
++    if ([self.h264Clients containsObject:client]) {
++      [self.h264Clients removeObject:client];
++      [self.h264WaitingKey removeObject:key];
++      [self.h264ConfigSent removeObject:key];
++      [self.h264Params removeObjectForKey:key];
++      [self applyH264Params];
++      if (0 == self.h264Clients.count) {
++        // Plus de lecteur : on rend l'encodeur et sa memoire.
++        [self.h264Encoder invalidate];
++        self.h264Encoder = nil;
++        self.h264Codec = nil;
++      }
++    }
+   }
+   [FBLogger log:@"Disconnected a client from screenshots broadcast"];
+ }
+@@ -201,6 +1315,8 @@ - (void)stopStreaming
+   @synchronized (self.listeningClients) {
+     NSArray<GCDAsyncSocket *> *clients = self.listeningClients.copy;
+     [self.listeningClients removeAllObjects];
++    clients = [clients arrayByAddingObjectsFromArray:self.h264Clients];
++    [self.h264Clients removeAllObjects];
+     for (GCDAsyncSocket *client in clients) {
+       [client disconnect];
+     }
+diff --git a/WebDriverAgentLib/Utilities/FBScreenshot.h b/WebDriverAgentLib/Utilities/FBScreenshot.h
+index b0fdfbe7..9bf346ba 100644
+--- a/WebDriverAgentLib/Utilities/FBScreenshot.h
++++ b/WebDriverAgentLib/Utilities/FBScreenshot.h
+@@ -39,6 +39,21 @@ NS_ASSUME_NONNULL_BEGIN
+                                                   timeout:(NSTimeInterval)timeout
+                                                     error:(NSError **)error;
+ 
++/**
++ Variante asynchrone : rend la main immediatement au lieu d'attendre la reponse
++ XPC de testmanagerd. Permet de garder plusieurs captures en vol et de
++ recouvrir la latence de l'aller-retour, qui domine le cout par image.
++
++ @param screenID The screen identifier to take the screenshot from
++ @param compressionQuality Normalized screenshot quality value in range 0..1
++ @param uti UTType... constant defining the type of the returned image
++ @param completion Called with the encoded data, or nil plus an error
++ */
+++ (void)takeInOriginalResolutionWithScreenID:(long long)screenID
++                          compressionQuality:(CGFloat)compressionQuality
++                                         uti:(UTType *)uti
++                                  completion:(void (^)(NSData *_Nullable data, NSError *_Nullable error))completion;
++
+ @end
+ 
+ NS_ASSUME_NONNULL_END
+diff --git a/WebDriverAgentLib/Utilities/FBScreenshot.m b/WebDriverAgentLib/Utilities/FBScreenshot.m
+index ccdea1bf..39e77b93 100644
+--- a/WebDriverAgentLib/Utilities/FBScreenshot.m
++++ b/WebDriverAgentLib/Utilities/FBScreenshot.m
+@@ -133,6 +133,32 @@ + (NSData *)takeInOriginalResolutionWithScreenID:(long long)screenID
+   return screenshotData;
+ }
+ 
+++ (void)takeInOriginalResolutionWithScreenID:(long long)screenID
++                          compressionQuality:(CGFloat)compressionQuality
++                                         uti:(UTType *)uti
++                                  completion:(void (^)(NSData *_Nullable, NSError *_Nullable))completion
++{
++  id<XCTMessagingChannel_RunnerToDaemon> proxy = [FBXCTestDaemonsProxy testRunnerProxy];
++  NSError *reqError = nil;
++  id screenshotRequest = [self.class screenshotRequestWithScreenID:screenID
++                                                              rect:CGRectNull
++                                                               uti:uti
++                                                compressionQuality:compressionQuality
++                                                             error:&reqError];
++  if (nil == screenshotRequest) {
++    completion(nil, reqError);
++    return;
++  }
++  [proxy _XCT_requestScreenshot:screenshotRequest
++                      withReply:^(id image, NSError *err) {
++    if (nil != err) {
++      completion(nil, err);
++    } else {
++      completion([image data], nil);
++    }
++  }];
++}
++
+ + (nullable id)imageEncodingWithUniformTypeIdentifier:(UTType *)uti
+                                    compressionQuality:(CGFloat)compressionQuality
+                                                 error:(NSError **)error

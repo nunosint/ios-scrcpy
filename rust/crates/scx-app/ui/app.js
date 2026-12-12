@@ -1148,15 +1148,14 @@ const APPS_APPLE = [
   ["com.apple.mobileslideshow", "Photos"], ["com.apple.AppStore", "App Store"], ["com.apple.MobileSMS", "Messages"],
 ];
 const LIEUX = [["Paris", 48.8566, 2.3522], ["Lyon", 45.764, 4.8357], ["Marseille", 43.2965, 5.3698], ["Londres", 51.5072, -0.1276], ["New York", 40.7128, -74.006]];
-// Connectivité : lue par l'app compagnon installée sur l'iPhone (sans WDA, quel que soit le mode vidéo)
+// Connectivité : lue par WDA (route du fork), quel que soit le mode vidéo ; rien ne s'ouvre sur l'iPhone
 const RADIOS = { NRNSA: "5G (NSA)", NR: "5G", LTE: "4G", WCDMA: "3G", HSDPA: "3G+", HSUPA: "3G+", CDMA1x: "2G", CDMAEVDORev0: "3G", CDMAEVDORevA: "3G", CDMAEVDORevB: "3G", eHRPD: "3G", Edge: "2G (EDGE)", GPRS: "2G" };
 function htmlConnectivite(c) {
-  if (!c || c.lecture) return `<div class="sous-outil"><p class="muet">${ic("relance", "tourne")} Lecture par l'app compagnon…</p></div>`;
+  if (!c || c.lecture) return `<div class="sous-outil"><p class="muet">${ic("relance", "tourne")} Lecture par WDA…</p></div>`;
   if (c.erreur) {
-    const absente = /pas install|introuvable|ApplicationLookupFailed/i.test(c.erreur);
-    return `<div class="sous-outil"><p class="${absente ? "" : "bad-t"}">${esc(c.erreur)}</p>
-      <div class="lieux">${absente ? `<button class="btn bleu" data-outil="compagnon_installer">Installer l'app compagnon</button>` : `<button class="btn" data-outil="connectivite_lire">Réessayer</button>`}</div>
-      ${absente ? `<p class="muet">Une petite app (« scx ») signée pour cet iPhone avec le certificat de la ferme : elle lit le réseau avec les API d'Apple. Rien ne sort de l'iPhone.</p>` : ""}</div>`;
+    const ancien = /trop ancien/i.test(c.erreur);
+    return `<div class="sous-outil"><p class="bad-t">${esc(c.erreur)}</p>
+      <div class="lieux">${ancien ? `<button class="btn bleu" data-outil="preparer">Préparer l'iPhone</button>` : ""}<button class="btn" data-outil="connectivite_lire">Réessayer</button></div></div>`;
   }
   const e = c.etat || {}, res = e.reseau || {}, vpn = e.vpn || {}, px = e.proxy || {}, cell = e.cellulaire || {};
   const oui = (b) => b ? "oui" : "non";
@@ -1178,7 +1177,7 @@ function htmlConnectivite(c) {
   ];
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     <div class="lieux"><button class="btn" data-outil="connectivite_lire">${ic("relance")}Relire</button></div>
-    <p class="muet">Lu à ${new Date(c.quand).toLocaleTimeString().slice(0, 5)} par l'app compagnon. L'iPhone l'ouvre une seconde puis revient à l'app d'avant.</p></div>`;
+    <p class="muet">Lu par WDA à ${new Date(c.quand).toLocaleTimeString().slice(0, 5)}, sans rien ouvrir sur l'iPhone.</p></div>`;
 }
 function blocOutils(t) {
   const cle = t.machine + "/" + t.nom, pret = t.etat === "prêt";
@@ -1301,12 +1300,12 @@ async function lancerOutil(t, k, extra = {}) {
     if (o.panneau === "connectivite") lancerOutil(t, "connectivite_lire");
     return;
   }
-  // lecture par le compagnon : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
+  // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
   if (k === "connectivite_lire") {
     if (o.connect?.lecture) return;
     o.connect = { ...(o.connect || {}), lecture: true }; rendre();
     try {
-      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "compagnon_etat", params: {} });
+      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "connectivite", params: {} });
       o.connect = { etat: r.etat, quand: Date.now() };
     } catch (err) { o.connect = { erreur: String(err).replace(/^Error: /, "") }; }
     rendre();
@@ -1317,12 +1316,7 @@ async function lancerOutil(t, k, extra = {}) {
   const cleOcc = cle + "outil:" + (extra.cleOcc || k);
   if (!extra.discret) { etat.occupe[cleOcc] = true; rendre(); }
   try {
-    if (k === "compagnon_installer") {
-      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "compagnon_installer", params: {} });
-      toast(r.message || "App compagnon installée", 5000);
-      delete etat.occupe[cleOcc]; rendre();
-      return lancerOutil(t, "connectivite_lire");
-    } else if (k === "capture") {
+    if (k === "capture") {
       const chemin = await invoke("capture_tel", { machine: t.machine, tel: t.nom });
       if (WEB) toast("Capture téléchargée");
       else toast(`Capture enregistrée sur le Bureau`, 6000, { texte: "Afficher", faire: () => invoke("montrer_fichier", { chemin }) });

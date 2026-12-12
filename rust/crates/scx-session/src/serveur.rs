@@ -3,7 +3,7 @@
 
 use crate::diffusion::{Abonne, Demande, Diffuseur};
 use crate::doigt::Ordre;
-use crate::{compagnon, outils};
+use crate::outils;
 use crate::session::{Session, journal};
 use anyhow::Result;
 use axum::Router;
@@ -639,7 +639,7 @@ async fn depot(e: &Etat, c: &Value) -> Result<Response> {
 }
 
 /// La boîte à outils de l'app : ce qui se pilote sans toucher l'écran
-async fn outil(s: &Session, c: &Value) -> Result<Response> {
+async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
     let op = c["op"].as_str().unwrap_or("");
     if op == "apps" {
         return Ok(json_rep(StatusCode::OK, json!({"ok": true, "apps": outils::apps(&*s.provider).await?})));
@@ -656,10 +656,13 @@ async fn outil(s: &Session, c: &Value) -> Result<Response> {
     if s.o.lecture_seule {
         return Ok(erreur(StatusCode::FORBIDDEN, "lecture seule"));
     }
-    // App compagnon : signée pour cet iPhone puis installée (ne demande pas le doigt)
-    if op == "compagnon_installer" {
-        return Ok(match compagnon::installer(&*s.provider, &s.o.udid, crate::installation::ipa_wda(s.o.ipa_wda.as_deref()).as_deref()).await {
-            Ok(m) => ok_msg(m),
+    // Connectivité lue par WDA (sans doigt) ; hors mode wda, WDA est lancé à la demande
+    if op == "connectivite" {
+        if let Err(e) = s.assurer_wda().await {
+            return Ok(erreur(StatusCode::SERVICE_UNAVAILABLE, format!("connectivité : WDA ne démarre pas ({e:#})")));
+        }
+        return Ok(match crate::connectivite::lire(&s.wda).await {
+            Ok(etat) => json_rep(StatusCode::OK, json!({"ok": true, "etat": etat})),
             Err(e) => erreur(StatusCode::CONFLICT, format!("{e:#}")),
         });
     }
@@ -693,29 +696,6 @@ async fn outil(s: &Session, c: &Value) -> Result<Response> {
             s.diffuseur.demander(Demande::Reveil);
             d.url(bundle, url).await?;
             Ok(ok())
-        }
-        // État lu par l'app compagnon (réseau, VPN, proxy, cellulaire, batterie, thermique), sans WDA : on note
-        // l'app au premier plan, on ouvre le compagnon, on relit son fichier, puis on rend l'écran.
-        "compagnon_etat" => {
-            let ancien = match compagnon::lire(&*s.provider).await {
-                Ok(Some(e)) => e.get("quand").and_then(Value::as_u64).unwrap_or(0),
-                Ok(None) => 0,
-                Err(e) => return Ok(erreur(StatusCode::NOT_FOUND, e.to_string())),
-            };
-            let avant = compagnon::app_devant(&s.iphone).await;
-            s.diffuseur.demander(Demande::Reveil);
-            d.app(compagnon::BUNDLE).await?;
-            let r = compagnon::attendre(&*s.provider, ancien, Duration::from_secs(8)).await;
-            match &avant {
-                Some(Some(b)) => {
-                    let _ = d.app(b).await;
-                }
-                Some(None) => {
-                    let _ = d.bouton("accueil").await;
-                }
-                None => {}
-            }
-            Ok(json_rep(StatusCode::OK, json!({"ok": true, "etat": r?, "rendu_a": avant.flatten()})))
         }
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche

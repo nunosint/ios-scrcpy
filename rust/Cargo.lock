@@ -6121,7 +6121,6 @@ dependencies = [
  "image",
  "plist",
  "scx-device",
- "scx-signature",
  "serde_json",
  "tokio",
  "uuid",

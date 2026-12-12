@@ -1146,7 +1146,6 @@ window.TRADUCTION_EN = {
 "Copier sur cet appareil": "Copy to this device",
 "Connectivité": "Connectivity",
 "Réseau": "Network",
-"Installer l'app compagnon": "Install the companion app",
 "Relire": "Read again",
 "Cellulaire": "Cellular",
 "Partage de connexion": "Personal Hotspot",
@@ -1164,8 +1163,8 @@ window.TRADUCTION_EN = {
 "chaud": "hot",
 "critique": "critical",
 "normal": "normal",
-"Une petite app (« scx ») signée pour cet iPhone avec le certificat de la ferme : elle lit le réseau avec les API d'Apple. Rien ne sort de l'iPhone.": "A small app (“scx”) signed for this iPhone with the farm's certificate: it reads the network with Apple's APIs. Nothing leaves the iPhone.",
-"App compagnon installée": "Companion app installed",
 "changement de flux…": "switching stream…",
-"Seul le flux vidéo change : les sessions restent ouvertes, sans couper ni verrouiller les iPhones.": "Only the video stream changes: sessions stay open, iPhones are neither cut off nor locked."
+"Seul le flux vidéo change : les sessions restent ouvertes, sans couper ni verrouiller les iPhones.": "Only the video stream changes: sessions stay open, iPhones are neither cut off nor locked.",
+"Lu par WDA à {2}, sans rien ouvrir sur l'iPhone.": "Read by WDA at {2}, without opening anything on the iPhone.",
+"Lecture par WDA…": "Reading through WDA…"
 };

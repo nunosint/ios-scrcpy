@@ -28,11 +28,6 @@ impl Identite {
             .map_err(|e| anyhow!("certificat illisible : {e}"))?;
         Ok(Identite { cle, certificat })
     }
-
-    /// Le certificat (DER), tel que les profils d'Apple le listent dans DeveloperCertificates.
-    pub fn certificat_der(&self) -> &[u8] {
-        self.certificat.constructed_data()
-    }
 }
 
 /// Le .mobileprovision embarqué dans une IPA (Payload/X.app/embedded.mobileprovision).
@@ -46,42 +41,6 @@ pub fn profil_embarque(ipa: &Path) -> Result<Vec<u8>> {
     let mut contenu = Vec::new();
     archive.by_name(&nom)?.read_to_end(&mut contenu)?;
     Ok(contenu)
-}
-
-/// Ce profil peut-il signer l'app `identifiant` pour l'iPhone `udid` avec ce certificat ? Err : la raison, en clair.
-pub fn profil_convient(profil: &[u8], certificat_der: &[u8], identifiant: &str, udid: &str, maintenant: std::time::SystemTime) -> Result<()> {
-    let infos = plist_du_profil(profil)?;
-    let nom = infos.get("Name").and_then(|v| v.as_string()).unwrap_or("profil").to_owned();
-    if let Some(fin) = infos.get("ExpirationDate").and_then(|v| v.as_date()) {
-        if std::time::SystemTime::from(fin) <= maintenant {
-            bail!("{nom} : expiré");
-        }
-    }
-    let certificats = infos.get("DeveloperCertificates").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    if !certificats.iter().any(|c| c.as_data() == Some(certificat_der)) {
-        bail!("{nom} : fait pour un autre certificat que celui de cette machine");
-    }
-    let app = infos
-        .get("Entitlements")
-        .and_then(|e| e.as_dictionary())
-        .and_then(|e| e.get("application-identifier"))
-        .and_then(|v| v.as_string())
-        .unwrap_or("");
-    let motif = app.split_once('.').map(|(_, m)| m).unwrap_or("");
-    let couvre = match motif.strip_suffix('*') {
-        Some(debut) => identifiant.starts_with(debut),
-        None => motif == identifiant,
-    };
-    if !couvre {
-        bail!("{nom} : ne couvre pas {identifiant} ({app})");
-    }
-    let tous = infos.get("ProvisionsAllDevices").and_then(|v| v.as_boolean()).unwrap_or(false);
-    let iphones = infos.get("ProvisionedDevices").and_then(|d| d.as_array()).cloned().unwrap_or_default();
-    let cle = |u: &str| u.replace('-', "").to_uppercase();
-    if !tous && !iphones.iter().any(|u| u.as_string().is_some_and(|u| cle(u) == cle(udid))) {
-        bail!("{nom} : cet iPhone n'y est pas inscrit");
-    }
-    Ok(())
 }
 
 /// Le plist (XML) contenu dans un .mobileprovision (enveloppe CMS signée par Apple).
