@@ -1236,12 +1236,20 @@ function htmlConnectivite(c) {
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd${neuf(k)}>${v}</dd>`).join("")}</dl>${actions}
     <p class="muet">${c.panne ? `<span class="bad-t">${esc(c.panne)}</span> · ` : `<span class="point-direct"></span>En direct · `}lu par WDA ${lu}, sans rien ouvrir sur l'iPhone.</p></div>`;
 }
+// Outil qui passe par WDA sur un iPhone pas encore signé : on dit pourquoi et où en est la signature
+function htmlSansWda(t, quoi) {
+  const suite = t.signature_en_cours
+    ? `Apple traite son inscription : WDA sera re-signé avec lui ensuite, tout seul.${t.signature?.texte ? ` <span class="muet">(${esc(t.signature.texte)})</span>` : ""}`
+    : `Signe-le : clic droit sur l'iPhone › « Signer cet iPhone (WDA)… ».`;
+  return `<div class="sous-outil"><p>${quoi}, qui ne démarre pas tant que cet iPhone n'est pas signé.</p><p class="muet">${suite}</p></div>`;
+}
+
 function blocOutils(t) {
   const cle = t.machine + "/" + t.nom, pret = t.etat === "prêt";
   const o = (etat.boites[cle] ||= { filtre: "", ouvert: false });
   const occ = (k) => etat.occupe[cle + "outil:" + k];
   const tuile = (k, icone, texte, sous = "", cls = "") =>
-    `<button class="outil ${cls}" data-outil="${k}" title="${texte}" ${pret && !occ(k) ? "" : "disabled"}><span class="ico">${occ(k) ? ic("relance", "tourne") : ic(icone)}</span><b>${texte}</b></button>`;
+    `<button class="outil ${cls}" data-outil="${k}" title="${cls === "sans-wda" ? "Demande WDA : cet iPhone n'est pas encore signé" : texte}" ${pret && !occ(k) && cls !== "sans-wda" ? "" : "disabled"}><span class="ico">${occ(k) ? ic("relance", "tourne") : ic(icone)}</span><b>${texte}</b></button>`;
   const allume = etat.sombre[cle] === false;
   const groupe = (titre, items) => `<section class="groupe-outils"><h4>${titre}</h4><div class="rangee-outils">${items.join("")}</div></section>`;
   let h = `<div class="outils-tel">
@@ -1271,14 +1279,14 @@ function blocOutils(t) {
       tuile("connectivite", "antenne", "Connectivité", "", o.panneau === "connectivite" ? "actif" : ""),
     ])}
     ${groupe("Maintenance", [
-      tuile("preparer", "cle_molette", "Préparer l'iPhone"),
-      tuile("relancer_wda", "relance", "Relancer WDA"),
+      tuile("preparer", "cle_molette", "Préparer l'iPhone", "", t.signe === false ? "sans-wda" : ""),
+      tuile("relancer_wda", "relance", "Relancer WDA", "", t.signe === false ? "sans-wda" : ""),
       tuile("redemarrer", "power", "Redémarrer l'iPhone", "", "danger"),
     ])}`;
   if (o.panneau === "taper") {
     h += `<form class="sous-outil form-texte" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("crayon")}<input name="texte" placeholder="Texte tapé dans le champ actif de l'iPhone" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Taper</button></form>`;
   }
-  if (o.panneau === "connectivite") h += htmlConnectivite(o.connect);
+  if (o.panneau === "connectivite") h += t.signe === false ? htmlSansWda(t, "La connectivité se lit par WDA") : htmlConnectivite(o.connect);
   if (o.panneau === "position") {
     h += `<div class="sous-outil"><div class="lieux">${LIEUX.map(([n, la, lo]) => `<button class="puce-o ${o.lieu === n ? "choisie" : ""}" data-lieu="${la},${lo}" data-nom="${n}">${n}</button>`).join("")}</div>
       <form class="form-lieu" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("epingle")}<input name="coords" placeholder="Latitude, longitude" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Simuler</button>
@@ -1374,7 +1382,7 @@ async function lancerOutil(t, k, extra = {}) {
   if (k === "position" || k === "taper" || k === "connectivite") {
     o.panneau = o.panneau === k ? null : k; rendre();
     if (o.panneau === "taper") document.querySelector(".form-texte input")?.focus();
-    if (o.panneau === "connectivite") lancerOutil(t, "connectivite_lire");
+    if (o.panneau === "connectivite" && t.signe !== false) lancerOutil(t, "connectivite_lire");
     return;
   }
   // lecture par WDA : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
