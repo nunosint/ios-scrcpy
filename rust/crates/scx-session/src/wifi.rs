@@ -34,7 +34,9 @@ pub const PROFIL_TELECHARGE: &[&str] = &["Profil téléchargé", "Profile Downlo
 pub const INSTALLER: &[&str] = &["Installer", "Install"];
 pub const FINI: &[&str] = &["Terminé", "OK", "Done"];
 pub const INSTALLE: &[&str] = &["Profil installé", "Profile Installed"];
-pub const CODE: &[&str] = &["Saisir le code", "Saisissez le code", "Saisissez votre code", "Enter Passcode", "Enter your passcode"];
+pub const CODE: &[&str] = &["Tapez votre code", "Saisir le code", "Saisissez le code", "Saisissez votre code", "Enter Passcode", "Enter your passcode", "Enter Your Passcode"];
+/// iOS 27 : juste après le dépôt, une alerte « Profil téléchargé » (« Vérifiez le profil dans l'app Réglages… ») à fermer
+pub const FERMER: &[&str] = &["Fermer", "Close", "Ignorer", "Dismiss"];
 
 #[cfg(test)]
 mod tests {
