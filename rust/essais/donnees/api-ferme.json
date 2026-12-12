@@ -37,6 +37,7 @@
   "signer_auto": true,
   "wda_maj_auto": true,
   "raccourci_icloud": null,
+  "image_dev": true,
   "mode_dev_auto": true,
   "oublier_debranches": false,
   "empreinte": "0123456789abcdef",

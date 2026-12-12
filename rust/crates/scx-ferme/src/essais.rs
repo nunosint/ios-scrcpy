@@ -815,6 +815,19 @@ fn python_absent_seulement_pour_ses_iphones() {
 }
 
 #[tokio::test]
+async fn quicktime_refuse_sans_python() {
+    let banc = Banc::nouveau("quicktime-sans-python");
+    let mut r = banc.reglages();
+    r.python = banc.dossier.join("pas-de-python");
+    let chef = banc.chef_avec(json!({"telephones": [{"udid": "A", "nom": "01"}]}), r);
+    assert_eq!(chef.resume()["quicktime"], json!(false));
+    let erreur = format!("{:#}", chef.regler_video(&tel(&chef, 0), "quicktime").await.unwrap_err());
+    assert!(erreur.contains("session Python"), "{erreur}");
+    // rien changé : l'iPhone garde son mode
+    assert!(tel(&chef, 0).video.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn panne_au_demarrage_relance_puis_attend() {
     let banc = Banc::nouveau("panne");
     let s = sessions(&banc, 1).await;

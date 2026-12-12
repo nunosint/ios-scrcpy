@@ -1188,6 +1188,8 @@ pub async fn lancer(mut o: Options) -> Result<()> {
             Err(t) if crate::developpeur::signe_bfu(&format!("{t:#} {t:?}")) => bail!(crate::developpeur::MESSAGE_BFU),
             Err(t) => journal(&format!("image développeur : {e:#} ; tunnel : {t:#}")),
         },
+        // fichiers absents de la machine : rien ne marchera, on le dit au lieu d'échouer plus loin sans raison claire
+        Err(e) if !scx_device::image_presente(&chemin_maison(&o.images)) => bail!("{e:#}"),
         Err(e) => journal(&format!("image développeur : {e:#}")),
     }
     let (diffuseur, demandes) = Diffuseur::nouveau();

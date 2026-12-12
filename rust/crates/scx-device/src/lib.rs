@@ -83,6 +83,17 @@ fn texte(v: plist::Value) -> String {
     }
 }
 
+
+/// Fichiers de l'image développeur (personnalisée, iOS 17+) attendus dans son dossier
+pub const FICHIERS_IMAGE: [&str; 3] = ["Image.dmg", "Image.trustcache", "BuildManifest.plist"];
+/// Début du message quand ces fichiers manquent sur la machine (repris par la ferme et l'app)
+pub const IMAGE_ABSENTE: &str = "image développeur absente de cette machine : sans elle ni vidéo CoreDevice, ni doigt, ni WDA ; elle est livrée avec l'app ios-scrcpy (mets-la à jour) et avec Xcode";
+
+/// Les trois fichiers de l'image développeur sont-ils dans ce dossier ?
+pub fn image_presente(dossier: &std::path::Path) -> bool {
+    FICHIERS_IMAGE.iter().all(|f| dossier.join(f).metadata().map(|m| m.len() > 0).unwrap_or(false))
+}
+
 impl Iphone {
     pub fn provider(&self) -> Arc<dyn IdeviceProvider> {
         self.provider.clone()
@@ -202,6 +213,9 @@ impl Iphone {
     pub async fn monter_image(&self, dossier: &std::path::Path) -> Result<bool> {
         if self.images_montees().await? > 0 {
             return Ok(false);
+        }
+        if !image_presente(dossier) {
+            bail!("{IMAGE_ABSENTE} ({})", dossier.display());
         }
         let lire = |nom: &str| std::fs::read(dossier.join(nom)).with_context(|| format!("{} illisible", dossier.join(nom).display()));
         let (image, confiance, manifeste) = (lire("Image.dmg")?, lire("Image.trustcache")?, lire("BuildManifest.plist")?);

@@ -884,6 +884,12 @@ impl Chef {
         if !mode.is_empty() && !MODES_VIDEO.contains(&mode) {
             anyhow::bail!("mode vidéo inconnu : {mode} (wda, quicktime, coredevice ou captures)");
         }
+        // sans la session Python, l'iPhone passé en QuickTime ne redémarrerait plus : refusé avant de rien changer
+        if mode == "quicktime"
+            && let Some(manque) = python_manquant(&self.reglages)
+        {
+            anyhow::bail!("QuickTime passe par la session Python (V1), pas installée sur cette machine ({manque}) : garde wda ou coredevice");
+        }
         {
             let _verrou = self.verrou_config.lock().await;
             let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
@@ -1093,6 +1099,8 @@ impl Chef {
             "wda_maj_auto": self.wda_maj_auto.load(std::sync::atomic::Ordering::Relaxed),
             // lien iCloud du raccourci « ios-scrcpy » de l'utilisateur (créé depuis son Mac), installé par les sessions
             "raccourci_icloud": self.raccourci_icloud.lock().unwrap().clone(),
+            // image développeur présente sur cette machine (sans elle, aucun iPhone ne démarre) : l'app prévient sinon
+            "image_dev": scx_device::image_presente(&self.reglages.images),
             "mode_dev_auto": self.mode_dev_auto(),
             "oublier_debranches": self.oublier_debranches.load(std::sync::atomic::Ordering::Relaxed),
             // version du code de la ferme : l'app propose la mise à jour quand elle diffère de la sienne
@@ -1102,8 +1110,9 @@ impl Chef {
             // version web de l'app servie par la ferme (/app/), jeton à ajouter : #jeton=…
             "site": self.site,
             "systeme": std::env::consts::OS,
-            // QuickTime demande qvh sous Linux (macOS le fait seul)
-            "quicktime": cfg!(target_os = "macos") || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("qvh").is_file())),
+            // QuickTime passe par la session Python (V1), et demande qvh sous Linux (macOS le fait seul)
+            "quicktime": python_manquant(&self.reglages).is_none()
+                && (cfg!(target_os = "macos") || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("qvh").is_file()))),
             // Le code des iPhones est-il enregistré sur cette machine ? (jamais son contenu)
             "fichier_code": self.fichier_code.as_ref().map(|f| f.display().to_string()),
             "code": self.fichier_code.as_ref().is_some_and(|f| std::fs::metadata(f).is_ok_and(|m| m.len() > 0)),

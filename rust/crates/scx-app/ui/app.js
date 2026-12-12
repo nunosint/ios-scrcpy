@@ -411,6 +411,9 @@ function bandeaux(machine, tout = false) {
   let h = "";
   for (const m of etat.flotte) {
     if (!m.ok && m.hote && !s_eteint(m) && redemarrage(m) === null && (!machine || m.machine === machine)) h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : ${esc(m.erreur)}</span></div>`;
+    // sans image développeur sur la machine, aucun iPhone ne démarre (ni vidéo CoreDevice, ni doigt, ni WDA)
+    if (m.ok && m.ferme?.image_dev === false && (!machine || m.machine === machine))
+      h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : image développeur absente, ses iPhones ne peuvent pas démarrer. ${m.hote ? "Copie Image.dmg, Image.trustcache et BuildManifest.plist dans ~/.local/share/scx/ddi sur ce serveur" : "Mets à jour l'app ios-scrcpy : elle la pose toute seule"}.</span></div>`;
   }
   // Refus d'Apple : une seule ligne courte par raison (le détail reste dans « Voir » et au survol)
   const refus = {};
@@ -2885,7 +2888,7 @@ function ouvrirDeroulant(bouton, choix, actuel, quand, logo = null) {
 }
 function choixVideo(machines) {
   const qt = machines.every((m) => m.ferme.quicktime === false || m.ferme.systeme === "linux");
-  const aides = { wda: "H.264 par WDA", quicktime: qt ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", coredevice: "Service d'affichage d'iOS 27+", captures: "Environ 1 image par seconde" };
+  const aides = { wda: "H.264 par WDA", quicktime: qt ? (machines.every((m) => m.ferme.systeme === "linux") ? "Indisponible depuis Linux avec iOS 27" : "Demande la session Python (V1), pas installée ici") : "Recopie USB, nette et fluide", coredevice: "Service d'affichage d'iOS 27+", captures: "Environ 1 image par seconde" };
   return MODES_VIDEO.map(([v, l]) => [v, l, aides[v], v === "quicktime" && qt]);
 }
 function menuImageFlotte(x, y) {
@@ -3020,7 +3023,7 @@ document.addEventListener("click", async (e) => {
       if (!t) return;
       const ios = parseInt((t.mesures || {}).ios || "0", 10), f = machineDe(t)?.ferme || {};
       const choix = choixVideo([machineDe(t)].filter(Boolean)).map(([v, l, a, off]) => {
-        if (v === "quicktime") return [v, l, f.quicktime === false ? "qvh pas installé sur " + t.machine : f.systeme === "linux" && ios >= 27 ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", f.quicktime === false || (f.systeme === "linux" && ios >= 27)];
+        if (v === "quicktime") return [v, l, f.quicktime === false ? (f.systeme === "linux" ? "qvh ou la session Python (V1) manquent sur " : "Demande la session Python (V1), pas installée sur ") + t.machine : f.systeme === "linux" && ios >= 27 ? "Indisponible depuis Linux avec iOS 27" : "Recopie USB, nette et fluide", f.quicktime === false || (f.systeme === "linux" && ios >= 27)];
         if (v === "coredevice" && cdImpossible(ios)) return [v, l, CD_IOS, true];
         if (v === "coredevice" && t.sans_flux_coredevice) return [v, l, "Pas de vidéo CoreDevice sur cet iPhone", true];
         // WDA demande un iPhone signé : sinon une pastille « Signer », ou l'attente d'Apple
