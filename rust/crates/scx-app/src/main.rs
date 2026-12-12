@@ -15,6 +15,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 mod acces_site;
+mod raccourci;
 mod site_mac;
 
 /// Une machine de la flotte : « local » (ce Mac) ou un serveur joint par SSH.
@@ -991,6 +992,23 @@ async fn mode_dev_auto(etat: tauri::State<'_, Etat>, machine: String, actif: boo
     etat.appel(&m, reqwest::Method::POST, "mode_dev_auto", Some(json!({"actif": actif}))).await
 }
 
+/// Raccourci « ios-scrcpy » de l'utilisateur : généré, signé avec le compte iCloud de ce Mac et ouvert dans
+/// Raccourcis, d'où l'utilisateur copie son lien iCloud.
+#[tauri::command]
+async fn raccourci_creer() -> Result<Value, String> {
+    let dossier = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".config/scx/raccourci");
+    let f = tokio::task::spawn_blocking(move || raccourci::creer(&dossier)).await.map_err(|e| e.to_string())??;
+    Ok(json!({"fichier": f}))
+}
+
+/// Lien iCloud du raccourci de l'utilisateur, rangé sur une ferme (vide : retiré) ; ses sessions l'installent.
+#[tauri::command]
+async fn raccourci_icloud(etat: tauri::State<'_, Etat>, machine: String, lien: String) -> Result<Value, String> {
+    let lien = if lien.trim().is_empty() { String::new() } else { raccourci::lien(&lien).ok_or("Ce n'est pas un lien iCloud de raccourci (https://www.icloud.com/shortcuts/…)")? };
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "raccourci_icloud", Some(json!({"lien": lien}))).await
+}
+
 /// Remplacer WDA sur les iPhones de cette ferme quand le sien change (oui par défaut), ou seulement à la demande.
 #[tauri::command]
 async fn wda_maj_auto(etat: tauri::State<'_, Etat>, machine: String, actif: bool) -> Result<Value, String> {
@@ -1345,7 +1363,7 @@ async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, o
             corps["op"] = json!("presse_ecrire");
             corps["texte"] = json!(String::from_utf8_lossy(&sortie.stdout));
         }
-        "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "connectivite" | "raccourci" | "maj_wda" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
+        "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "connectivite" | "raccourci" | "raccourci_installer" | "maj_wda" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
         _ => return Err("outil inconnu".into()),
     }
     etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await
@@ -1939,7 +1957,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message

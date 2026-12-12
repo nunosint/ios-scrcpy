@@ -129,6 +129,8 @@ pub struct Chef {
     /// Remplacer WDA sur les iPhones quand celui de la ferme change (« wda_maj_auto », oui par défaut). Lu par les
     /// sessions dans la config (SCX_FERME_CONFIG) à chaque lancement de WDA ; coupé : clic droit › « Mettre à jour WDA ».
     wda_maj_auto: std::sync::atomic::AtomicBool,
+    /// Lien iCloud du raccourci « ios-scrcpy » de l'utilisateur (« raccourci_icloud »), que les sessions installent
+    raccourci_icloud: Mutex<Option<String>>,
     /// Oublier un iPhone resté débranché plus de OUBLI_DEBRANCHE (« oublier_debranches », non par défaut). Le délai
     /// laisse passer un redémarrage (iOS coupe l'USB jusqu'au premier déverrouillage).
     oublier_debranches: std::sync::atomic::AtomicBool,
@@ -513,6 +515,7 @@ impl Chef {
             signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             wda_maj_auto: std::sync::atomic::AtomicBool::new(config.get("wda_maj_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
+            raccourci_icloud: Mutex::new(config.get("raccourci_icloud").and_then(|v| v.as_str()).map(str::to_owned)),
             oublier_debranches: std::sync::atomic::AtomicBool::new(config.get("oublier_debranches").and_then(|v| v.as_bool()).unwrap_or(false)),
             a_signer: Mutex::new(
                 config.get("a_signer").and_then(|v| v.as_object())
@@ -1088,6 +1091,8 @@ impl Chef {
             "attente_apple": *self.attente_apple.lock().unwrap(),
             "signer_auto": self.signer_auto(),
             "wda_maj_auto": self.wda_maj_auto.load(std::sync::atomic::Ordering::Relaxed),
+            // lien iCloud du raccourci « ios-scrcpy » de l'utilisateur (créé depuis son Mac), installé par les sessions
+            "raccourci_icloud": self.raccourci_icloud.lock().unwrap().clone(),
             "mode_dev_auto": self.mode_dev_auto(),
             "oublier_debranches": self.oublier_debranches.load(std::sync::atomic::Ordering::Relaxed),
             // version du code de la ferme : l'app propose la mise à jour quand elle diffère de la sienne
@@ -1458,6 +1463,35 @@ impl Chef {
                 match self.regler_reglages_video(&reglages, appliquer).await {
                     Ok(n) => http::repondre(flux, 200, &json!({"relances": n, "reglages_video": self.reglages_video()})).await,
                     Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            ("POST", "/api/raccourci_icloud") => {
+                let lien = requete.corps.get("lien").and_then(|t| t.as_str()).unwrap_or_default().trim().to_owned();
+                let valide = lien.strip_prefix("https://www.icloud.com/shortcuts/").is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+                if !valide && !lien.is_empty() {
+                    return http::repondre(flux, 400, &json!({"erreur": "lien iCloud de raccourci attendu (https://www.icloud.com/shortcuts/…)"})).await;
+                }
+                let ecrit: Result<()> = async {
+                    let _verrou = self.verrou_config.lock().await;
+                    let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+                    if lien.is_empty() {
+                        config.as_object_mut().map(|o| o.remove("raccourci_icloud"));
+                    } else {
+                        config["raccourci_icloud"] = json!(lien);
+                    }
+                    let provisoire = self.reglages.config.with_extension("json.nouveau");
+                    std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+                    std::fs::rename(&provisoire, &self.reglages.config)?;
+                    Ok(())
+                }
+                .await;
+                match ecrit {
+                    Ok(()) => {
+                        *self.raccourci_icloud.lock().unwrap() = (!lien.is_empty()).then(|| lien.clone());
+                        self.noter("ferme", if lien.is_empty() { "lien du raccourci retiré" } else { "lien du raccourci enregistré" }, "");
+                        http::repondre(flux, 200, &json!({"raccourci_icloud": if lien.is_empty() { Value::Null } else { json!(lien) }})).await
+                    }
+                    Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
                 }
             }
             ("POST", "/api/video_defaut") => {

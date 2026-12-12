@@ -693,7 +693,7 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
         // URL ouverte par une app via CoreDevice (sans WDA) : shortcuts://run-shortcut…, prefs:…
         "ouvrir_url" => {
             let url = c["url"].as_str().unwrap_or("");
-            if url.is_empty() || url.len() > 8000 {
+            if url.is_empty() || url.len() > 400_000 {
                 return Ok(erreur(StatusCode::BAD_REQUEST, "url manquante"));
             }
             let bundle = c["bundle"].as_str().unwrap_or(if url.starts_with("shortcuts:") { "com.apple.shortcuts" } else { "com.apple.Preferences" });
@@ -714,6 +714,8 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
                 Err(e) => Ok(erreur(StatusCode::CONFLICT, format!("{e:#}"))),
             }
         }
+        // raccourci « ios-scrcpy » installé depuis le lien iCloud de l'utilisateur : lancé à part
+        "raccourci_installer" => Ok(ok_msg(s.installer_raccourci(c["forcer"].as_bool() == Some(true))?)),
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
             let g = match c["nom"].as_str() {

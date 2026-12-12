@@ -362,6 +362,7 @@
     signer_tel: (a) => json("signer", { tel: a.tel }, undefined, a.machine),
     signer_auto: (a) => json("signer_auto", { actif: a.actif }, undefined, a.machine),
     wda_maj_auto: (a) => json("wda_maj_auto", { actif: a.actif }, undefined, a.machine),
+    raccourci_icloud: (a) => json("raccourci_icloud", { lien: a.lien }, undefined, a.machine),
     mode_dev_auto: (a) => json("mode_dev_auto", { actif: a.actif }, undefined, a.machine),
     oublier_debranches: (a) => json("oublier_debranches", { actif: a.actif }, undefined, a.machine),
     arrivee: (a) => json(a.ajouter ? "adopter" : "ignorer", { udid: a.udid }, undefined, a.machine),
@@ -396,7 +397,7 @@
         return { ok: true, message: texte ? `Copié dans ce navigateur (${[...texte].length} caractères)` : "Presse-papiers de l'iPhone vide" };
       }
       if (a.op === "presse_vers_tel") { const texte = await navigator.clipboard.readText(); return j("outil", { ...corps, op: "presse_ecrire", texte }); }
-      if (["apps", "icones", "journal", "reseau", "ouvrir_url", "connectivite", "raccourci", "maj_wda", "lancer", "fermer_app", "tourner", "position", "glisser", "texte"].includes(a.op)) return j("outil", { ...corps, op: a.op });
+      if (["apps", "icones", "journal", "reseau", "ouvrir_url", "connectivite", "raccourci", "raccourci_installer", "maj_wda", "lancer", "fermer_app", "tourner", "position", "glisser", "texte"].includes(a.op)) return j("outil", { ...corps, op: a.op });
       throw "outil inconnu";
     },
     trace_ui: async () => null,
