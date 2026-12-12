@@ -4091,7 +4091,9 @@ function suivreAction(machine, nom, action, appel) {
     const sig = [t.etat, t.etape, msg].join("|");
     if (sig !== signature) {
       signature = sig;
-      if (t.etat !== "prêt" || vuAutre) {
+      // « Prêt » qui termine l'action : écrit une seule fois, par terminer
+      const finale = t.etat === "prêt" && action !== "fermer";
+      if ((t.etat !== "prêt" || vuAutre) && !finale) {
         const nomEtat = LIBELLES_ETAT[t.etat] || (t.etat.charAt(0).toUpperCase() + t.etat.slice(1));
         const texte = t.etat === "démarrage" && t.etape ? `${nomEtat} · ${ETAPES_DEMARRAGE[t.etape - 1] || "étape " + t.etape}` : nomEtat;
         ajouter(texte, t.etat === "démarrage" ? "" : msg);

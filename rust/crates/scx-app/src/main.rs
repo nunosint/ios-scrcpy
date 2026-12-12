@@ -2087,7 +2087,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message
@@ -2110,6 +2110,24 @@ fn main() {
 
 #[cfg(test)]
 mod essais {
+    /// Chaque `invoke("…")` de l'interface est une commande inscrite dans generate_handler (sinon « Command … not found »).
+    #[test]
+    fn commandes_de_l_interface_inscrites() {
+        let source = include_str!("main.rs");
+        let debut = source.find(concat!("generate_", "handler![")).expect("liste des commandes");
+        let liste = &source[debut..debut + source[debut..].find(']').unwrap()];
+        let inscrites: std::collections::HashSet<&str> = liste["generate_handler![".len()..].split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+        let ui = include_str!("../ui/app.js");
+        let mut manquantes = Vec::new();
+        for morceau in ui.split("invoke(\"").skip(1) {
+            let nom = &morceau[..morceau.find('"').unwrap()];
+            if !inscrites.contains(nom) && !manquantes.contains(&nom) {
+                manquantes.push(nom);
+            }
+        }
+        assert!(manquantes.is_empty(), "commandes appelées par app.js mais pas inscrites : {manquantes:?}");
+    }
+
     use super::*;
 
     #[test]
