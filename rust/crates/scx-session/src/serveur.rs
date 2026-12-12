@@ -705,7 +705,7 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
                 return Ok(erreur(StatusCode::BAD_REQUEST, "commande inconnue"));
             }
             s.diffuseur.demander(Demande::Reveil);
-            match crate::raccourci::executer(&s.iphone, &d, cmd).await {
+            match s.raccourci(cmd).await {
                 Ok(r) => Ok(json_rep(StatusCode::OK, json!({"ok": true, "resultat": r}))),
                 Err(e) => Ok(erreur(StatusCode::CONFLICT, format!("{e:#}"))),
             }

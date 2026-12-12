@@ -266,6 +266,28 @@ impl Session {
         *self.source.lock().unwrap() = Some(tache);
     }
 
+    /// Raccourci « ios-scrcpy » : un iPhone endormi est déverrouillé avec son code (iOS le demande avant d'ouvrir
+    /// Raccourcis), puis rendormi. Un iPhone allumé est laissé tel quel. 45 s au plus en tout.
+    pub async fn raccourci(&self, commande: &str) -> Result<serde_json::Value> {
+        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+        let dormait = if self.wda_actif() { self.wda.ecran_eteint().await } else { self.ecran_eteint_coredevice().await == Some(true) };
+        if dormait {
+            if code_iphone().is_empty() {
+                bail!("l'iPhone est verrouillé et son code n'est pas connu de la ferme : déverrouille-le d'abord");
+            }
+            self.bouton("deverrouiller").await?;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+        let r = tokio::time::timeout(Duration::from_secs(45), crate::raccourci::executer(&self.iphone, &d, commande))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("le raccourci n'a pas répondu en 45 s")));
+        if dormait {
+            journal("raccourci : iPhone rendormi");
+            let _ = self.bouton("verrouiller").await;
+        }
+        r
+    }
+
     /// WDA lancé s'il ne tourne pas (modes coredevice et captures) : lecture de la connectivité, arbre…
     pub async fn assurer_wda(self: &Arc<Self>) -> Result<()> {
         let _b = self.bascule.lock().await;
