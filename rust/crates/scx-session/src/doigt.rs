@@ -41,6 +41,8 @@ pub enum Ordre {
     Code(String),
     Bouton(String, Reponse<()>),
     App(String, Reponse<()>),
+    /// (bundle, url) : l'app ouvre l'URL (payloadURL de CoreDevice, comme devicectl --payload-url)
+    Url(String, String, Reponse<()>),
     /// renvoie le nombre de processus arrêtés
     FermerApp(String, Reponse<usize>),
     PresseLire(Reponse<String>),
@@ -82,6 +84,11 @@ impl Doigt {
     pub async fn app(&self, bundle: &str) -> Result<()> {
         let b = bundle.to_owned();
         self.demander(|r| Ordre::App(b, r), Duration::from_secs(30)).await
+    }
+    /// Fait ouvrir une URL par une app (shortcuts://, prefs:…), sans WDA ni toucher l'écran
+    pub async fn url(&self, bundle: &str, url: &str) -> Result<()> {
+        let (b, u) = (bundle.to_owned(), url.to_owned());
+        self.demander(|r| Ordre::Url(b, u, r), Duration::from_secs(30)).await
     }
     /// `paquet` : le chemin de l'app sur l'iPhone (installation_proxy, clef Path)
     pub async fn fermer_app(&self, paquet: &str) -> Result<usize> {
@@ -324,6 +331,19 @@ async fn boucle(
                             s.apps = Some(connecter_apps(&mut s.t).await?);
                         }
                         s.apps.as_mut().unwrap().launch_application(bundle, &[], false, false, None, None, None).await.map(|_| ())
+                    }
+                    .await;
+                    if r.is_err() {
+                        s.apps = None;
+                    }
+                    let _ = rep.send(r.map_err(|e| anyhow!("{e}")));
+                }
+                Ordre::Url(bundle, url, rep) => {
+                    let r = async {
+                        if s.apps.is_none() {
+                            s.apps = Some(connecter_apps(&mut s.t).await?);
+                        }
+                        s.apps.as_mut().unwrap().launch_application_url(bundle, url).await.map(|_| ())
                     }
                     .await;
                     if r.is_err() {

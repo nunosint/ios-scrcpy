@@ -27,6 +27,12 @@ const I = {
   balai: '<path d="m16 22-1-4"/><path d="M19 14a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2h-3a1 1 0 0 1-1-1V4a2 2 0 0 0-4 0v5a1 1 0 0 1-1 1H6a2 2 0 0 0-2 2v1a1 1 0 0 0 1 1"/><path d="M19 14H5l-1.973 6.767A1 1 0 0 0 4 22h16a1 1 0 0 0 .973-1.233z"/><path d="m8 22 1-4"/>',
   usb: '<circle cx="10" cy="7" r="1"/><circle cx="4" cy="20" r="1"/><path d="M4.7 19.3 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/><path d="m18 12 1-1 1 1-1 1Z"/>',
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  avion: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  wifi: '<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/>',
+  antenne: '<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/>',
+  bluetooth: '<path d="m7 7 10 10-5 5V2l5 5L7 17"/>',
+  partage: '<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>',
+  bouclier: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
   lecture: '<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>',
   carre: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
   route: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
@@ -494,7 +500,9 @@ function carteTel(t) {
   const direct = pret && etat.directCartes && etat.directs[cle] ? etat.directs[cle] + "&apercu" + paramCamera(t) : "";
   // Le direct noir dit aussi « éteint » : la capture de WDA peut rendre l'ancienne image (couleurs) écran éteint
   const eteint = !!((v && v.sombre) || (direct && etat.sombreDirect[cle] === true)) && !(Date.now() - (etat.allumeA[cle] || 0) < 8000);
-  const voileEteint = `<span class="eteint">${ic("cadenas")}<b>Écran éteint</b><small>${esc(details(t))}</small></span>`;
+  // affichage permanent (14 Pro et après) : rien par-dessus, l'image de l'iPhone se dessine telle quelle
+  const permanent = eteint && aAffichagePermanent((t.mesures || {}).modele);
+  const voileEteint = permanent ? "" : `<span class="eteint">${ic("cadenas")}<b>Écran éteint</b><small>${esc(details(t))}</small></span>`;
   const ecran = direct
     // Jamais un écran noir sans rien : la dernière capture reste dessous tant que le direct n'a pas montré sa
     // première image ; sans capture, « Connexion à l'écran… »
@@ -919,7 +927,7 @@ function gaucheTel(t) {
 // étroite (13, 14, 16e) ou large (X à 12) ; rien pour un iPhone à bouton home (l'objectif est sur le cadre)
 function htmlCamera(t) {
   const f = paramCamera(t).replace("&camera=", "");
-  return f ? `<i class="camera-tel ${f}">${f === "ile" ? "" : "<b></b>"}<i></i></i>` : "";
+  return f ? `<i class="camera-tel ${f.startsWith("ile") ? "ile " + f : f}">${f.startsWith("ile") ? "" : "<b></b>"}<i></i></i>` : "";
 }
 function paramCamera(t) {
   const m = /^iPhone(\d+),(\d+)$/.exec((t.mesures || {}).modele || "");
@@ -928,7 +936,18 @@ function paramCamera(t) {
   const forme = (maj === 15 && min >= 2 && min <= 5) || maj === 16 || (maj === 17 && min !== 5) || maj >= 18 ? "ile"
     : (maj === 14 && [2, 3, 4, 5, 7, 8].includes(min)) || (maj === 17 && min === 5) ? "encoche"
     : maj >= 10 && maj <= 13 ? "encoche-large" : "";
-  return forme ? `&camera=${forme}` : "";
+  // 16 Pro, 16 Pro Max et la gamme 17 (écran de 402 points et plus) : l'île est plus bas, à 14 points du haut
+  // (mesuré sur une capture d'un 17 Pro, où iOS dessine l'île quand elle affiche le cadenas)
+  const basse = forme === "ile" && ((maj === 17 && (min === 1 || min === 2)) || maj >= 18);
+  return forme ? `&camera=${basse ? "ile-basse" : forme}` : "";
+}
+// Affichage permanent (always-on) : 14 Pro et Pro Max, 15 Pro, 16 Pro, gamme 17. Le service d'affichage de
+// CoreDevice et WDA ne le captent pas (image noire, 1 i/s) : l'app montre alors la capture de l'écran verrouillé.
+function aAffichagePermanent(mod) {
+  const m = /^iPhone(\d+),(\d+)$/.exec(mod || "");
+  if (!m) return false;
+  const [maj, min] = [+m[1], +m[2]];
+  return (maj === 15 && (min === 2 || min === 3)) || ((maj === 16 || maj === 17) && (min === 1 || min === 2)) || maj >= 18;
 }
 // iPhone à bouton home et Touch ID d'après son modèle : 5s à 8 Plus, SE 1re à 3e génération (iPhone10,3/10,6 : X)
 function aBoutonHome(mod) {
@@ -958,7 +977,7 @@ function blocVideo(t) {
   const cle = t.machine + "/" + t.nom;
   const occupe = etat.occupe[cle + "video"];
   const actuel = MODES_VIDEO.find((m) => m[0] === t.video) || MODES_VIDEO[0];
-  return `<div class="panneau"><div class="t">${ic("direct")}Image de l'écran<span class="droite">${occupe ? "relance de la session…" : t.video_choisie ? "choisi pour cet iPhone" : "réglage de la ferme"}</span></div>
+  return `<div class="panneau"><div class="t">${ic("direct")}Image de l'écran<span class="droite">${occupe ? "changement de flux…" : t.video_choisie ? "choisi pour cet iPhone" : "réglage de la ferme"}</span></div>
     <div class="segments">${MODES_VIDEO.map(([v, l]) => { const f = machineDe(t)?.ferme || {}, ios = parseInt((t.mesures || {}).ios || "0", 10);
       // qvh (QuickTime sous Linux) : pas d'image avec iOS 27, et l'iPhone reste en mode recopie (essai du 09/12/2026)
       // modes hors de la session Rust : il faut la V1 (Python, ios_scrcpy.py) sur la machine
@@ -1103,11 +1122,11 @@ setInterval(async () => {
   if (filtreJournal.pause) return peindreJournal(bloc, cle);
   lectureJournal = true;
   try {
-    const r = (await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "journal", params: { depuis: j.suivant, max: 2000 } })).journal || {};
+    const r = (await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "journal", params: { depuis: j.suivant, max: 5000 } })).journal || {};
     // la session a redémarré : ses numéros repartent de 1
     if ((r.suivant || 0) < j.suivant) { j.lignes = []; bloc.dataset.n = ""; }
     j.lignes.push(...(r.lignes || []));
-    if (j.lignes.length > 6000) j.lignes.splice(0, j.lignes.length - 6000);
+    if (j.lignes.length > 20000) j.lignes.splice(0, j.lignes.length - 20000);
     j.suivant = r.suivant || j.suivant;
     j.erreur = r.erreur || "";
   } catch (err) { j.erreur = /outil inconnu/.test(String(err)) ? "Journal en direct : la ferme doit être mise à jour." : String(err); }
@@ -1129,6 +1148,38 @@ const APPS_APPLE = [
   ["com.apple.mobileslideshow", "Photos"], ["com.apple.AppStore", "App Store"], ["com.apple.MobileSMS", "Messages"],
 ];
 const LIEUX = [["Paris", 48.8566, 2.3522], ["Lyon", 45.764, 4.8357], ["Marseille", 43.2965, 5.3698], ["Londres", 51.5072, -0.1276], ["New York", 40.7128, -74.006]];
+// Connectivité : lue par l'app compagnon installée sur l'iPhone (sans WDA, quel que soit le mode vidéo)
+const RADIOS = { NRNSA: "5G (NSA)", NR: "5G", LTE: "4G", WCDMA: "3G", HSDPA: "3G+", HSUPA: "3G+", CDMA1x: "2G", CDMAEVDORev0: "3G", CDMAEVDORevA: "3G", CDMAEVDORevB: "3G", eHRPD: "3G", Edge: "2G (EDGE)", GPRS: "2G" };
+function htmlConnectivite(c) {
+  if (!c || c.lecture) return `<div class="sous-outil"><p class="muet">${ic("relance", "tourne")} Lecture par l'app compagnon…</p></div>`;
+  if (c.erreur) {
+    const absente = /pas install|introuvable|ApplicationLookupFailed/i.test(c.erreur);
+    return `<div class="sous-outil"><p class="${absente ? "" : "bad-t"}">${esc(c.erreur)}</p>
+      <div class="lieux">${absente ? `<button class="btn bleu" data-outil="compagnon_installer">Installer l'app compagnon</button>` : `<button class="btn" data-outil="connectivite_lire">Réessayer</button>`}</div>
+      ${absente ? `<p class="muet">Une petite app (« scx ») signée pour cet iPhone avec le certificat de la ferme : elle lit le réseau avec les API d'Apple. Rien ne sort de l'iPhone.</p>` : ""}</div>`;
+  }
+  const e = c.etat || {}, res = e.reseau || {}, vpn = e.vpn || {}, px = e.proxy || {}, cell = e.cellulaire || {};
+  const oui = (b) => b ? "oui" : "non";
+  const par = { wifi: "Wi-Fi", cellulaire: "Cellulaire", filaire: "Filaire", autre: "Tunnel", aucun: "Aucun" }[res.par] || res.par || "?";
+  const radios = Object.values(cell.radios || {}).map((x) => RADIOS[x] || x);
+  const proxy = [px.http && "HTTP " + px.http, px.https && "HTTPS " + px.https, px.pac && "PAC " + px.pac].filter(Boolean).join(" · ") || "aucun";
+  const wifi = (e.interfaces || {}).en0 || [], ipv4 = wifi.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
+  const lignes = [
+    ["Connexion", res.etat === "connecte" ? `${par}${res.couteux ? " · facturée" : ""}${res.econome ? " · économie de données" : ""}` : res.etat === "aucun" ? "aucune" : esc(res.etat || "?")],
+    ["Cellulaire", radios.length ? radios.map((x, i) => (radios.length > 1 ? `Ligne ${i + 1} : ` : "") + esc(x)).join(" · ") : "aucune ligne"],
+    ["VPN", vpn.actif ? `actif${(vpn.interfaces || []).length ? ` (${esc(vpn.interfaces.join(", "))})` : ""}${vpn.tout_le_trafic ? " · tout le trafic" : ""}` : "non"],
+    ["Proxy", esc(proxy)],
+    ["Partage de connexion", oui(e.partage_connexion)],
+    ["IP Wi-Fi", ipv4 ? esc(ipv4) : "—"],
+    ["Batterie", e.batterie == null ? "?" : `${e.batterie} %${{ en_charge: " · en charge", pleine: " · pleine" }[e.charge] || ""}`],
+    ["Économie d'énergie", oui(e.economie_energie)],
+    ["État thermique", { normal: "normal", tiede: "tiède", chaud: "chaud", critique: "critique" }[e.thermique] || "?"],
+    ["Stockage libre", e.stockage_libre_mo == null ? "?" : `${(e.stockage_libre_mo / 1024).toFixed(1)} Go`],
+  ];
+  return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+    <div class="lieux"><button class="btn" data-outil="connectivite_lire">${ic("relance")}Relire</button></div>
+    <p class="muet">Lu à ${new Date(c.quand).toLocaleTimeString().slice(0, 5)} par l'app compagnon. L'iPhone l'ouvre une seconde puis revient à l'app d'avant.</p></div>`;
+}
 function blocOutils(t) {
   const cle = t.machine + "/" + t.nom, pret = t.etat === "prêt";
   const o = (etat.boites[cle] ||= { filtre: "", ouvert: false });
@@ -1160,6 +1211,9 @@ function blocOutils(t) {
       tuile("tourner_d", "tourner_d", "Pivoter à droite"),
       tuile("position", "epingle", o.lieu ? esc(o.lieu) : "Position", "", o.panneau === "position" ? "actif" : ""),
     ])}
+    ${groupe("Réseau", [
+      tuile("connectivite", "antenne", "Connectivité", "", o.panneau === "connectivite" ? "actif" : ""),
+    ])}
     ${groupe("Maintenance", [
       tuile("preparer", "cle_molette", "Préparer l'iPhone"),
       tuile("relancer_wda", "relance", "Relancer WDA"),
@@ -1168,6 +1222,7 @@ function blocOutils(t) {
   if (o.panneau === "taper") {
     h += `<form class="sous-outil form-texte" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("crayon")}<input name="texte" placeholder="Texte tapé dans le champ actif de l'iPhone" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Taper</button></form>`;
   }
+  if (o.panneau === "connectivite") h += htmlConnectivite(o.connect);
   if (o.panneau === "position") {
     h += `<div class="sous-outil"><div class="lieux">${LIEUX.map(([n, la, lo]) => `<button class="puce-o ${o.lieu === n ? "choisie" : ""}" data-lieu="${la},${lo}" data-nom="${n}">${n}</button>`).join("")}</div>
       <form class="form-lieu" data-cle="${esc(cle)}"><div class="champ-lieu">${ic("epingle")}<input name="coords" placeholder="Latitude, longitude" autocomplete="off" spellcheck="false"></div><button class="btn bleu" type="submit">Simuler</button>
@@ -1240,13 +1295,34 @@ function blocApps(t, lancer) {
 }
 async function lancerOutil(t, k, extra = {}) {
   const cle = t.machine + "/" + t.nom, o = (etat.boites[cle] ||= { filtre: "", ouvert: false });
-  if (k === "position" || k === "taper") { o.panneau = o.panneau === k ? null : k; rendre(); if (o.panneau === "taper") document.querySelector(".form-texte input")?.focus(); return; }
+  if (k === "position" || k === "taper" || k === "connectivite") {
+    o.panneau = o.panneau === k ? null : k; rendre();
+    if (o.panneau === "taper") document.querySelector(".form-texte input")?.focus();
+    if (o.panneau === "connectivite") lancerOutil(t, "connectivite_lire");
+    return;
+  }
+  // lecture par le compagnon : le résultat (ou l'erreur) s'affiche dans le panneau, pas en bulle
+  if (k === "connectivite_lire") {
+    if (o.connect?.lecture) return;
+    o.connect = { ...(o.connect || {}), lecture: true }; rendre();
+    try {
+      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "compagnon_etat", params: {} });
+      o.connect = { etat: r.etat, quand: Date.now() };
+    } catch (err) { o.connect = { erreur: String(err).replace(/^Error: /, "") }; }
+    rendre();
+    return;
+  }
   if (k === "redemarrer" && !(await confirmer({ titre: `Redémarrer ${t.nom} ?`, texte: "L'iPhone s'éteint puis se rallume (1 à 2 min). Après un redémarrage, il faut le déverrouiller une fois à la main avant que la session reparte.", bouton: "Redémarrer", danger: true }))) return;
   if (k === "preparer" && !(await confirmer({ titre: `Préparer ${t.nom} ?`, texte: "WDA règle l'iPhone pour la ferme (verrouillage auto, luminosité, notifications…). Ça prend jusqu'à quelques minutes et l'écran bouge tout seul.", bouton: "Préparer" }))) return;
   const cleOcc = cle + "outil:" + (extra.cleOcc || k);
   if (!extra.discret) { etat.occupe[cleOcc] = true; rendre(); }
   try {
-    if (k === "capture") {
+    if (k === "compagnon_installer") {
+      const r = await invoke("outil_tel", { machine: t.machine, tel: t.nom, op: "compagnon_installer", params: {} });
+      toast(r.message || "App compagnon installée", 5000);
+      delete etat.occupe[cleOcc]; rendre();
+      return lancerOutil(t, "connectivite_lire");
+    } else if (k === "capture") {
       const chemin = await invoke("capture_tel", { machine: t.machine, tel: t.nom });
       if (WEB) toast("Capture téléchargée");
       else toast(`Capture enregistrée sur le Bureau`, 6000, { texte: "Afficher", faire: () => invoke("montrer_fichier", { chemin }) });
@@ -2252,7 +2328,9 @@ function etatEcran(attente, panne, eteint = false) {
   const voile = document.querySelector(".cadre .voile"), bloc = document.querySelector(".cadre .panne");
   if (!voile || !bloc) return;
   const veille = document.querySelector(".cadre .eteint-direct");
-  if (veille) veille.hidden = !eteint;
+  const tf = trouverTel(etat.machine, etat.tel);
+  // affichage permanent : pas de voile « Écran éteint », l'image de l'iPhone se dessine telle quelle
+  if (veille) veille.hidden = !eteint || !!(tf && aAffichagePermanent((tf.mesures || {}).modele));
   clearTimeout(gardeVeille);
   if (eteint) { voile.hidden = true; bloc.hidden = true; clearTimeout(gardeImage); return marquerSombre(true); }
   voile.hidden = !attente || !!panne;
@@ -2732,15 +2810,15 @@ function menuImageFlotte(x, y) {
 async function videoFlotte(mode) {
   const machines = machinesOk().filter((m) => !etat.machine || m.machine === etat.machine);
   const l = MODES_VIDEO.find((m) => m[0] === mode)[1];
-  if (!(await confirmer({ titre: `Tout passer en ${l} ?`, bouton: `Tout en ${l}`, texte: `Les sessions des iPhones qui changent de mode redémarrent, une à la fois (quelques secondes chacune).` }))) return;
+  if (!(await confirmer({ titre: `Tout passer en ${l} ?`, bouton: `Tout en ${l}`, texte: mode === "quicktime" ? `Les sessions des iPhones qui changent de mode redémarrent, une à la fois (quelques secondes chacune).` : `Seul le flux vidéo change : les sessions restent ouvertes, sans couper ni verrouiller les iPhones.` }))) return;
   etat.occupe.videoFlotte = mode; rendre();
   for (const m of machines) {
-    try { const r = await invoke("video_tous", { machine: m.machine, mode }); toast(`${m.machine} : ${r.relances} iPhone${r.relances > 1 ? "s" : ""} en ${l}`); }
+    try { const r = await invoke("video_tous", { machine: m.machine, mode }); toast(`Changement de flux → ${l} : ${r.relances} iPhone${r.relances > 1 ? "s" : ""} (${m.machine})`, 4000); }
     catch (e) { toast(`${m.machine} : ${e}`, 7000); }
   }
   etat.occupe.videoFlotte = null;
-  etat.directs = {}; etat.sourcesDirect = {};
-  document.getElementById("page").innerHTML = "";
+  // QuickTime passe par une autre session (Python) : là seulement, les flux directs sont refaits
+  if (mode === "quicktime") { etat.directs = {}; etat.sourcesDirect = {}; document.getElementById("page").innerHTML = ""; }
   await lireFlotte(); rendre();
 }
 // Place un menu près du clic : dans la fenêtre, au-dessus du clic s'il n'y a pas la place en dessous

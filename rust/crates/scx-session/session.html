@@ -28,7 +28,8 @@
   /* Caméra avant dessinée sur l'écran (?camera=ile|encoche|encoche-large) : Dynamic Island ou encoche, à la place
      et à la taille du vrai modèle ; posée sur l'image, sans gêner les gestes. */
   #camera { position: fixed; z-index: 1; pointer-events: none; background: #000; transform: translateX(-50%); }
-  #camera.ile { border-radius: 999px; }
+  /* liseré : sur un écran noir, l'île reste lisible et sa caméra (à droite) n'a pas l'air décentrée */
+  #camera.ile { border-radius: 999px; box-shadow: 0 0 0 1px rgb(255 255 255 / 9%); }
   #camera.encoche, #camera.encoche-large { border-radius: 0 0 var(--r) var(--r); }
   #camera.encoche::before, #camera.encoche::after, #camera.encoche-large::before, #camera.encoche-large::after {
     content: ""; position: absolute; top: 0; width: var(--c); height: var(--c); }
@@ -123,13 +124,14 @@ if (INTEGRE) {
   const forme = new URLSearchParams(location.search).get('camera');
   const FORMES = {
     ile: { l: 126 / 393, h: 37 / 393, haut: 11 / 393 },           // Dynamic Island : 14 Pro et après
+    'ile-basse': { l: 125 / 402, h: 37 / 402, haut: 14 / 402 },  // 16 Pro et gamme 17 : 14 points du haut
     encoche: { l: 162 / 390, h: 33 / 390, haut: 0 },              // 13, 14, 16e
     'encoche-large': { l: 209 / 375, h: 30 / 375, haut: 0 },       // X à 12
   };
   if (FORMES[forme]) addEventListener('DOMContentLoaded', () => {
     const f = FORMES[forme], el = document.createElement('div'), toile = document.getElementById('ecran');
-    el.id = 'camera'; el.className = forme;
-    el.innerHTML = forme === 'ile' ? '<i></i>' : '<b></b><i></i>';
+    el.id = 'camera'; el.className = forme.startsWith('ile') ? 'ile ' + forme : forme;
+    el.innerHTML = forme.startsWith('ile') ? '<i></i>' : '<b></b><i></i>';
     document.body.appendChild(el);
     const placer = () => {
       // la place réelle de l'image dans le canvas (object-fit: contain)
@@ -139,8 +141,8 @@ if (INTEGRE) {
       Object.assign(el.style, { left: `${x + lw / 2}px`, top: `${y + lw * f.haut}px`, width: `${L}px`, height: `${H}px` });
       el.style.setProperty('--r', `${H * 0.62}px`);  // les variables CSS ne passent pas par Object.assign
       el.style.setProperty('--c', `${H * 0.24}px`);
-      const lentille = el.querySelector('i'), d = forme === 'ile' ? H * 0.32 : H * 0.3;
-      Object.assign(lentille.style, { width: `${d}px`, height: `${d}px`, right: forme === 'ile' ? `${H * 0.34}px` : `${L * 0.2}px` });
+      const lentille = el.querySelector('i'), d = forme.startsWith('ile') ? H * 0.32 : H * 0.3;
+      Object.assign(lentille.style, { width: `${d}px`, height: `${d}px`, right: forme.startsWith('ile') ? `${H * 0.34}px` : `${L * 0.2}px` });
       const hp = el.querySelector('b');
       if (hp) Object.assign(hp.style, { width: `${L * 0.27}px`, height: `${Math.max(2, H * 0.16)}px`, top: `${H * 0.42}px` });
     };
@@ -532,6 +534,8 @@ function rognageMesure(frame, utileL, utileH) {
   }
   function config(c) {
     codec = c.codec;
+    // bascule de mode à chaud : le rognage suit le nouveau flux
+    if (c.rogner !== undefined) api.rogner = c.rogner;
     if (codec === 'jpeg' || codec === 'png') return;
     if (typeof VideoDecoder !== 'function') {
       api.envoyer({ dire: self.isSecureContext ? 'Ce navigateur ne sait pas décoder la vidéo (WebCodecs absent)'
@@ -658,7 +662,7 @@ function travailleurVideo() {
   function aiguiller(type, corps) {
     if (type === 16) {
       const c = JSON.parse(new TextDecoder().decode(corps));
-      codec = c.codec; m.config(c); postMessage({ codecFlux: c.codec });
+      codec = c.codec; m.config(c); postMessage({ codecFlux: c.codec, mode: c.mode });
     } else if (type === 0 || type === 1 || type === 2) {
       if (codec === 'jpeg' || codec === 'png') m.image(corps.slice()); else m.video(type, corps);
     } else { const b = corps.slice().buffer; postMessage({ message: type, b }, [b]); }
@@ -765,7 +769,7 @@ const video = (() => {
       if (d.cliche !== undefined) { const f = cliches.get(d.id); cliches.delete(d.id); if (f) f(d.cliche); return; }
       if (d.fluxOuvert) { if (ouvertFlux) ouvertFlux(); return; }
       if (d.fluxFin) { const f = finFlux; finFlux = null; if (f) f(d.fluxFin); return; }
-      if (d.codecFlux) { codecFlux = d.codecFlux; return; }
+      if (d.codecFlux) { codecFlux = d.codecFlux; if (d.mode) CONFIG.video = d.mode; return; }
       if (d.message !== undefined) { traiter(d.message, new Uint8Array(d.b)); return; }
       duMoteur(d);
     };
@@ -819,6 +823,7 @@ function traiter(type, corps) {
   if (type === 16) {
     const c = JSON.parse(new TextDecoder().decode(corps));
     codecFlux = c.codec;
+    if (c.mode) CONFIG.video = c.mode;
     video.config(c);
     return;
   }

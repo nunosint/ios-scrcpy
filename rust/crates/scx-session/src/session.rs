@@ -191,12 +191,121 @@ pub struct Session {
     pub son: Arc<Son>,
     /// une session média CoreDevice a été ouverte (vidéo ou son) : à arrêter en partant
     pub media_ouvert: AtomicBool,
+    /// mode vidéo du moment (--video au départ, puis bascules à chaud)
+    video: Mutex<String>,
+    /// la tâche de la source vidéo, remplacée à chaque bascule
+    source: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    bascule: tokio::sync::Mutex<()>,
+}
+
+/// Les modes vidéo que la session Rust sait faire (et donc basculer à chaud).
+pub const MODES: [&str; 3] = ["wda", "coredevice", "captures"];
+
+pub fn nom_mode(m: &str) -> &str {
+    match m {
+        "wda" => "WDA",
+        "coredevice" => "CoreDevice",
+        "captures" => "Captures",
+        "quicktime" => "QuickTime",
+        autre => autre,
+    }
 }
 
 impl Session {
     /// WDA filme (mode wda)
     pub fn video_wda(&self) -> bool {
-        self.o.video == "wda"
+        *self.video.lock().unwrap() == "wda"
+    }
+
+    /// Le mode vidéo du moment.
+    pub fn video(&self) -> String {
+        self.video.lock().unwrap().clone()
+    }
+
+    /// Branche la source vidéo du mode `mode` sur le diffuseur (au départ, ou après une bascule).
+    async fn brancher_source(self: &Arc<Self>, mode: &str, demandes: tokio::sync::mpsc::UnboundedReceiver<Demande>) {
+        let mut en_plus = serde_json::Map::new();
+        en_plus.insert("mode".into(), json!(mode));
+        // CoreDevice filme parfois avec des bandes : la page les retire seule (« auto »)
+        en_plus.insert("rogner".into(), json!(if mode == "coredevice" { "auto" } else { "non" }));
+        self.diffuseur.regler_en_plus(en_plus);
+        let (provider, diffuseur, o) = (self.provider.clone(), self.diffuseur.clone(), &self.o);
+        let tache = match mode {
+            "wda" => {
+                if let Err(e) = self.wda.reglages_video(self.cadence_du_moment(), o.qualite, self.echelle).await {
+                    self.wda_douteux.store(true, Ordering::Relaxed);
+                    journal(&format!("réglages vidéo de WDA refusés ({e:#}) : la surveillance de WDA prend le relais"));
+                }
+                let reglages = video::Reglages {
+                    debit: (o.debit.unwrap_or(6.0) * 1e6) as u64,
+                    echelle: self.echelle,
+                    debit_vignette: (o.debit_cache.or(o.debit).unwrap_or(6.0) * 1e6) as u64,
+                    echelle_vignette: o.echelle_cache.unwrap_or(self.echelle),
+                };
+                // H.264 du fork, ou MJPEG si demandé ou si le WDA n'est pas le fork
+                tokio::spawn(video::source_wda(provider, diffuseur, demandes, reglages, o.h264, self.wda_douteux.clone(), |t| journal(&t)))
+            }
+            "coredevice" => {
+                // le son d'abord, sur le même identifiant : la vidéo seule est servie en client de second rang
+                self.son.rendre_permanent(true);
+                self.media_ouvert.store(true, Ordering::Relaxed);
+                self.son.demarrer();
+                if !self.son.attendre_ouverture(Duration::from_secs(8)).await {
+                    journal("son CoreDevice pas ouvert : la vidéo part seule");
+                }
+                tokio::spawn(coredevice::source(provider, diffuseur, demandes, self.son.session, |t| journal(&t)))
+            }
+            _ => {
+                // une capture prend ~1 s : la cadence par défaut (60) n'a pas de sens ici
+                let ips = if o.ips == 60 { 1 } else { o.ips };
+                tokio::spawn(captures::source(self.ecran.clone(), diffuseur, demandes, ips as f64, |t| journal(&t)))
+            }
+        };
+        *self.source.lock().unwrap() = Some(tache);
+    }
+
+    /// Change la vidéo sans arrêter la session : l'iPhone, le doigt et WDA restent ; seule la source change.
+    /// Ce qu'il faut au nouveau mode (WDA lancé, service d'affichage vérifié) est prêt avant de couper l'ancien.
+    pub async fn changer_video(self: &Arc<Self>, mode: &str) -> Result<String> {
+        if !MODES.contains(&mode) {
+            bail!("la session Rust bascule entre wda, coredevice et captures ; « {mode} » demande de relancer la session");
+        }
+        let _b = self.bascule.lock().await;
+        let avant = self.video();
+        if avant == mode {
+            return Ok(format!("déjà en {}", nom_mode(mode)));
+        }
+        journal(&format!("bascule vidéo : {} → {}", nom_mode(&avant), nom_mode(mode)));
+        match mode {
+            "coredevice" => coredevice::verifier(&*self.provider).await?,
+            "wda" if !self.wda_actif() => {
+                let _occupe = self.occuper();
+                self.demarrer_wda().await?;
+                self.wda_actif.store(true, Ordering::Relaxed);
+                if let Err(e) = self.refaire_doigt().await {
+                    journal(&format!("doigt HID après WDA : {e:#}"));
+                }
+            }
+            _ => {}
+        }
+        // l'ancienne source voit son canal fermé (CoreDevice ferme sa session proprement) ; sinon arrêtée
+        let demandes = self.diffuseur.nouvelles_demandes();
+        let ancienne = self.source.lock().unwrap().take();
+        if let Some(mut t) = ancienne
+            && tokio::time::timeout(Duration::from_secs(3), &mut t).await.is_err()
+        {
+            t.abort();
+        }
+        if avant == "wda" {
+            let _ = self.wda.reglages_video(10, 25, 100).await; // WDA n'encode plus pour rien
+        }
+        if avant == "coredevice" {
+            self.son.rendre_permanent(false); // le son repasse à la demande
+        }
+        *self.video.lock().unwrap() = mode.to_owned();
+        self.brancher_source(mode, demandes).await;
+        self.diffuseur.demander(Demande::Clef);
+        Ok(format!("Changement de flux : {} → {}", nom_mode(&avant), nom_mode(mode)))
     }
 
     /// WDA tourne (mode wda, ou --avec-wda)
@@ -221,6 +330,33 @@ impl Session {
                 journal("WDA prêt (arbre des éléments)");
             }
             Err(e) => journal(&format!("WDA (--avec-wda) : {e:#}")),
+        }
+    }
+
+    /// Hors mode wda et sans --avec-wda : ferme le runner WDA resté ouvert sur l'iPhone (session WDA d'avant
+    /// avec --garder-wda), pour qu'il ne tourne pas pour rien.
+    async fn fermer_wda_orphelin(self: Arc<Self>) {
+        let debut = Instant::now();
+        let doigt = loop {
+            if let Some(d) = self.doigt() {
+                break d;
+            }
+            if debut.elapsed() > Duration::from_secs(30) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let bundles = match &self.o.bundle {
+            Some(b) => vec![b.clone()],
+            None => self.iphone.runners_wda().await.unwrap_or_default(),
+        };
+        for b in bundles {
+            let Ok(paquet) = crate::outils::chemin_app(&*self.provider, &b).await else { continue };
+            match doigt.fermer_app(&paquet).await {
+                Ok(n) if n > 0 => journal(&format!("WDA fermé sur l'iPhone ({b}) : inutile hors mode wda")),
+                Ok(_) => {}
+                Err(e) => journal(&format!("fermeture de WDA ({b}) : {e:#}")),
+            }
         }
     }
 
@@ -696,6 +832,7 @@ impl Session {
         // la même commande, sur le même port et avec le même jeton (la dernière valeur l'emporte)
         let mut args: Vec<String> = std::env::args().skip(1).collect();
         args.extend(["--port".into(), self.port.load(Ordering::Relaxed).to_string()]);
+        args.extend(["--video".into(), self.video()]); // le mode d'une bascule faite depuis le lancement
         if let Some(j) = &self.jeton {
             args.push(format!("--jeton={j}"));
         }
@@ -782,12 +919,8 @@ fn jeton_hasard() -> String {
 /// Démarre la session et sert sa page jusqu'à l'arrêt (Ctrl+C, SIGTERM de la ferme).
 pub async fn lancer(mut o: Options) -> Result<()> {
     match o.video.as_str() {
-        "wda" | "coredevice" => {}
-        "captures" => {
-            if o.ips == 60 {
-                o.ips = 1; // une capture prend ~1 s
-            }
-        }
+        // captures : la cadence (~1 i/s) est choisie en branchant la source, o.ips reste celle de WDA (bascules)
+        "wda" | "coredevice" | "captures" => {}
         autre => bail!("la session Rust fait --video wda, coredevice ou captures ; « {autre} » reste dans ios_scrcpy.py"),
     }
     let video_wda = o.video == "wda";
@@ -871,6 +1004,9 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         // en mode coredevice, le son est ouvert d'abord et gardé (Xcode appaire vidéo et son) ; sinon à la demande
         son: Son::nouveau(provider.clone(), o.video == "coredevice", |t| journal(&t)),
         media_ouvert: AtomicBool::new(o.video == "coredevice"),
+        video: Mutex::new(o.video.clone()),
+        source: Mutex::new(None),
+        bascule: tokio::sync::Mutex::new(()),
         o: o.clone(),
     });
     // iOS 27 et plus : les touches du code sont invisibles pour WDA, on le sait dès le départ
@@ -922,35 +1058,14 @@ pub async fn lancer(mut o: Options) -> Result<()> {
     if let Some(l) = &o.suiveurs {
         s.maitre.regler(&l.split(',').filter(|a| !a.trim().is_empty()).map(crate::maitre::adresse_session).collect::<Vec<_>>());
     }
-    match o.video.as_str() {
-        "wda" => {
-            if let Err(e) = s.wda.reglages_video(o.ips, o.qualite, echelle).await {
-                s.wda_douteux.store(true, Ordering::Relaxed);
-                journal(&format!("réglages vidéo de WDA refusés ({e:#}) : la surveillance de WDA prend le relais"));
-            }
-            let reglages = video::Reglages {
-                debit: (o.debit.unwrap_or(6.0) * 1e6) as u64,
-                echelle,
-                debit_vignette: (o.debit_cache.or(o.debit).unwrap_or(6.0) * 1e6) as u64,
-                echelle_vignette: o.echelle_cache.unwrap_or(echelle),
-            };
-            // H.264 du fork, ou MJPEG si demandé ou si le WDA n'est pas le fork
-            tokio::spawn(video::source_wda(provider.clone(), diffuseur.clone(), demandes, reglages, o.h264, s.wda_douteux.clone(), |t| journal(&t)));
-        }
-        "coredevice" => {
-            // le son d'abord, sur le même identifiant : la vidéo seule est servie en client de second rang
-            s.son.demarrer();
-            if !s.son.attendre_ouverture(Duration::from_secs(8)).await {
-                journal("son CoreDevice pas ouvert : la vidéo part seule");
-            }
-            tokio::spawn(coredevice::source(provider.clone(), diffuseur.clone(), demandes, s.son.session, |t| journal(&t)));
-        }
-        _ => {
-            tokio::spawn(captures::source(s.ecran.clone(), diffuseur.clone(), demandes, o.ips as f64, |t| journal(&t)));
-        }
-    }
+    s.brancher_source(&o.video, demandes).await;
     if !video_wda && o.avec_wda {
         tokio::spawn(s.clone().wda_apres_premiere_image());
+    } else if !video_wda {
+        // passé du mode wda à un autre : le WDA laissé à son gardien par la session d'avant n'a plus rien à faire,
+        // et son runner resté seul sur l'iPhone (le gardien tué ne l'arrête pas) est fermé par CoreDevice
+        crate::garde::arreter(&o.udid);
+        tokio::spawn(s.clone().fermer_wda_orphelin());
     }
     tokio::spawn(s.clone().surveiller());
     {

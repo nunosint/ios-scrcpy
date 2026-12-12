@@ -1463,7 +1463,9 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
    même au même endroit) : Dynamic Island ou encoche, proportions en points Apple rapportées à la largeur d'écran */
 .vitre, .tel .ecran { container-type: inline-size; }
 .camera-tel { position: absolute; left: 50%; top: 0; z-index: 3; transform: translateX(-50%); pointer-events: none; background: #000; }
-.camera-tel.ile { top: calc(11 / 393 * 100cqw); width: calc(126 / 393 * 100cqw); height: calc(37 / 393 * 100cqw); border-radius: 999px; }
+/* liseré : sur un écran noir l'île reste lisible, et sa caméra (à droite, comme sur l'iPhone) n'a plus l'air décentrée */
+.camera-tel.ile { top: calc(11 / 393 * 100cqw); width: calc(126 / 393 * 100cqw); height: calc(37 / 393 * 100cqw); border-radius: 999px; box-shadow: 0 0 0 1px rgb(255 255 255 / 9%); }
+.camera-tel.ile-basse { top: calc(14 / 402 * 100cqw); width: calc(125 / 402 * 100cqw); height: calc(37 / 402 * 100cqw); }
 .camera-tel.encoche { width: calc(162 / 390 * 100cqw); height: calc(33 / 390 * 100cqw); }
 .camera-tel.encoche-large { width: calc(209 / 375 * 100cqw); height: calc(30 / 375 * 100cqw); }
 .camera-tel.encoche, .camera-tel.encoche-large { --hh: calc(33 / 390 * 100cqw); border-radius: 0 0 calc(var(--hh) * .62) calc(var(--hh) * .62); }
@@ -1495,3 +1497,11 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 .lignes-journal .lj.faute { color: #ffb4ab; }
 .lignes-journal .lj.debug { opacity: .7; }
 .pied-journal { font-size: 11.5px; }
+/* connectivité : bouton allumé, et ce que dit la barre d'état du Centre de contrôle */
+.outil.on .ico { background: var(--bleu, #3478f6); color: #fff; }
+.groupe-outils h4 .barre-reseau { margin-left: 10px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--dim); }
+
+/* Connectivité (app compagnon) : une liste clé / valeur */
+.sous-outil.connectivite dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 10px; font-size: 13px; }
+.sous-outil.connectivite dt { color: var(--muted); }
+.sous-outil.connectivite dd { margin: 0; font-variant-numeric: tabular-nums; }

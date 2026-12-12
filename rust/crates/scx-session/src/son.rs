@@ -93,7 +93,7 @@ pub struct Son {
     provider: Arc<dyn IdeviceProvider>,
     /// identifiant partagé avec la session vidéo (Xcode les appaire)
     pub session: uuid::Uuid,
-    permanent: bool,
+    permanent: std::sync::atomic::AtomicBool,
     etat: Mutex<Etat>,
     ouvert: watch::Sender<bool>,
     journal: Box<dyn Fn(String) + Send + Sync>,
@@ -104,7 +104,7 @@ impl Son {
         let s = Arc::new(Son {
             provider,
             session: uuid::Uuid::new_v4(),
-            permanent,
+            permanent: std::sync::atomic::AtomicBool::new(permanent),
             etat: Mutex::new(Etat { abonnes: Vec::new(), dernier_auditeur: None, tourne: false }),
             ouvert: watch::channel(false).0,
             journal: Box::new(journal),
@@ -115,10 +115,15 @@ impl Son {
     /// Mode permanent : ouvre la session audio tout de suite (et la garde).
     pub fn demarrer(self: &Arc<Self>) {
         let mut e = self.etat.lock().unwrap();
-        if self.permanent && !e.tourne {
+        if self.permanent.load(std::sync::atomic::Ordering::Relaxed) && !e.tourne {
             e.tourne = true;
             tokio::spawn(self.clone().boucle());
         }
+    }
+
+    /// Bascule de mode vidéo : permanent en CoreDevice (la vidéo s'appaire au son), à la demande sinon.
+    pub fn rendre_permanent(&self, oui: bool) {
+        self.permanent.store(oui, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Attend l'ouverture de la session audio (au plus `delai`) : la vidéo CoreDevice part après elle.
@@ -146,7 +151,7 @@ impl Son {
         if e.abonnes.len() < avant {
             e.dernier_auditeur = Some(Instant::now());
         }
-        self.permanent || !e.abonnes.is_empty() || e.dernier_auditeur.is_some_and(|t| t.elapsed() < APRES_DERNIER)
+        self.permanent.load(std::sync::atomic::Ordering::Relaxed) || !e.abonnes.is_empty() || e.dernier_auditeur.is_some_and(|t| t.elapsed() < APRES_DERNIER)
     }
 
     fn pousser(&self, pcm: &[u8]) -> bool {

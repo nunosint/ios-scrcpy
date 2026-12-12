@@ -3,7 +3,7 @@
 
 use crate::diffusion::{Abonne, Demande, Diffuseur};
 use crate::doigt::Ordre;
-use crate::outils;
+use crate::{compagnon, outils};
 use crate::session::{Session, journal};
 use anyhow::Result;
 use axum::Router;
@@ -196,8 +196,9 @@ async fn get(e: &Etat, chemin: &str, uri: &axum::http::Uri, h: &HeaderMap, role:
     match chemin {
         "/" => {
             // CoreDevice filme parfois avec des bandes : la page les retire seule (« auto »), comme la session Python
-            let rogner = if s.o.video == "coredevice" { "auto" } else { "non" };
-            let config = json!({"controle": "HID", "lectureSeule": s.o.lecture_seule, "video": s.o.video, "montrerTouches": false,
+            let video = s.video();
+            let rogner = if video == "coredevice" { "auto" } else { "non" };
+            let config = json!({"controle": "HID", "lectureSeule": s.o.lecture_seule, "video": video, "montrerTouches": false,
                 "titre": s.titre, "stats": false, "rogner": rogner, "proprietaire": role == "proprietaire"});
             let page = PAGE.replace("__CONFIG__", &config.to_string());
             let mut r = (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response();
@@ -485,12 +486,20 @@ async fn post(e: &Etat, chemin: &str, c: &Value, role: &str) -> Result<Response>
             if s.wda_actif() && !s.wda.pret(Duration::from_secs(3)).await {
                 s.relancer_wda().await?;
             }
-            if s.o.video == "coredevice" {
+            if s.video() == "coredevice" {
                 // session vidéo de l'iPhone refaite (encodeur bloqué, mosaïque qui ne part pas)
                 s.diffuseur.demander(Demande::Relancer);
             }
             s.diffuseur.demander(Demande::Clef);
             Ok(ok_msg("Flux relancé"))
+        }
+        // bascule de mode vidéo à chaud (la ferme, l'app) : la session et l'iPhone ne bougent pas
+        "/video" => {
+            let mode = c.get("mode").and_then(|m| m.as_str()).unwrap_or("").to_owned();
+            match s.changer_video(&mode).await {
+                Ok(m) => Ok(json_rep(StatusCode::OK, json!({"ok": true, "message": m, "video": s.video()}))),
+                Err(e) => Ok(erreur(StatusCode::CONFLICT, format!("{e:#}"))),
+            }
         }
         "/preparer" if !s.wda_actif() => Ok(erreur(StatusCode::SERVICE_UNAVAILABLE, "Réglages de ferme : il faut WDA (--video wda ou --avec-wda)")),
         "/preparer" => {
@@ -642,6 +651,13 @@ async fn outil(s: &Session, c: &Value) -> Result<Response> {
     if s.o.lecture_seule {
         return Ok(erreur(StatusCode::FORBIDDEN, "lecture seule"));
     }
+    // App compagnon : signée pour cet iPhone puis installée (ne demande pas le doigt)
+    if op == "compagnon_installer" {
+        return Ok(match compagnon::installer(&*s.provider, &s.o.udid, crate::installation::ipa_wda(s.o.ipa_wda.as_deref()).as_deref()).await {
+            Ok(m) => ok_msg(m),
+            Err(e) => erreur(StatusCode::CONFLICT, format!("{e:#}")),
+        });
+    }
     let Some(d) = s.doigt() else {
         return Ok(erreur(StatusCode::SERVICE_UNAVAILABLE, "il faut le doigt HID de la session"));
     };
@@ -662,6 +678,40 @@ async fn outil(s: &Session, c: &Value) -> Result<Response> {
             d.app(c["bundle"].as_str().unwrap_or("")).await?;
             Ok(ok_msg("App ouverte"))
         }
+        // URL ouverte par une app via CoreDevice (sans WDA) : shortcuts://run-shortcut…, prefs:…
+        "ouvrir_url" => {
+            let url = c["url"].as_str().unwrap_or("");
+            if url.is_empty() || url.len() > 8000 {
+                return Ok(erreur(StatusCode::BAD_REQUEST, "url manquante"));
+            }
+            let bundle = c["bundle"].as_str().unwrap_or(if url.starts_with("shortcuts:") { "com.apple.shortcuts" } else { "com.apple.Preferences" });
+            s.diffuseur.demander(Demande::Reveil);
+            d.url(bundle, url).await?;
+            Ok(ok())
+        }
+        // État lu par l'app compagnon (réseau, VPN, proxy, cellulaire, batterie, thermique), sans WDA : on note
+        // l'app au premier plan, on ouvre le compagnon, on relit son fichier, puis on rend l'écran.
+        "compagnon_etat" => {
+            let ancien = match compagnon::lire(&*s.provider).await {
+                Ok(Some(e)) => e.get("quand").and_then(Value::as_u64).unwrap_or(0),
+                Ok(None) => 0,
+                Err(e) => return Ok(erreur(StatusCode::NOT_FOUND, e.to_string())),
+            };
+            let avant = compagnon::app_devant(&s.iphone).await;
+            s.diffuseur.demander(Demande::Reveil);
+            d.app(compagnon::BUNDLE).await?;
+            let r = compagnon::attendre(&*s.provider, ancien, Duration::from_secs(8)).await;
+            match &avant {
+                Some(Some(b)) => {
+                    let _ = d.app(b).await;
+                }
+                Some(None) => {
+                    let _ = d.bouton("accueil").await;
+                }
+                None => {}
+            }
+            Ok(json_rep(StatusCode::OK, json!({"ok": true, "etat": r?, "rendu_a": avant.flatten()})))
+        }
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
             let g = match c["nom"].as_str() {
@@ -675,6 +725,18 @@ async fn outil(s: &Session, c: &Value) -> Result<Response> {
             s.diffuseur.demander(Demande::Reveil);
             d.envoyer(Ordre::Glisser { x1: g.0, y1: g.1, x2: g.2, y2: g.3, ms: 260 })?;
             Ok(ok())
+        }
+        // Trace de recherche (voir centre_controle.rs) : connectivité par le Centre de contrôle, gardée pour essais
+        "centre_controle" => {
+            if !s.wda_actif() {
+                return Ok(erreur(StatusCode::SERVICE_UNAVAILABLE, "WDA ne tourne pas"));
+            }
+            s.diffuseur.demander(Demande::Reveil);
+            let r = match c["regler"].as_str() {
+                Some(cle) => crate::centre_controle::regler(&s.wda, &d, cle, c["allume"].as_bool()).await?,
+                None => crate::centre_controle::etat(&s.wda, &d).await?,
+            };
+            Ok(json_rep(StatusCode::OK, json!({"ok": true, "reseau": r})))
         }
         "texte" => {
             let t: String = c["texte"].as_str().unwrap_or("").chars().take(5000).collect();

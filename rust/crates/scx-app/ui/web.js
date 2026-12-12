@@ -395,7 +395,7 @@
         return { ok: true, message: texte ? `Copié dans ce navigateur (${[...texte].length} caractères)` : "Presse-papiers de l'iPhone vide" };
       }
       if (a.op === "presse_vers_tel") { const texte = await navigator.clipboard.readText(); return j("outil", { ...corps, op: "presse_ecrire", texte }); }
-      if (["apps", "icones", "journal", "lancer", "fermer_app", "tourner", "position", "glisser", "texte"].includes(a.op)) return j("outil", { ...corps, op: a.op });
+      if (["apps", "icones", "journal", "reseau", "ouvrir_url", "compagnon_etat", "compagnon_installer", "lancer", "fermer_app", "tourner", "position", "glisser", "texte"].includes(a.op)) return j("outil", { ...corps, op: a.op });
       throw "outil inconnu";
     },
     trace_ui: async () => null,

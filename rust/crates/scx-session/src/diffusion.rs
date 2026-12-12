@@ -99,7 +99,10 @@ const SERIE_MAX: usize = 150;
 
 pub struct Diffuseur {
     etat: Mutex<Etat>,
-    demandes: mpsc::UnboundedSender<Demande>,
+    /// remplacé quand la source vidéo change (bascule de mode à chaud) : l'ancienne source voit son canal fermé
+    demandes: Mutex<mpsc::UnboundedSender<Demande>>,
+    /// ajouté à chaque configuration (type 16) : le mode vidéo et le rognage, pour que la page suive une bascule
+    en_plus: Mutex<serde_json::Map<String, serde_json::Value>>,
 }
 
 struct Etat {
@@ -117,16 +120,44 @@ impl Diffuseur {
         let (tx, rx) = mpsc::unbounded_channel();
         let d = Diffuseur {
             etat: Mutex::new(Etat { config: None, gop: Vec::new(), abonnes: Vec::new(), derniere_image: None, images: 0 }),
-            demandes: tx,
+            demandes: Mutex::new(tx),
+            en_plus: Mutex::new(serde_json::Map::new()),
         };
         (Arc::new(d), rx)
     }
 
     pub fn demander(&self, d: Demande) {
-        let _ = self.demandes.send(d);
+        let _ = self.demandes.lock().unwrap().send(d);
+    }
+
+    /// Nouveau canal de demandes pour une nouvelle source vidéo ; l'ancien se ferme (sa source s'arrête).
+    pub fn nouvelles_demandes(&self) -> mpsc::UnboundedReceiver<Demande> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        *self.demandes.lock().unwrap() = tx;
+        rx
+    }
+
+    /// Champs ajoutés aux configurations publiées (mode vidéo, rognage).
+    pub fn regler_en_plus(&self, champs: serde_json::Map<String, serde_json::Value>) {
+        *self.en_plus.lock().unwrap() = champs;
     }
 
     pub fn publier(&self, type_: u8, corps: &[u8]) {
+        let complete;
+        let corps = match type_ {
+            16 => {
+                let en_plus = self.en_plus.lock().unwrap().clone();
+                match serde_json::from_slice::<serde_json::Value>(corps) {
+                    Ok(serde_json::Value::Object(mut c)) if !en_plus.is_empty() => {
+                        c.extend(en_plus);
+                        complete = serde_json::Value::Object(c).to_string().into_bytes();
+                        &complete[..]
+                    }
+                    _ => corps,
+                }
+            }
+            _ => corps,
+        };
         let msg = message(type_, corps);
         let abonnes = {
             let mut e = self.etat.lock().unwrap();
@@ -234,6 +265,22 @@ impl Diffuseur {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bascule_de_source_ferme_l_ancien_canal_et_annonce_le_mode() {
+        let (d, mut ancien) = Diffuseur::nouveau();
+        let mut nouveau = d.nouvelles_demandes();
+        assert!(ancien.recv().await.is_none(), "l'ancienne source voit son canal fermé : elle s'arrête");
+        d.demander(Demande::Clef);
+        assert_eq!(nouveau.try_recv().ok(), Some(Demande::Clef));
+        let mut m = serde_json::Map::new();
+        m.insert("mode".into(), serde_json::json!("coredevice"));
+        d.regler_en_plus(m);
+        d.publier(16, br#"{"codec":"hvc1"}"#);
+        let a = d.abonner(false);
+        let c: serde_json::Value = serde_json::from_slice(&a.suivant().await.unwrap()[5..]).unwrap();
+        assert_eq!((c["codec"].as_str(), c["mode"].as_str()), (Some("hvc1"), Some("coredevice")));
+    }
 
     #[tokio::test]
     async fn nouvel_abonne_recoit_reglages_puis_gop() {
