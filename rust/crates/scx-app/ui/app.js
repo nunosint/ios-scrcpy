@@ -175,6 +175,8 @@ function arrivees() {
         continue;
       }
       const t = (m.ferme.telephones || []).find((x) => cleDe(x.udid) === cle);
+      // déjà prêt (CoreDevice ou captures) : l'iPhone sert pendant qu'Apple le traite, sa fiche suit la signature
+      if (t && t.etat === "prêt" && !a.erreur) continue;
       const mes = (t && t.mesures) || {};
       liste.push({ cle, machine: m.machine, apple: a, nom: a.nom || (t && t.nom), udid: a.udid, modele: mes.modele, ios: mes.ios });
     }
@@ -1022,7 +1024,7 @@ function droiteTel(t) {
   // WDA signé pour cet iPhone : jusqu'à quand le profil de la ferme le couvre (orange à moins de 7 jours)
   const tuileSignature = (t) => {
     const p = etat.flotte.find((x) => x.machine === t.machine)?.ferme?.profil_wda;
-    if (t.signature_en_cours) return tuile("Signature WDA", "en cours", "warn", "Inscription chez Apple puis WDA re-signé");
+    if (t.signature_en_cours) return tuile("Signature WDA", "chez Apple", "warn", t.signature?.texte || "Inscription chez Apple puis WDA re-signé");
     if (t.signe === false) return tuile("Signature WDA", "non signé", "bad", "Le profil de WDA de ce serveur ne couvre pas cet iPhone");
     if (t.signe !== true || !p?.expire) return tuile("Signature WDA", "—");
     const fin = new Date(p.expire * 1000), jours = Math.floor((fin - Date.now()) / 86400000);

@@ -1243,5 +1243,6 @@ window.TRADUCTION_EN = {
 "non signé": "not signed",
 "{0} Installation du raccourci : l'iPhone affiche l'avancement": "{0} Installing the shortcut: the iPhone shows the progress",
 "{0} Raccourci « ios-scrcpy » installé": "{0} “ios-scrcpy” shortcut installed",
-"de l'équipe": "of team"
+"de l'équipe": "of team",
+"chez Apple": "at Apple"
 };
