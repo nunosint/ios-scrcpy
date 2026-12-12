@@ -126,6 +126,9 @@ pub struct Chef {
     /// Activer le mode développeur des nouveaux iPhones à distance (« mode_dev_auto », oui par défaut). iOS ne le
     /// permet que sans code : sinon, ou coupé, l'option est montrée dans Réglages et la personne l'active.
     mode_dev_auto: std::sync::atomic::AtomicBool,
+    /// Remplacer WDA sur les iPhones quand celui de la ferme change (« wda_maj_auto », oui par défaut). Lu par les
+    /// sessions dans la config (SCX_FERME_CONFIG) à chaque lancement de WDA ; coupé : clic droit › « Mettre à jour WDA ».
+    wda_maj_auto: std::sync::atomic::AtomicBool,
     /// Oublier un iPhone resté débranché plus de OUBLI_DEBRANCHE (« oublier_debranches », non par défaut). Le délai
     /// laisse passer un redémarrage (iOS coupe l'USB jusqu'au premier déverrouillage).
     oublier_debranches: std::sync::atomic::AtomicBool,
@@ -509,6 +512,7 @@ impl Chef {
             verrou_signature: tokio::sync::Mutex::new(()),
             signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
+            wda_maj_auto: std::sync::atomic::AtomicBool::new(config.get("wda_maj_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             oublier_debranches: std::sync::atomic::AtomicBool::new(config.get("oublier_debranches").and_then(|v| v.as_bool()).unwrap_or(false)),
             a_signer: Mutex::new(
                 config.get("a_signer").and_then(|v| v.as_object())
@@ -1083,6 +1087,7 @@ impl Chef {
             "reglages_video": self.reglages_video(),
             "attente_apple": *self.attente_apple.lock().unwrap(),
             "signer_auto": self.signer_auto(),
+            "wda_maj_auto": self.wda_maj_auto.load(std::sync::atomic::Ordering::Relaxed),
             "mode_dev_auto": self.mode_dev_auto(),
             "oublier_debranches": self.oublier_debranches.load(std::sync::atomic::Ordering::Relaxed),
             // version du code de la ferme : l'app propose la mise à jour quand elle diffère de la sienne
@@ -1496,7 +1501,7 @@ impl Chef {
                 tokio::spawn(async move { signature::examiner(&chef).await });
                 http::repondre(flux, 200, &json!({"ok": true, "message": "Signature lancée : inscription chez Apple"})).await
             }
-            ("POST", chemin @ ("/api/signer_auto" | "/api/mode_dev_auto" | "/api/oublier_debranches")) => {
+            ("POST", chemin @ ("/api/signer_auto" | "/api/mode_dev_auto" | "/api/oublier_debranches" | "/api/wda_maj_auto")) => {
                 let cle = chemin.trim_start_matches("/api/");
                 let actif = requete.corps.get("actif").and_then(|t| t.as_bool()).unwrap_or(true);
                 let ecrit: Result<()> = async {
@@ -1514,6 +1519,9 @@ impl Chef {
                         let texte = if cle == "signer_auto" {
                             self.signer_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
                             if actif { "nouveaux iPhones signés d'office" } else { "nouveaux iPhones signés seulement à la demande" }
+                        } else if cle == "wda_maj_auto" {
+                            self.wda_maj_auto.store(actif, std::sync::atomic::Ordering::Relaxed);
+                            if actif { "WDA mis à jour d'office sur les iPhones" } else { "WDA mis à jour sur les iPhones seulement à la demande" }
                         } else if cle == "oublier_debranches" {
                             self.oublier_debranches.store(actif, std::sync::atomic::Ordering::Relaxed);
                             if actif { "iPhones débranchés plus de 10 min retirés d'office" } else { "iPhones débranchés gardés" }
@@ -2034,6 +2042,8 @@ impl Telephone {
         if let Some(f) = self.config.get("fichier_code").and_then(|f| f.as_str()).map(chemin_maison).or_else(|| chef.fichier_code.clone()) {
             commande.env("IPHONE_CODE_FICHIER", f);
         }
+        // la session y relit « wda_maj_auto » à chaque lancement de WDA
+        commande.env("SCX_FERME_CONFIG", std::fs::canonicalize(&chef.reglages.config).unwrap_or_else(|_| chef.reglages.config.clone()));
         let enfant = commande.spawn().context("session ios-scrcpy pas lancée")?;
         let mut e = self.etat.lock().unwrap();
         e.lance_a = Instant::now();

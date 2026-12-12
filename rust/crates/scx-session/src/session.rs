@@ -672,7 +672,7 @@ impl Session {
 
     /// Installe WDA s'il manque, puis le lance (gardien ou runner de la session).
     async fn lancer_wda_une_fois(&self) -> Result<()> {
-        crate::installation::verifier_wda_installe(&self.iphone, &*self.provider, self.o.bundle.as_deref(), self.o.ipa_wda.as_deref(), |m| {
+        crate::installation::verifier_wda_installe(&self.iphone, &*self.provider, self.o.bundle.as_deref(), self.o.ipa_wda.as_deref(), false, |m| {
             journal(m);
             self.diffuseur.annoncer(m, 0);
         })
@@ -766,6 +766,53 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// « Mettre à jour WDA » (clic droit) : WDA arrêté, le WDA signé de la ferme installé par-dessus (même s'il
+    /// semblait à jour), puis relancé s'il tournait. Lancé à part (installation et relance dépassent la minute que
+    /// la ferme accorde à un outil) ; l'avancement passe par le journal et l'image. Refusé, l'ancien WDA reste.
+    pub fn maj_wda(self: &Arc<Self>) -> Result<&'static str> {
+        static EN_COURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if EN_COURS.swap(true, Ordering::SeqCst) {
+            return Ok("Mise à jour de WDA déjà en cours");
+        }
+        let s = self.clone();
+        tokio::spawn(async move {
+            let r = async {
+                let actif = s.wda_actif();
+                {
+                    let _r = s.relance.lock().await;
+                    if let Some(h) = s.runner.lock().await.take() {
+                        h.abort();
+                    }
+                    crate::garde::arreter(&s.o.udid);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    crate::installation::verifier_wda_installe(&s.iphone, &*s.provider, s.o.bundle.as_deref(), s.o.ipa_wda.as_deref(), true, |m| {
+                        journal(m);
+                        s.diffuseur.annoncer(m, 0);
+                    })
+                    .await?;
+                }
+                if actif {
+                    s.relancer_wda().await?;
+                }
+                anyhow::Ok(actif)
+            }
+            .await;
+            let texte = match &r {
+                Ok(true) => "WDA mis à jour et relancé".to_owned(),
+                Ok(false) => "WDA mis à jour (il servira au prochain lancement)".to_owned(),
+                Err(e) => format!("WDA pas mis à jour : {e:#}"),
+            };
+            journal(&texte);
+            s.diffuseur.annoncer(&texte, 0);
+            // refusé alors que WDA tournait : l'ancien est relancé
+            if r.is_err() && s.wda_actif() {
+                let _ = s.relancer_wda().await;
+            }
+            EN_COURS.store(false, Ordering::SeqCst);
+        });
+        Ok("Mise à jour de WDA lancée : l'iPhone affiche l'avancement")
     }
 
     /// WDA arrêté (app quittée sur l'iPhone, XCTest tué par iOS) : relancé, puis le doigt refait.

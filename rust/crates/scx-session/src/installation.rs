@@ -108,12 +108,36 @@ pub fn message_refus(udid: &str, detail: &str) -> Option<String> {
     ))
 }
 
-/// Avant de lancer WDA : installé depuis le WDA signé s'il manque.
+/// Mise à jour automatique de WDA sur les iPhones de la ferme (réglage « wda_maj_auto » de sa config, que la ferme
+/// passe aux sessions dans SCX_FERME_CONFIG ; relu à chaque lancement de WDA). Oui sans ferme ou sans réglage.
+pub fn maj_auto() -> bool {
+    maj_auto_de(std::env::var_os("SCX_FERME_CONFIG").map(PathBuf::from).as_deref())
+}
+
+pub fn maj_auto_de(config: Option<&Path>) -> bool {
+    config
+        .and_then(|f| std::fs::read(f).ok())
+        .and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok())
+        .and_then(|c| c.get("wda_maj_auto").and_then(|v| v.as_bool()))
+        .unwrap_or(true)
+}
+
+/// Échec d'une mise à jour sur place qui demande de désinstaller d'abord (autre équipe, identifiant d'app changé).
+/// Toute autre erreur (signature ou profil refusés…) garde l'ancien WDA : un iPhone n'est jamais laissé sans WDA
+/// à cause d'un nouveau WDA mal signé.
+pub fn faut_desinstaller(detail: &str) -> bool {
+    let bas = detail.to_lowercase();
+    bas.contains("mismatch") || bas.contains("upgrade")
+}
+
+/// Avant de lancer WDA : installé depuis le WDA signé s'il manque ; remplacé s'il ne vient pas du WDA signé actuel,
+/// sauf si la mise à jour automatique est coupée. `forcer` : mise à jour demandée (réinstallé même à jour).
 pub async fn verifier_wda_installe(
     iphone: &scx_device::Iphone,
     provider: &dyn IdeviceProvider,
     bundle: Option<&str>,
     option_ipa: Option<&str>,
+    forcer: bool,
     signaler: impl Fn(&str),
 ) -> Result<()> {
     let udid = iphone.udid.as_str();
@@ -132,9 +156,13 @@ pub async fn verifier_wda_installe(
     // iOS refuse un WDA dont le certificat a été révoqué dès qu'on le relance. On le remplace avant de lancer.
     let ipa = ipa_wda(option_ipa);
     let empreinte = ipa.as_deref().and_then(empreinte_ipa);
-    if present {
+    if present && !forcer {
         let note = memoire::lire(&format!("wda:{udid}"));
         if empreinte.is_none() || note.as_str() == empreinte.as_deref() {
+            return Ok(());
+        }
+        if !maj_auto() {
+            journal("WDA pas à jour, gardé : mise à jour automatique coupée sur cette ferme (clic droit → Mettre à jour WDA)");
             return Ok(());
         }
     }
@@ -142,16 +170,29 @@ pub async fn verifier_wda_installe(
     if let Some(p) = profil_ipa(&ipa) {
         verifier_profil(&p, udid, &ipa, SystemTime::now())?;
     }
-    if present {
-        signaler("WDA de l'iPhone pas signé comme celui de la ferme : remplacement…");
-        let mut proxy = <idevice::installation_proxy::InstallationProxyClient as idevice::IdeviceService>::connect(provider).await?;
-        for b in installes.iter().filter(|x| bundle.is_none_or(|b| b == x.as_str())) {
-            proxy.uninstall(b, None).await.with_context(|| format!("désinstallation de {b}"))?;
+    let resultat = if present {
+        signaler(if forcer { "mise à jour de WDA…" } else { "WDA de l'iPhone pas signé comme celui de la ferme : remplacement…" });
+        // par-dessus l'ancien : refusé, l'ancien reste en place
+        let r = idevice::utils::installation::install_package(provider, &ipa, None).await;
+        match r {
+            Err(e) if faut_desinstaller(&format!("{e} ({e:?})")) => {
+                journal(&format!("WDA pas remplaçable sur place ({e}) : désinstallé puis réinstallé"));
+                let mut proxy = <idevice::installation_proxy::InstallationProxyClient as idevice::IdeviceService>::connect(provider).await?;
+                for b in installes.iter().filter(|x| bundle.is_none_or(|b| b == x.as_str())) {
+                    proxy.uninstall(b, None).await.with_context(|| format!("désinstallation de {b}"))?;
+                }
+                idevice::utils::installation::install_package(provider, &ipa, None).await
+            }
+            r => r,
         }
     } else {
         signaler(&format!("WDA absent de l'iPhone : installation de {}…", ipa.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-    }
-    if let Err(e) = idevice::utils::installation::install_package(provider, &ipa, None).await {
+        idevice::utils::installation::install_package(provider, &ipa, None).await
+    };
+    if let Err(e) = &resultat {
+        if present {
+            journal("nouveau WDA refusé : l'ancien reste installé");
+        }
         let detail = format!("{e} ({e:?})");
         if let Some(m) = message_refus(udid, &detail) {
             bail!(m);
@@ -177,6 +218,31 @@ pub fn empreinte_ipa(ipa: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maj_auto_lue_dans_la_config_de_la_ferme() {
+        let d = std::env::temp_dir().join(format!("scx-maj-auto-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("config.json");
+        assert!(maj_auto_de(None), "sans ferme : automatique");
+        assert!(maj_auto_de(Some(&d.join("absent.json"))));
+        std::fs::write(&f, r#"{"repos": 60}"#).unwrap();
+        assert!(maj_auto_de(Some(&f)), "réglage absent : automatique");
+        std::fs::write(&f, r#"{"wda_maj_auto": false}"#).unwrap();
+        assert!(!maj_auto_de(Some(&f)));
+        std::fs::write(&f, r#"{"wda_maj_auto": true}"#).unwrap();
+        assert!(maj_auto_de(Some(&f)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nouveau_wda_refuse_garde_l_ancien() {
+        // 0xe8008017 / 0xe8008001 (signature) et 0xe8008015 (profil) : on ne désinstalle pas l'ancien
+        assert!(!faut_desinstaller("ApplicationVerificationFailed: Failed to verify code signature : 0xe8008017 (A signed resource has been added)"));
+        assert!(!faut_desinstaller("Failed to verify code signature of XCTest.framework : 0xe8008001 (An unknown error has occurred.)"));
+        assert!(!faut_desinstaller("0xe8008015 (A valid provisioning profile for this executable was not found.)"));
+        assert!(faut_desinstaller("MismatchedApplicationIdentifierEntitlement: Upgrade's application-identifier entitlement string does not match"));
+    }
 
     #[test]
     fn certificat_revoque_explique() {
