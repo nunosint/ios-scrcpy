@@ -1172,7 +1172,6 @@ function htmlConnectivite(c) {
     ["Batterie", e.batterie == null ? "?" : `${e.batterie} %${{ en_charge: " · en charge", pleine: " · pleine" }[e.charge] || ""}`],
     ["Économie d'énergie", oui(e.economie_energie)],
     ["État thermique", { normal: "normal", tiede: "tiède", chaud: "chaud", critique: "critique" }[e.thermique] || "?"],
-    ["Stockage libre", e.stockage_libre_mo == null ? "?" : `${(e.stockage_libre_mo / 1024).toFixed(1)} Go`],
   ];
   return `<div class="sous-outil connectivite"><dl>${lignes.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     <div class="lieux"><button class="btn" data-outil="connectivite_lire">${ic("relance")}Relire</button></div>
