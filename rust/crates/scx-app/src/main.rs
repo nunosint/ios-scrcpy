@@ -1009,6 +1009,19 @@ async fn raccourci_icloud(etat: tauri::State<'_, Etat>, machine: String, lien: S
     etat.appel(&m, reqwest::Method::POST, "raccourci_icloud", Some(json!({"lien": lien}))).await
 }
 
+/// Wi-Fi de base des iPhones de cette ferme (nom vide : retiré). Le mot de passe est gardé sur le serveur, jamais
+/// rendu par l'API ; chaque iPhone reçoit un profil qui lui fait rejoindre ce réseau tout seul.
+#[tauri::command]
+async fn wifi_ferme(etat: tauri::State<'_, Etat>, machine: String, nom: String, mdp: Option<String>) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    // sans mot de passe saisi : le serveur garde celui qu'il a pour ce réseau
+    let corps = match mdp.filter(|m| !m.is_empty()) {
+        Some(mdp) => json!({"nom": nom, "mdp": mdp}),
+        None => json!({"nom": nom}),
+    };
+    etat.appel(&m, reqwest::Method::POST, "wifi", Some(corps)).await
+}
+
 /// Remplacer WDA sur les iPhones de cette ferme quand le sien change (oui par défaut), ou seulement à la demande.
 #[tauri::command]
 async fn wda_maj_auto(etat: tauri::State<'_, Etat>, machine: String, actif: bool) -> Result<Value, String> {
@@ -1364,7 +1377,7 @@ async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, o
             corps["op"] = json!("presse_ecrire");
             corps["texte"] = json!(String::from_utf8_lossy(&sortie.stdout));
         }
-        "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "connectivite" | "raccourci" | "raccourci_installer" | "raccourci_etat" | "maj_wda" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
+        "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "connectivite" | "raccourci" | "raccourci_installer" | "raccourci_etat" | "wifi_installer" | "wifi_etat" | "maj_wda" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
         _ => return Err("outil inconnu".into()),
     }
     etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await

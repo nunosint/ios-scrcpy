@@ -259,6 +259,26 @@ impl Iphone {
         Ok(runners)
     }
 
+    /// Identifiants des profils de configuration installés (Réglages › Général › VPN et gestion de l'appareil).
+    pub async fn profils(&self) -> Result<Vec<String>> {
+        use idevice::IdeviceService;
+        let mut mc = idevice::mcinstall::McInstallClient::connect(&*self.provider).await?;
+        let l = mc.profiles().await?;
+        Ok(l.get("OrderedIdentifiers")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_string().map(str::to_owned)).collect())
+            .unwrap_or_default())
+    }
+
+    /// Dépose un profil de configuration : il attend dans Réglages (« Profil téléchargé ») qu'on le valide avec
+    /// le code de l'iPhone (pas de supervision).
+    pub async fn deposer_profil(&self, profil: Vec<u8>) -> Result<()> {
+        use idevice::IdeviceService;
+        let mut mc = idevice::mcinstall::McInstallClient::connect(&*self.provider).await?;
+        mc.install_profile(profil).await?;
+        Ok(())
+    }
+
     /// Le registre matériel brut de la batterie (IOPMPowerSource).
     /// Organisation de l'écran d'accueil (pages, dossiers, Dock), en plist XML : se recopie telle quelle sur un
     /// autre iPhone avec `ranger_icones`.
@@ -499,4 +519,73 @@ pub async fn diagnostic(iphone: &Iphone) -> Vec<Etape> {
         .await,
         chronometrer("tunnel iOS 17+", iphone.tunnel(), |n| format!("{n} services RSD")).await,
     ]
+}
+
+/// Identifiant du profil Wi-Fi posé par la ferme pour ce réseau (le même à chaque fois : il remplace l'ancien).
+pub fn id_profil_wifi(ssid: &str) -> String {
+    let propre: String = ssid.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    format!("com.nunosint.scx.wifi.{propre}")
+}
+
+/// Profil de configuration (.mobileconfig) qui fait rejoindre ce Wi-Fi à l'iPhone, tout seul et à chaque fois.
+pub fn profil_wifi(ssid: &str, mdp: &str) -> Vec<u8> {
+    use std::hash::{Hash, Hasher};
+    // UUID stables, tirés du nom du réseau : reposé, le profil remplace le précédent au lieu de s'ajouter
+    let uuid = |graine: &str| {
+        let mut a = std::collections::hash_map::DefaultHasher::new();
+        (graine, ssid).hash(&mut a);
+        let mut b = std::collections::hash_map::DefaultHasher::new();
+        (ssid, graine, 7u8).hash(&mut b);
+        let h = format!("{:016X}{:016X}", a.finish(), b.finish());
+        format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    };
+    let id = id_profil_wifi(ssid);
+    let mut wifi = plist::Dictionary::new();
+    wifi.insert("PayloadType".into(), "com.apple.wifi.managed".into());
+    wifi.insert("PayloadVersion".into(), 1.into());
+    wifi.insert("PayloadIdentifier".into(), format!("{id}.reseau").into());
+    wifi.insert("PayloadUUID".into(), uuid("reseau").into());
+    wifi.insert("PayloadDisplayName".into(), format!("Wi-Fi {ssid}").into());
+    wifi.insert("SSID_STR".into(), ssid.into());
+    wifi.insert("HIDDEN_NETWORK".into(), false.into());
+    wifi.insert("AutoJoin".into(), true.into());
+    if mdp.is_empty() {
+        wifi.insert("EncryptionType".into(), "None".into());
+    } else {
+        wifi.insert("EncryptionType".into(), "WPA".into());
+        wifi.insert("Password".into(), mdp.into());
+    }
+    let mut p = plist::Dictionary::new();
+    p.insert("PayloadType".into(), "Configuration".into());
+    p.insert("PayloadVersion".into(), 1.into());
+    p.insert("PayloadIdentifier".into(), id.into());
+    p.insert("PayloadUUID".into(), uuid("profil").into());
+    p.insert("PayloadDisplayName".into(), format!("Wi-Fi {ssid} (ios-scrcpy)").into());
+    p.insert("PayloadDescription".into(), format!("Rejoint le Wi-Fi {ssid} tout seul. Posé par la ferme ios-scrcpy.").into());
+    p.insert("PayloadOrganization".into(), "ios-scrcpy".into());
+    p.insert("PayloadRemovalDisallowed".into(), false.into());
+    p.insert("PayloadContent".into(), plist::Value::Array(vec![plist::Value::Dictionary(wifi)]));
+    let mut xml = Vec::new();
+    let _ = plist::Value::Dictionary(p).to_writer_xml(&mut xml);
+    xml
+}
+
+#[cfg(test)]
+mod essais_wifi {
+    #[test]
+    fn profil_wifi_stable_et_lisible() {
+        let p = super::profil_wifi("Ma Box 5G", "motdepasse1");
+        assert_eq!(p, super::profil_wifi("Ma Box 5G", "motdepasse1"), "même réseau, même profil : il remplace l'ancien");
+        let v = plist::Value::from_reader_xml(&p[..]).unwrap();
+        let d = v.as_dictionary().unwrap();
+        assert_eq!(d["PayloadIdentifier"].as_string(), Some("com.nunosint.scx.wifi.ma-box-5g"));
+        let w = d["PayloadContent"].as_array().unwrap()[0].as_dictionary().unwrap();
+        assert_eq!(w["SSID_STR"].as_string(), Some("Ma Box 5G"));
+        assert_eq!(w["EncryptionType"].as_string(), Some("WPA"));
+        assert_eq!(w["AutoJoin"].as_boolean(), Some(true));
+        let ouvert = plist::Value::from_reader_xml(&super::profil_wifi("Gare", "")[..]).unwrap();
+        let w = ouvert.as_dictionary().unwrap()["PayloadContent"].as_array().unwrap()[0].as_dictionary().unwrap().clone();
+        assert_eq!(w["EncryptionType"].as_string(), Some("None"));
+        assert!(w.get("Password").is_none());
+    }
 }

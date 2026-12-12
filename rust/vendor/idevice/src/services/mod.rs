@@ -31,6 +31,7 @@ pub mod installcoordination_proxy;
 pub mod lockdown;
 #[cfg(feature = "misagent")]
 pub mod misagent;
+pub mod mcinstall;
 #[cfg(feature = "mobile_image_mounter")]
 pub mod mobile_image_mounter;
 #[cfg(feature = "mobileactivationd")]

@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex};
 /// Installation du raccourci en cours (une à la fois par session), et son dernier résultat (réussi, texte)
 static RACCOURCI_EN_COURS: AtomicBool = AtomicBool::new(false);
 static RACCOURCI_FIN: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::new(None);
+/// Profil Wi-Fi de la ferme en cours de pose, et le dernier résultat (réussi, texte)
+static WIFI_EN_COURS: AtomicBool = AtomicBool::new(false);
+static WIFI_FIN: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::new(None);
 use std::time::{Duration, Instant};
 
 /// Comme argparse dans la session Python : une option répétée prend sa dernière valeur (la ferme ajoute toujours
@@ -808,6 +811,149 @@ impl Session {
         Ok("Installation du raccourci lancée : l'iPhone affiche l'avancement")
     }
 
+    /// Wi-Fi de base de la ferme posé sur cet iPhone : profil déposé par USB puis validé dans Réglages (WDA pour
+    /// les boutons, doigt HID pour le code). Lancé à part (2 min au plus) ; rien si le profil y est déjà.
+    pub fn installer_wifi(self: &Arc<Self>, forcer: bool) -> Result<&'static str> {
+        let (nom, mdp) = crate::wifi::reglage_ferme()
+            .ok_or_else(|| anyhow!("pas de Wi-Fi réglé pour ce serveur : ajoute-le dans l'app (Paramètres › Wi-Fi des iPhones)"))?;
+        if WIFI_EN_COURS.swap(true, Ordering::SeqCst) {
+            return Ok("Profil Wi-Fi déjà en cours de pose");
+        }
+        *WIFI_FIN.lock().unwrap() = None;
+        let s = self.clone();
+        tokio::spawn(async move {
+            let r = tokio::time::timeout(Duration::from_secs(120), s.installer_wifi_une_fois(&nom, &mdp, forcer))
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("plus de 2 min")));
+            let texte = match &r {
+                Ok(t) => t.clone(),
+                Err(e) => format!("Wi-Fi {nom} pas posé : {e:#}"),
+            };
+            journal(&texte);
+            s.diffuseur.annoncer(&texte, 0);
+            *WIFI_FIN.lock().unwrap() = Some((r.is_ok(), texte));
+            WIFI_EN_COURS.store(false, Ordering::SeqCst);
+        });
+        Ok("Pose du profil Wi-Fi lancée : l'iPhone affiche Réglages")
+    }
+
+    async fn installer_wifi_une_fois(&self, nom: &str, mdp: &str, forcer: bool) -> Result<String> {
+        use crate::wifi::*;
+        let id = scx_device::id_profil_wifi(nom);
+        let cle = format!("wifi:{}", self.o.udid);
+        if !forcer && self.iphone.profils().await?.contains(&id) {
+            crate::memoire::ecrire(&cle, json!(nom));
+            return Ok(format!("Wi-Fi {nom} : profil déjà installé"));
+        }
+        self.iphone.deposer_profil(scx_device::profil_wifi(nom, mdp)).await?;
+        journal(&format!("wifi : profil « {nom} » déposé, à valider dans Réglages"));
+        if !self.wda.pret(Duration::from_secs(5)).await {
+            bail!("profil déposé, à valider sur l'iPhone : Réglages › Profil téléchargé › Installer (WDA pas prêt pour le faire, iPhone pas encore signé ?)");
+        }
+        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session (code de l'iPhone)"))?;
+        if self.wda.ecran_eteint().await {
+            if code_iphone().is_empty() {
+                bail!("profil déposé, mais l'iPhone est verrouillé et la ferme n'a pas son code");
+            }
+            self.bouton("deverrouiller").await?;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+        // Réglages rouvert du début : « Profil téléchargé » est en haut de la première page
+        let _ = self.wda.session("POST", "/wda/apps/terminate", Some(&json!({"bundleId": "com.apple.Preferences"}))).await;
+        self.wda.lancer_app("com.apple.Preferences").await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        crate::preparer::toucher_libelle(&self.wda, PROFIL_TELECHARGE).await?;
+        let (mut code_tape, mut installe) = (false, false);
+        for i in 0..40 {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let arbre = self.wda.arbre(40).await?;
+            if trouver(&arbre, INSTALLE, &[]).is_some() {
+                if let Some(p) = trouver(&arbre, FINI, BOUTONS) {
+                    self.wda.geste(&[p], 60).await?;
+                }
+                installe = true;
+                break;
+            }
+            if trouver(&arbre, CODE, &[]).is_some() {
+                if code_tape {
+                    continue; // le code passe, l'écran suivant arrive
+                }
+                if code_iphone().is_empty() {
+                    bail!("Réglages demande le code de l'iPhone, que la ferme ne connaît pas : valide le profil à la main");
+                }
+                d.envoyer(crate::doigt::Ordre::Code(code_iphone()))?;
+                code_tape = true;
+                journal("wifi : code de l'iPhone tapé");
+                continue;
+            }
+            if let Some(p) = trouver(&arbre, INSTALLER, BOUTONS) {
+                self.wda.geste(&[p], 60).await?;
+                journal("wifi : « Installer »");
+                continue;
+            }
+            // toutes les 5 s, le profil est peut-être déjà là (écran de fin raté)
+            if i % 4 == 3 && self.iphone.profils().await.map(|l| l.contains(&id)).unwrap_or(false) {
+                installe = true;
+                break;
+            }
+        }
+        let _ = self.bouton("accueil").await;
+        if !installe && !self.iphone.profils().await?.contains(&id) {
+            bail!("profil pas validé dans Réglages (écran inattendu) : Réglages › Profil téléchargé › Installer, à la main");
+        }
+        crate::memoire::ecrire(&cle, json!(nom));
+        Ok(format!("Wi-Fi {nom} : profil installé, l'iPhone le rejoint tout seul"))
+    }
+
+    /// Au démarrage : le profil Wi-Fi de la ferme, s'il manque. Sans WDA (iPhone pas encore signé), il est seulement
+    /// déposé, une fois, et attend dans Réglages qu'on le valide.
+    async fn wifi_auto(self: &Arc<Self>) {
+        let Some((nom, mdp)) = crate::wifi::reglage_ferme() else { return };
+        let cle = format!("wifi:{}", self.o.udid);
+        if crate::memoire::lire(&cle).as_str() == Some(nom.as_str()) {
+            return;
+        }
+        let id = scx_device::id_profil_wifi(&nom);
+        match self.iphone.profils().await {
+            Ok(l) if l.contains(&id) => {
+                crate::memoire::ecrire(&cle, json!(nom));
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                journal(&format!("wifi : profils illisibles ({e:#})"));
+                return;
+            }
+        }
+        if self.wda.pret(Duration::from_secs(30)).await {
+            let _ = self.installer_wifi(false);
+            return;
+        }
+        let depose = format!("wifi_depose:{}", self.o.udid);
+        if crate::memoire::lire(&depose).as_str() != Some(nom.as_str()) {
+            match self.iphone.deposer_profil(scx_device::profil_wifi(&nom, &mdp)).await {
+                Ok(()) => {
+                    crate::memoire::ecrire(&depose, json!(nom));
+                    journal(&format!("wifi : profil « {nom} » déposé (pas de WDA) : à valider dans Réglages › Profil téléchargé"));
+                }
+                Err(e) => journal(&format!("wifi : profil pas déposé ({e:#})")),
+            }
+        }
+    }
+
+    /// Le Wi-Fi de la ferme sur cet iPhone : réglé ou non, profil noté installé, pose en cours, dernier résultat.
+    pub fn etat_wifi(&self) -> serde_json::Value {
+        let nom = crate::wifi::reglage_ferme().map(|(n, _)| n);
+        let installe = nom.as_deref().is_some_and(|n| crate::memoire::lire(&format!("wifi:{}", self.o.udid)).as_str() == Some(n));
+        let fin = WIFI_FIN.lock().unwrap().clone();
+        json!({
+            "nom": nom,
+            "installe": installe,
+            "en_cours": WIFI_EN_COURS.load(Ordering::SeqCst),
+            "dernier": fin.map(|(ok, texte)| json!({"ok": ok, "texte": texte})),
+        })
+    }
+
     /// Où en est le raccourci sur cet iPhone : installé (noté avec le lien actuel de la ferme), installation en
     /// cours, et le résultat de la dernière installation de cette session. L'app le relit jusqu'à la fin.
     pub fn etat_raccourci(&self) -> serde_json::Value {
@@ -1394,6 +1540,14 @@ pub async fn lancer(mut o: Options) -> Result<()> {
     }
     println!("http://127.0.0.1:{port}/  (Ctrl+C pour quitter)");
     let serveur = tokio::spawn(crate::serveur::servir(ecouteur, s.clone()));
+    // Wi-Fi de base de la ferme : posé une fois par iPhone, peu après le démarrage (WDA prêt)
+    {
+        let s = s.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            s.wifi_auto().await;
+        });
+    }
     // arrêt propre : SIGTERM (la ferme) ou Ctrl+C
     #[cfg(unix)]
     {
