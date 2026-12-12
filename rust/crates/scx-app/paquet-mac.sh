@@ -13,6 +13,13 @@ cp "$ICI/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
 # Tout dans l'app pour une version téléchargée : la ferme (scx, à côté de l'app) et WDA non signé s'ils existent
 [ -f "$ICI/../../target/$PROFIL/scx" ] && cp "$ICI/../../target/$PROFIL/scx" "$APP/Contents/MacOS/scx"
 [ -n "${WDA_NON_SIGNE:-}" ] && [ -f "$WDA_NON_SIGNE" ] && cp "$WDA_NON_SIGNE" "$APP/Contents/Resources/wda.ipa"
+# Image développeur (personnalisée, iOS 17+) : sans Xcode, la ferme n'a qu'elle pour monter le doigt, WDA et la vidéo
+DDI=${DDI:-$HOME/.local/share/scx/ddi}
+if [ -f "$DDI/Image.dmg" ] && [ -f "$DDI/Image.trustcache" ] && [ -f "$DDI/BuildManifest.plist" ]; then
+  mkdir -p "$APP/Contents/Resources/ddi" && cp "$DDI/Image.dmg" "$DDI/Image.trustcache" "$DDI/BuildManifest.plist" "$APP/Contents/Resources/ddi/"
+elif [ "$PROFIL" = release ]; then
+  echo "image développeur introuvable dans $DDI : la version publiée doit la contenir" >&2; exit 1
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

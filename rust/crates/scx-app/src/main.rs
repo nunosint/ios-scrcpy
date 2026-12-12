@@ -1250,6 +1250,7 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
         let _ = std::fs::create_dir_all(ipa.parent().unwrap());
         let _ = std::fs::copy(&livre, &ipa);
     }
+    poser_image_dev();
     let contenu = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1940,6 +1941,8 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(Etat::default())
         .setup(|app| {
+            // une ferme déjà lancée (launchd) trouve l'image dès son prochain essai, sans redémarrer
+            std::thread::spawn(poser_image_dev);
             demarrer_ferme_locale();
             // le site du Mac : cette app en version web, toutes les machines (téléphone, autre ordinateur)
             tauri::async_runtime::spawn(site_mac::servir(app.handle().clone()));
@@ -1983,6 +1986,25 @@ mod essais {
     use super::*;
 
     #[test]
+    fn image_dev_posee_si_absente() {
+        let d = std::env::temp_dir().join(format!("scx-ddi-{}", std::process::id()));
+        let (livree, cible) = (d.join("livree"), d.join("cible"));
+        std::fs::create_dir_all(&livree).unwrap();
+        // rien de livré : rien posé
+        assert!(!poser_image_dev_dans(&cible, Some(&livree)));
+        for f in ["Image.dmg", "Image.trustcache", "BuildManifest.plist"] {
+            std::fs::write(livree.join(f), f).unwrap();
+        }
+        assert!(poser_image_dev_dans(&cible, Some(&livree)));
+        assert_eq!(std::fs::read_to_string(cible.join("Image.dmg")).unwrap(), "Image.dmg");
+        // déjà là (celle de la machine, peut-être plus récente) : gardée telle quelle
+        std::fs::write(cible.join("Image.dmg"), "la sienne").unwrap();
+        assert!(poser_image_dev_dans(&cible, None));
+        assert_eq!(std::fs::read_to_string(cible.join("Image.dmg")).unwrap(), "la sienne");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn machines_json_valeurs_par_defaut() {
         // ~/.config/scx/machines.json écrit par les versions précédentes : champs facultatifs complétés
         let m: Vec<Machine> = serde_json::from_value(json!([
@@ -2018,4 +2040,26 @@ mod essais {
 /// Met un texte entre apostrophes pour le shell (les apostrophes internes échappées).
 fn shell_quote(t: &str) -> String {
     format!("'{}'", t.replace('\'', "'\\''"))
+}
+
+/// Image développeur livrée avec l'app, posée là où la ferme la lit (~/.local/share/scx/ddi) quand elle y manque :
+/// un Mac sans Xcode n'en a pas, et sans elle aucun iPhone ne démarre (ni doigt, ni WDA, ni vidéo CoreDevice).
+fn poser_image_dev() {
+    poser_image_dev_dans(&maison().join(".local/share/scx/ddi"), std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/ddi"))).as_deref());
+}
+fn poser_image_dev_dans(dossier: &std::path::Path, livree: Option<&std::path::Path>) -> bool {
+    const FICHIERS: [&str; 3] = ["Image.dmg", "Image.trustcache", "BuildManifest.plist"];
+    let present = |d: &std::path::Path| FICHIERS.iter().all(|f| d.join(f).metadata().map(|m| m.len() > 0).unwrap_or(false));
+    if present(dossier) {
+        return true;
+    }
+    let Some(livree) = livree.filter(|l| present(l)) else { return false };
+    if std::fs::create_dir_all(dossier).is_err() {
+        return false;
+    }
+    // copie à côté puis renommage : jamais un fichier à moitié écrit lu par la ferme
+    FICHIERS.iter().all(|f| {
+        let tmp = dossier.join(format!(".{f}.copie"));
+        std::fs::copy(livree.join(f), &tmp).is_ok() && std::fs::rename(&tmp, dossier.join(f)).is_ok()
+    })
 }
