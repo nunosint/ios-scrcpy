@@ -1456,7 +1456,7 @@
  "« video » de ferme.json passe devant --video des options",
  "« {0} » est déjà pris",
  "« {0} » existe déjà",
- "« {0} » réglé sur {1}/{2} serveur{3}. Chaque iPhone reçoit un profil Wi-Fi, validé par la ferme dans Réglages (il faut WDA : iPhone signé) ; il rejoint ensuite ce réseau à chaque fois.",
+ "« {0} » réglé sur {1}/{2} serveur{3}. Chaque iPhone reçoit un profil Wi-Fi, validé par la ferme dans Réglages, un iPhone à la fois, signé ou non ; il rejoint ensuite ce réseau à chaque fois.",
  "· demandé {1} (pris)",
  "· en charge",
  "· en pause",

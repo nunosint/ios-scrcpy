@@ -1593,14 +1593,14 @@ function panneauRaccourci() {
   </div>`;
 }
 // ---------------------------------------------------------------- Wi-Fi de base des iPhones
-// Un profil de configuration par iPhone, posé par USB puis validé dans Réglages par la ferme (WDA, code) : l'iPhone
+// Un profil de configuration par iPhone, posé par USB puis validé dans Réglages par la ferme (doigt HID, code) : l'iPhone
 // rejoint ce réseau tout seul, à chaque fois. Le mot de passe reste sur les serveurs, jamais relu par l'app.
 function panneauWifi() {
   const fermes = machinesOk(), noms = fermes.map((m) => m.ferme.wifi?.nom).filter(Boolean);
   const nom = noms[0] || "", avec = fermes.filter((m) => m.ferme.wifi?.nom === nom && nom);
   const sans = fermes.filter((m) => !("wifi" in m.ferme));
   return `<div class="titre-section">Wi-Fi des iPhones</div><div class="panneau prefs">
-    <div class="pref"><div><b>Réseau rejoint tout seul</b><p>${nom ? `« ${esc(nom)} » réglé sur ${avec.length}/${fermes.length} serveur${fermes.length > 1 ? "s" : ""}. Chaque iPhone reçoit un profil Wi-Fi, validé par la ferme dans Réglages (il faut WDA : iPhone signé) ; il rejoint ensuite ce réseau à chaque fois.` : "Chaque iPhone reçoit un profil Wi-Fi (Réglages › Général › VPN et gestion de l'appareil), validé par la ferme : il rejoint ce réseau tout seul, à chaque fois. Ni supervision ni MDM."}${sans.length ? `<br><span class="warn-t">${esc(sans.map((m) => m.machine).join(", "))} : serveur pas à jour pour le Wi-Fi.</span>` : ""}</p>
+    <div class="pref"><div><b>Réseau rejoint tout seul</b><p>${nom ? `« ${esc(nom)} » réglé sur ${avec.length}/${fermes.length} serveur${fermes.length > 1 ? "s" : ""}. Chaque iPhone reçoit un profil Wi-Fi, validé par la ferme dans Réglages, un iPhone à la fois, signé ou non ; il rejoint ensuite ce réseau à chaque fois.` : "Chaque iPhone reçoit un profil Wi-Fi (Réglages › Général › VPN et gestion de l'appareil), validé par la ferme : il rejoint ce réseau tout seul, à chaque fois. Ni supervision ni MDM."}${sans.length ? `<br><span class="warn-t">${esc(sans.map((m) => m.machine).join(", "))} : serveur pas à jour pour le Wi-Fi.</span>` : ""}</p>
       <div class="ligne-lien champ"><input data-wifi-nom placeholder="Nom du réseau (SSID)" value="${esc(nom)}" spellcheck="false" autocomplete="off">
         <input data-wifi-mdp type="password" placeholder="${nom ? "Mot de passe (gardé sur les serveurs)" : "Mot de passe"}" autocomplete="new-password">
         <button class="btn" data-wifi-enregistrer>Enregistrer et poser</button></div></div></div>

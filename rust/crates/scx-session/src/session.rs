@@ -155,6 +155,9 @@ pub(crate) fn chemin_maison(c: &str) -> PathBuf {
 
 /// Le code de l'iPhone : IPHONE_CODE, sinon le fichier IPHONE_CODE_FICHIER relu à chaque fois (un code enregistré
 /// depuis l'app après le démarrage sert tout de suite). Jamais écrit dans un journal.
+/// Réglages › Général › VPN et gestion de l'appareil (profils), ouvert par URL
+const PROFILS: &str = "prefs:root=General&path=ManagedConfigurationList";
+
 pub fn code_iphone() -> String {
     let code = std::env::var("IPHONE_CODE").unwrap_or_default();
     if !code.is_empty() {
@@ -485,10 +488,18 @@ impl Session {
                     None
                 };
                 hid.bouton("accueil").await?;
+                // écran éteint avant l'appui ? (capture noire, ~0,1 s). Sans réponse à temps (iPhone qui sort d'une
+                // longue veille), on fait comme s'il l'était.
+                let eteint = match avant {
+                    Some(t) => !matches!(tokio::time::timeout(Duration::from_millis(300), t).await, Ok(Ok(Some(false)))),
+                    None => false,
+                };
                 if home {
                     // « Appuyez sur le bouton principal pour déverrouiller » : le 1er appui allume, le 2e ouvre
-                    // « Touch ID / Utiliser le code » (mesuré sur un SE 3 : à 150 ms le 2e appui est perdu, 400 passe)
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    // « Touch ID / Utiliser le code » (mesuré sur un SE 3 : à 150 ms le 2e appui est perdu, 400 passe
+                    // écran allumé). Écran éteint, le SE EA201E perdait encore le 2e appui à 400 ms (2026-12-12) :
+                    // 1,1 s, assez loin aussi du double appui qui ouvre Wallet.
+                    tokio::time::sleep(Duration::from_millis(if eteint { 1100 } else { 400 })).await;
                     hid.bouton("accueil").await?;
                 } else {
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -509,10 +520,6 @@ impl Session {
                 if home {
                     // mesuré sur un SE 3 (A0401E) parti écran éteint : à 150 ms, l'invite n'est pas prête et les 4
                     // premiers chiffres se perdent. Écran déjà allumé, 150 ms suffisent.
-                    let eteint = match avant {
-                        Some(t) => matches!(tokio::time::timeout(Duration::from_millis(150), t).await, Ok(Ok(Some(true)))),
-                        None => false,
-                    };
                     tokio::time::sleep(Duration::from_millis(if eteint { 750 } else { 150 })).await;
                 }
                 let mut touches = None;
@@ -871,41 +878,134 @@ impl Session {
             Err(e) if verrouille(&e) => {}
             Err(e) => return Err(e),
         }
-        // sans WDA, l'écran n'est pas lisible : pas d'appuis à l'aveugle (Wallet, appli ouverte…)
         if !deverrouiller {
             bail!("iPhone verrouillé : profil déposé au prochain déverrouillage");
         }
         if code_iphone().is_empty() {
             bail!("l'iPhone est verrouillé et la ferme n'a pas son code : déverrouille-le puis relance la pose");
         }
-        etape_wifi("iPhone verrouillé, déverrouillage avant de déposer le profil");
         WIFI_DEVERROUILLE.store(true, Ordering::SeqCst);
-        self.bouton("deverrouiller").await?;
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            match self.iphone.deposer_profil(profil()).await {
-                Ok(()) => return Ok(()),
-                Err(e) if verrouille(&e) => continue,
-                Err(e) => return Err(e),
+        // deux essais au plus : le premier se perd parfois sur un écran qui sort d'une longue veille ; le second
+        // part d'un écran allumé (pas deux codes en 10 s : la session attend)
+        // Deux façons : les boutons (réveil, Accueil ou glissé, le code), ou Réglages ouvert par son URL, qui
+        // fait paraître l'invite « Ouvrir Réglages avec Touch ID / Utiliser le code », où un chiffre tapé ouvre le
+        // pavé et compte. Sur le SE EA201E (iOS 27), l'appui Accueil du HID allume l'écran sans jamais ouvrir le
+        // code : l'URL d'abord pour les iPhone à bouton, en second essai pour les autres.
+        let home = self.bouton_home.load(Ordering::Relaxed);
+        for essai in 0..2 {
+            etape_wifi(if essai == 0 { "iPhone verrouillé, déverrouillage avant de déposer le profil" } else { "toujours verrouillé : second essai" });
+            if home == (essai == 0) {
+                let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+                if essai > 0 {
+                    // le premier essai a pu laisser le pavé ouvert avec des chiffres : Accueil le referme
+                    let _ = self.bouton("accueil").await;
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
+                d.url("com.apple.Preferences", PROFILS).await?;
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                d.envoyer(Ordre::Code(code_iphone()))?;
+            } else {
+                if essai > 0 {
+                    tokio::time::sleep(Duration::from_secs(10)).await; // pas deux codes en 10 s (bouton déverrouiller)
+                }
+                self.bouton("deverrouiller").await?;
+            }
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                match self.iphone.deposer_profil(profil()).await {
+                    Ok(()) => return Ok(()),
+                    Err(e) if verrouille(&e) => continue,
+                    Err(e) => return Err(e),
+                }
             }
         }
         bail!("l'iPhone reste verrouillé après le code : déverrouille-le puis relance la pose")
     }
 
-    /// Wallet ouvert (« Appuyez deux fois pour payer ») : refermé par un retour à l'accueil
-    async fn fermer_wallet(&self) -> Result<bool> {
-        let Ok(a) = self.wda.arbre(40).await else { return Ok(false) };
-        if crate::wifi::trouver(&a, crate::wifi::WALLET, &[]).is_none() {
-            return Ok(false);
+    /// Profil déposé → installé, sans WDA : Réglages ouvert sur « VPN et gestion de l'appareil » (URL par
+    /// CoreDevice), le profil téléchargé, Installer, le code, Installer, la confirmation. Doigt et clavier HID ;
+    /// chaque écran est reconnu sur la capture CoreDevice avant d'y toucher (jamais d'appui à l'aveugle).
+    async fn valider_profil(&self, d: &Doigt, id: &str) -> Result<()> {
+        use crate::wifi::{bouton_haut_droite, carte_du_profil, fermer_alerte, installer_rouge};
+        let attendre = |ms| tokio::time::sleep(Duration::from_millis(ms));
+        let capture = || async { Ok::<_, anyhow::Error>(image::load_from_memory(&self.ecran.png().await?)?.to_rgb8()) };
+        let toucher = |(x, y): (f64, f64)| async move {
+            d.envoyer(Ordre::Poser(x, y))?;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            d.envoyer(Ordre::Lever(None))
+        };
+        let installe = || async { self.iphone.profils().await.map(|l| l.iter().any(|p| p == id)).unwrap_or(false) };
+        // l'écran où ça bloque, gardé pour comprendre (dossier temporaire)
+        let rate = |quoi: &str, img: &image::RgbImage| {
+            let f = std::env::temp_dir().join(format!("scx-profil-{}.png", self.o.udid));
+            let _ = img.save(&f);
+            anyhow!("profil pas validé : {quoi} (écran gardé dans {}) : Réglages › Général › VPN et gestion de l'appareil › Installer, à la main", f.display())
+        };
+        etape_wifi("Réglages › VPN et gestion de l'appareil");
+        d.url("com.apple.Preferences", PROFILS).await?;
+        attendre(2500).await;
+        // alertes par-dessus (« Profil téléchargé », « Terminer de configurer l'iPhone ») : refermées
+        let mut img = capture().await?;
+        for _ in 0..3 {
+            let Some(p) = fermer_alerte(&img) else { break };
+            toucher(p).await?;
+            etape_wifi("alerte refermée");
+            attendre(1200).await;
+            img = capture().await?;
         }
-        etape_wifi("Wallet ouvert : refermé");
-        self.bouton("accueil").await?;
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        Ok(true)
+        let deja = !self.iphone.profils().await.unwrap_or_default().is_empty();
+        let carte = carte_du_profil(&img, deja).ok_or_else(|| rate("pas de profil téléchargé dans la liste", &img))?;
+        etape_wifi("profil téléchargé ouvert");
+        toucher(carte).await?;
+        attendre(1500).await;
+        let img = capture().await?;
+        let p = bouton_haut_droite(&img).ok_or_else(|| rate("pas de bouton Installer sur la page du profil", &img))?;
+        toucher(p).await?;
+        etape_wifi("« Installer »");
+        attendre(1500).await;
+        if code_iphone().is_empty() {
+            bail!("Réglages demande le code de l'iPhone, que la ferme ne connaît pas : valide le profil à la main");
+        }
+        d.envoyer(Ordre::Code(code_iphone()))?;
+        etape_wifi("code de l'iPhone tapé");
+        attendre(2500).await;
+        // Avertissement (profil non signé) : Installer en haut à droite, puis la confirmation : Installer en rouge
+        let mut confirme = false;
+        for _ in 0..4 {
+            let img = capture().await?;
+            if let Some(p) = installer_rouge(&img) {
+                toucher(p).await?;
+                etape_wifi("installation confirmée");
+                confirme = true;
+                break;
+            }
+            match bouton_haut_droite(&img) {
+                Some(p) => {
+                    toucher(p).await?;
+                    etape_wifi("« Installer »");
+                }
+                None => return Err(rate("écran inattendu après le code", &img)),
+            }
+            attendre(1500).await;
+        }
+        for _ in 0..6 {
+            attendre(1000).await;
+            if installe().await {
+                // « Profil installé » : la coche en haut à droite referme la feuille
+                if let Ok(img) = capture().await {
+                    if let Some(p) = bouton_haut_droite(&img) {
+                        toucher(p).await?;
+                        attendre(600).await;
+                    }
+                }
+                return Ok(());
+            }
+        }
+        let img = capture().await?;
+        Err(rate(if confirme { "installation confirmée, mais le profil n'apparaît pas" } else { "pas de confirmation après Installer" }, &img))
     }
 
     async fn installer_wifi_une_fois(&self, r: &crate::wifi::Reglage, forcer: bool) -> Result<String> {
-        use crate::wifi::*;
         let nom = r.nom.as_str();
         let id = scx_device::id_profil_wifi(nom);
         let cle = format!("wifi:{}", self.o.udid);
@@ -915,84 +1015,12 @@ impl Session {
             crate::memoire::ecrire(&cle, json!(r.empreinte()));
             return Ok(format!("Wi-Fi {nom} : profil déjà installé"));
         }
-        let wda = self.wda.pret(Duration::from_secs(5)).await;
-        self.deposer_profil_wifi(r, wda).await?;
-        etape_wifi(&format!("profil « {nom} » déposé, à valider dans Réglages"));
-        if !wda {
-            bail!("profil déposé, à valider sur l'iPhone : Réglages › Profil téléchargé › Installer (WDA pas prêt pour le faire, iPhone pas encore signé ?)");
-        }
-        self.fermer_wallet().await?;
-        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session (code de l'iPhone)"))?;
-        if self.wda.ecran_eteint().await {
-            if code_iphone().is_empty() {
-                bail!("profil déposé, mais l'iPhone est verrouillé et la ferme n'a pas son code");
-            }
-            WIFI_DEVERROUILLE.store(true, Ordering::SeqCst);
-            self.bouton("deverrouiller").await?;
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-            self.fermer_wallet().await?;
-        }
-        // iOS 27 : l'alerte « Profil téléchargé » s'ouvre au dépôt ; la fermer, sinon elle cache Réglages (et son
-        // texte, le même que la ligne de Réglages, serait touché à la place)
-        for _ in 0..4 {
-            tokio::time::sleep(Duration::from_millis(800)).await;
-            let alerte = self.wda.arbre(40).await.ok().filter(|a| trouver(a, PROFIL_TELECHARGE, &[]).is_some());
-            match alerte.and_then(|a| trouver(&a, FERMER, BOUTONS)) {
-                Some(p) => {
-                    self.wda.geste(&[p], 60).await?;
-                    etape_wifi("alerte « Profil téléchargé » fermée");
-                }
-                None => break,
-            }
-        }
-        // Réglages rouvert du début : « Profil téléchargé » est en haut de la première page
-        let _ = self.wda.session("POST", "/wda/apps/terminate", Some(&json!({"bundleId": "com.apple.Preferences"}))).await;
-        self.wda.lancer_app("com.apple.Preferences").await?;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        etape_wifi("Réglages › Profil téléchargé");
-        crate::preparer::toucher_libelle(&self.wda, PROFIL_TELECHARGE).await?;
-        let (mut code_tape, mut installe) = (false, false);
-        for i in 0..40 {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-            let arbre = self.wda.arbre(40).await?;
-            if trouver(&arbre, WALLET, &[]).is_some() {
-                self.fermer_wallet().await?;
-                continue;
-            }
-            if trouver(&arbre, INSTALLE, &[]).is_some() {
-                if let Some(p) = trouver(&arbre, FINI, BOUTONS) {
-                    self.wda.geste(&[p], 60).await?;
-                }
-                installe = true;
-                break;
-            }
-            if trouver(&arbre, CODE, &[]).is_some() {
-                if code_tape {
-                    continue; // le code passe, l'écran suivant arrive
-                }
-                if code_iphone().is_empty() {
-                    bail!("Réglages demande le code de l'iPhone, que la ferme ne connaît pas : valide le profil à la main");
-                }
-                d.envoyer(crate::doigt::Ordre::Code(code_iphone()))?;
-                code_tape = true;
-                etape_wifi("code de l'iPhone tapé");
-                continue;
-            }
-            if let Some(p) = trouver(&arbre, INSTALLER, BOUTONS) {
-                self.wda.geste(&[p], 60).await?;
-                etape_wifi("« Installer »");
-                continue;
-            }
-            // toutes les 5 s, le profil est peut-être déjà là (écran de fin raté)
-            if i % 4 == 3 && self.iphone.profils().await.map(|l| l.contains(&id)).unwrap_or(false) {
-                installe = true;
-                break;
-            }
-        }
+        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+        self.deposer_profil_wifi(r, true).await?;
+        etape_wifi(&format!("profil « {nom} » déposé"));
+        let fin = self.valider_profil(&d, &id).await;
         let _ = self.bouton("accueil").await;
-        if !installe && !self.iphone.profils().await?.contains(&id) {
-            bail!("profil pas validé dans Réglages (écran inattendu) : Réglages › Profil téléchargé › Installer, à la main");
-        }
+        fin?;
         crate::memoire::ecrire(&cle, json!(r.empreinte()));
         Ok(match r.proxy_lisible() {
             Some(p) => format!("Wi-Fi {nom} : profil installé (proxy {p}), l'iPhone le rejoint tout seul"),
@@ -1022,7 +1050,7 @@ impl Session {
                 return;
             }
         }
-        if self.wda.pret(Duration::from_secs(30)).await {
+        {
             // au démarrage de la session, WDA ou le doigt ne répondent pas toujours encore : trois essais espacés
             for essai in 0..3 {
                 if essai > 0 {
@@ -1040,17 +1068,6 @@ impl Session {
                     Some((false, t)) if t.contains("à la main") || t.contains("n'a pas son code") => return,
                     _ => {}
                 }
-            }
-            return;
-        }
-        let depose = format!("wifi_depose:{}", self.o.udid);
-        if crate::memoire::lire(&depose).as_str() != Some(empreinte.as_str()) {
-            match self.deposer_profil_wifi(&r, false).await {
-                Ok(()) => {
-                    crate::memoire::ecrire(&depose, json!(empreinte));
-                    journal(&format!("wifi : profil « {nom} » déposé (pas de WDA) : à valider dans Réglages › Profil téléchargé"));
-                }
-                Err(e) => journal(&format!("wifi : profil pas déposé ({e:#})")),
             }
         }
     }
