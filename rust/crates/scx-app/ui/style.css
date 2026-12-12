@@ -1246,12 +1246,14 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 
 /* signature en direct sur la fiche, détail au survol */
 .sig-direct { position: relative; display: inline-flex; }
+/* l'entête (et ses bulles : signature, menus) passe au-dessus de l'écran de l'iPhone, dessiné après lui */
+#tete-tel { position: relative; z-index: 20; }
 .sig-direct .btn[disabled] { opacity: 1; cursor: default; gap: 8px; }
 .sig-point { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: sig-pouls 1.6s ease-in-out infinite; }
 .sig-direct.err .sig-point { background: var(--bad); animation: none; }
 @keyframes sig-pouls { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
 .sig-bulle { position: absolute; top: calc(100% + 8px); right: 0; z-index: 50; width: 300px; padding: 14px 16px;
-  background: var(--card-2); border: 1px solid var(--line-2); border-radius: var(--r); box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+  background: rgb(36 36 40 / 97%); backdrop-filter: blur(16px); border: 1px solid var(--line-2); border-radius: var(--r); box-shadow: 0 18px 50px rgb(0 0 0 / 55%);
   opacity: 0; transform: translateY(-4px); pointer-events: none; transition: opacity .15s, transform .15s; font-size: 12.5px; }
 .sig-direct:hover .sig-bulle { opacity: 1; transform: none; }
 .sig-titre { display: block; font-size: 13.5px; margin-bottom: 10px; }

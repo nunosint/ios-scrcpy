@@ -859,14 +859,18 @@ impl Session {
         if code_iphone().is_empty() {
             bail!("l'iPhone est verrouillé et la ferme n'a pas son code : déverrouille-le puis relance la pose");
         }
-        etape_wifi("iPhone verrouillé, déverrouillage avant de déposer le profil");
-        self.bouton("deverrouiller").await?;
-        for _ in 0..4 {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            match self.iphone.deposer_profil(scx_device::profil_wifi(nom, mdp)).await {
-                Ok(()) => return Ok(()),
-                Err(e) if verrouille(&e) => continue,
-                Err(e) => return Err(e),
+        // deux essais de déverrouillage (le premier tombe parfois pendant que la session démarre), espacés de plus
+        // de 10 s : la session ne tape jamais deux codes en 10 s
+        for essai in 0..2 {
+            etape_wifi(if essai == 0 { "iPhone verrouillé, déverrouillage avant de déposer le profil" } else { "toujours verrouillé : nouvel essai de déverrouillage" });
+            self.bouton("deverrouiller").await?;
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                match self.iphone.deposer_profil(scx_device::profil_wifi(nom, mdp)).await {
+                    Ok(()) => return Ok(()),
+                    Err(e) if verrouille(&e) => continue,
+                    Err(e) => return Err(e),
+                }
             }
         }
         bail!("l'iPhone reste verrouillé après le code : déverrouille-le puis relance la pose")
@@ -892,6 +896,19 @@ impl Session {
             }
             self.bouton("deverrouiller").await?;
             tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+        // iOS 27 : l'alerte « Profil téléchargé » s'ouvre au dépôt ; la fermer, sinon elle cache Réglages (et son
+        // texte, le même que la ligne de Réglages, serait touché à la place)
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            let alerte = self.wda.arbre(40).await.ok().filter(|a| trouver(a, PROFIL_TELECHARGE, &[]).is_some());
+            match alerte.and_then(|a| trouver(&a, FERMER, BOUTONS)) {
+                Some(p) => {
+                    self.wda.geste(&[p], 60).await?;
+                    etape_wifi("alerte « Profil téléchargé » fermée");
+                }
+                None => break,
+            }
         }
         // Réglages rouvert du début : « Profil téléchargé » est en haut de la première page
         let _ = self.wda.session("POST", "/wda/apps/terminate", Some(&json!({"bundleId": "com.apple.Preferences"}))).await;
@@ -962,7 +979,24 @@ impl Session {
             }
         }
         if self.wda.pret(Duration::from_secs(30)).await {
-            let _ = self.installer_wifi(false);
+            // au démarrage de la session, WDA ou le doigt ne répondent pas toujours encore : trois essais espacés
+            for essai in 0..3 {
+                if essai > 0 {
+                    tokio::time::sleep(Duration::from_secs(90)).await;
+                }
+                if crate::memoire::lire(&cle).as_str() == Some(nom.as_str()) || self.installer_wifi(false).is_err() {
+                    return;
+                }
+                while WIFI_EN_COURS.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                match WIFI_FIN.lock().unwrap().clone() {
+                    Some((true, _)) => return,
+                    // à faire à la main : un nouvel essai n'y changerait rien
+                    Some((false, t)) if t.contains("à la main") || t.contains("n'a pas son code") => return,
+                    _ => {}
+                }
+            }
             return;
         }
         let depose = format!("wifi_depose:{}", self.o.udid);
