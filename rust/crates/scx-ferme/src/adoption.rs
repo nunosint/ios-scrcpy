@@ -280,7 +280,7 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
     }
 
     // 4. Ports et ligne dans ferme.json (écrit d'un coup, relu juste avant).
-    let _verrou = chef.verrou_config.lock().await;
+    let verrou = chef.verrou_config.lock().await;
     let (port, port_wda, port_video) = ports_libres(chef);
     let ligne = json!({
         "nom": nom, "udid": udid, "port": port, "ajoute": crate::maintenant_texte(),
@@ -309,6 +309,9 @@ async fn adopter(chef: &Arc<Chef>, iphone: scx_device::Iphone) -> Result<()> {
     let tel = chef.creer_telephone(&ligne, index);
     chef.telephones.lock().unwrap().push(tel.clone());
     chef.enregistrer_jetons();
+    // lâché avant examiner : il réécrit ferme.json (a_signer) sous ce même verrou, qui ne se reprend pas. Gardé, la
+    // ferme se figeait pour de bon sur un iPhone déjà inscrit chez Apple (session jamais lancée, config bloquée).
+    drop(verrou);
     chef.noter(&nom, "ajouté à la ferme", &format!("port {port}, WDA {port_wda}"));
     crate::signature::examiner(chef).await;
     tokio::spawn(tel.clone().boucle(chef.clone()));
