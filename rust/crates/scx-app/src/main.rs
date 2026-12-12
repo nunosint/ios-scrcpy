@@ -877,6 +877,23 @@ cd "$S/rust"
 echo "TOTAL $(cargo tree -p scx -e normal,build --prefix none 2>/dev/null | sed 's/ (\*)$//' | sort -u | wc -l)"
 CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=60 nice cargo build --profile essai -p scx -j"$(nproc)"
 [ -x target/essai/scx ] || {{ echo "ERREUR compilation ratée"; exit 3; }}
+# WDA (l'app « ios-scrcpy » de l'iPhone) envoyé par l'app sans signature : signé ici avec le profil de cette machine,
+# seulement s'il a changé (une nouvelle signature ferait réinstaller WDA sur tous les iPhones). Les sessions le
+# remplacent sur les iPhones au prochain lancement de WDA (empreinte différente), sans redémarrage.
+N="$HOME/.cache/scx-wda-non-signe.ipa"
+if [ -s "$N" ] && [ -f "$HOME/.config/scx/signature/wda.mobileprovision" ] && ! cmp -s "$N" "$N.signe"; then
+  IPA=$(systemctl show -p ExecStart --value scx-ferme | grep -o 'argv\[\][^;]*' | sed -n 's/.*--ipa-wda \([^ ]*\).*/\1/p')
+  if [ -z "$IPA" ]; then
+    IPA="$HOME/.local/share/scx/wda.ipa"; [ -f "$HOME/.config/ios-scrcpy/wda.ipa" ] && IPA="$HOME/.config/ios-scrcpy/wda.ipa"
+  fi
+  echo "ETAPE signature de WDA"
+  if target/essai/scx apple signer-wda --ipa "$N" --sortie "$IPA.nouveau"; then
+    mkdir -p "$(dirname "$IPA")"; [ -f "$IPA" ] && cp "$IPA" "$IPA.avant-maj"
+    mv "$IPA.nouveau" "$IPA"; cp "$N" "$N.signe"
+  else
+    rm -f "$IPA.nouveau"; echo "WDA pas re-signé : l'ancien reste"
+  fi
+fi
 echo "ETAPE redémarrage de la ferme"
 # iPhones prêts déverrouillés avant l'arrêt : verrouillés sans session, ils refusent tout et la ferme relancée
 # ne les reprenait pas (« déverrouille-le à la main »). Une ferme récente le fait elle-même en s'arrêtant (seulement
@@ -895,6 +912,15 @@ sudo -n systemctl start scx-ferme
 echo "FINI"
 "#);
     dire("téléchargement du code", 2);
+    // le WDA non signé livré avec l'app (paquet-mac.sh), envoyé avant le script qui le signe sur place
+    if let Some(livre) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/wda.ipa")))
+        && let Ok(f) = std::fs::File::open(&livre)
+    {
+        let mut c = ssh(&m.hote);
+        c.arg("mkdir -p ~/.cache && cat > ~/.cache/scx-wda-non-signe.ipa.envoi && mv ~/.cache/scx-wda-non-signe.ipa.envoi ~/.cache/scx-wda-non-signe.ipa");
+        c.stdin(Stdio::from(f)).stdout(Stdio::null()).stderr(Stdio::null());
+        let _ = tokio::time::timeout(Duration::from_secs(300), c.status()).await;
+    }
     let mut c = ssh(&m.hote);
     c.arg(format!("bash -c {}", shell_quote(&script))).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut enfant = c.spawn().map_err(|e| e.to_string())?;
