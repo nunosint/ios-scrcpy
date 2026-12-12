@@ -1099,6 +1099,9 @@ impl Chef {
             "code": self.fichier_code.as_ref().is_some_and(|f| std::fs::metadata(f).is_ok_and(|m| m.len() > 0)),
             // Modes vidéo de la session Rust ; les autres demandent la V1 (Python, ios_scrcpy.py) sur la machine
             "modes_rust": MODES_RUST,
+            // la ferme note elle-même les iPhones qu'elle ouvre en s'arrêtant (reprise.json) : le script de mise
+            // à jour n'a plus à les ouvrir ni à les noter
+            "reprise_auto": true,
             "python": self.python_present(),
             // Tunnels go-ios des sessions Python (null : aucune session Python ne s'en sert)
             "tunnel_go_ios": self.etat_tunnels_resume(),
@@ -1221,7 +1224,9 @@ impl Chef {
             }
             let prets = a_ouvrir;
             // noté sur disque : la ferme relancée sait qu'elle les a ouverts elle-même et les referme
-            let cles: Vec<String> = prets.iter().map(|t| t.cle.clone()).collect();
+            // ajoutés à ceux déjà notés (mise à jour depuis une ferme d'avant : le script les a notés)
+            let mut cles: Vec<String> = std::fs::read(self.fichier_reprise()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            cles.extend(prets.iter().map(|t| t.cle.clone()).filter(|c| !cles.contains(c)).collect::<Vec<_>>());
             let _ = std::fs::write(self.fichier_reprise(), serde_json::to_vec(&cles).unwrap_or_default());
             let mut taches = tokio::task::JoinSet::new();
             for t in prets {

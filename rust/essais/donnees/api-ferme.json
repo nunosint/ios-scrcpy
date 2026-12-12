@@ -54,6 +54,7 @@
   "fichier_code": "/home/essai/.config/ios-remote/code",
   "code": true,
   "modes_rust": ["wda", "coredevice", "captures"],
+  "reprise_auto": true,
   "python": true,
   "tunnel_go_ios": [{"port": 60105, "etat": "externe", "message": "déjà en route (service à part)"}],
   "journal": [{"heure": "2026-12-10 08:55:00", "tel": "iphone-03", "cause": "arrêtée au démarrage : WDA absent", "suite": "nouvel essai dans 15 s"}]

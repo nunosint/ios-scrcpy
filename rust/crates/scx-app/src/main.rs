@@ -879,9 +879,16 @@ CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH
 [ -x target/essai/scx ] || {{ echo "ERREUR compilation ratée"; exit 3; }}
 echo "ETAPE redémarrage de la ferme"
 # iPhones prêts déverrouillés avant l'arrêt : verrouillés sans session, ils refusent tout et la ferme relancée
-# ne les reprenait pas (« déverrouille-le à la main »). Les nouvelles sessions les reverrouillent.
+# ne les reprenait pas (« déverrouille-le à la main »). Une ferme récente le fait elle-même en s'arrêtant (seulement
+# ceux qui étaient verrouillés, notés dans reprise.json, refermés à la reprise) ; pour une ferme d'avant, le script
+# les ouvre et les note.
 J=$(cat "$HOME/ios-ferme/jeton-chef" 2>/dev/null || true)
-curl -s -m 60 -X POST -H 'Content-Type: application/json' -d '{{"tel":"*","duree":120}}' "http://127.0.0.1:8700/api/deverrouiller?jeton=$J" >/dev/null 2>&1 || true
+ETAT=$(curl -s -m 10 "http://127.0.0.1:8700/api/ferme?jeton=$J" 2>/dev/null || true)
+if ! printf '%s' "$ETAT" | grep -q '"reprise_auto"'; then
+  CONF=$(systemctl show -p ExecStart --value scx-ferme | grep -o 'argv\[\]=[^;]*' | tr ' ' '\n' | grep '\.json$' | head -1)
+  [ -n "$CONF" ] && printf '%s' "$ETAT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps([t["udid"].replace("-","").upper() for t in d.get("telephones",[]) if t.get("etat")=="prêt"]))' > "$(dirname "$CONF")/reprise.json" 2>/dev/null || true
+  curl -s -m 60 -X POST -H 'Content-Type: application/json' -d '{{"tel":"*","duree":120}}' "http://127.0.0.1:8700/api/deverrouiller?jeton=$J" >/dev/null 2>&1 || true
+fi
 sudo -n systemctl stop scx-ferme
 cp "$B" "$B.avant-maj"; cp target/essai/scx "$B"
 sudo -n systemctl start scx-ferme
@@ -1305,7 +1312,7 @@ async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, o
             corps["op"] = json!("presse_ecrire");
             corps["texte"] = json!(String::from_utf8_lossy(&sortie.stdout));
         }
-        "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "compagnon_etat" | "compagnon_installer" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
+        "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "connectivite" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
         _ => return Err("outil inconnu".into()),
     }
     etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await
