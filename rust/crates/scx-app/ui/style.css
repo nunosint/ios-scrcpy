@@ -1312,14 +1312,11 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
   /* barre d'onglets */
   #onglets-mobile { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; z-index: 25; left: 0; right: 0; bottom: 0;
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: none; isolation: isolate; }
-  /* fond de la barre : flou et couleur de la page, qui montent en fondu au-dessus d'elle (pas de trait) */
-  #onglets-mobile::before { content: ""; position: absolute; z-index: -1; left: 0; right: 0; top: -26px; bottom: 0; pointer-events: none;
-    background: linear-gradient(to bottom, rgb(21 21 23 / 0), rgb(21 21 23 / 82%) 26px, rgb(21 21 23 / 94%));
-    backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3);
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 26px); mask-image: linear-gradient(to bottom, transparent, #000 26px); }
-  /* en haut, sous la barre d'état : le contenu qui défile s'efface en fondu au lieu d'être coupé */
-  body::before { content: ""; position: fixed; z-index: 24; left: 0; right: 0; top: 0; height: calc(env(safe-area-inset-top) + 22px); pointer-events: none;
-    background: linear-gradient(to bottom, var(--bg) calc(env(safe-area-inset-top) * .6), rgb(21 21 23 / 0)); }
+  /* fond de la barre : la couleur de la page, uni (sans trait ni dégradé), jusque sous la barre de Safari */
+  #onglets-mobile::before { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; background: rgb(21 21 23 / 96%);
+    backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3); }
+  /* derrière l'heure : la couleur de la page, unie, sur la hauteur de la barre d'état */
+  body::before { content: ""; position: fixed; z-index: 24; left: 0; right: 0; top: 0; height: env(safe-area-inset-top); pointer-events: none; background: var(--bg); }
   #onglets-mobile a { position: relative; display: grid; justify-items: center; gap: 3px; padding: 6px 0 4px; border-radius: 12px; color: var(--dim); font-size: 11px; font-weight: 600; }
   #onglets-mobile a svg { width: 22px; height: 22px; }
   #onglets-mobile a.actif { color: var(--text); }
