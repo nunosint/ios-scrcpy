@@ -343,7 +343,8 @@ function rendreNav() {
   }
   if (!WEB) h += lien(`data-vue="serveurs"`, etat.vue === "parametres" && etat.onglet === "serveurs", ic("plus"), "Ajouter un serveur");
   h += `<div class="bas-nav"></div>`;
-  if (etat.maj?.disponible) h += `<a class="maj-nav" data-maj title="Version ${esc(etat.maj.actuelle)} installée : la ${esc(etat.maj.version)} est sortie">${ic("fleche-bas")}<span>Mettre à jour</span><span class="n">${esc(etat.maj.version)}</span></a>`;
+  if (etat.majApp) h += `<a class="maj-nav" title="${esc(etat.majApp.texte)}">${ic("relance", "tourne")}<span>${esc(etat.majApp.texte)}</span><span class="n">${etat.majApp.pct} %</span></a>`;
+  else if (etat.maj?.disponible) h += `<a class="maj-nav" data-maj title="Version ${esc(etat.maj.actuelle)} installée : la ${esc(etat.maj.version)} est sortie. L'app se télécharge, se remplace et se rouvre.">${ic("fleche-bas")}<span>Mettre à jour</span><span class="n">${esc(etat.maj.version)}</span></a>`;
   const f = faitsAssistant(), reste = f.filter((x) => !x).length;
   if (!WEB) h += lien(`data-vue="assistant" data-etape="${reste ? f.findIndex((x) => !x) : -1}"`, etat.vue === "assistant", ic("fusee"), "Mise en route", reste || undefined, reste > 0);
   h += lien(`data-vue="tutoriels"`, etat.vue === "tutoriels", ic("livre"), "Tutoriels");
@@ -3845,11 +3846,21 @@ async function verifierMaj() {
   if (etat.maj?.disponible) rendreNav();
 }
 setTimeout(verifierMaj, 4000); setInterval(verifierMaj, 6 * 3600 * 1000);
-document.addEventListener("click", (e) => {
-  if (!e.target.closest("[data-maj]") || !etat.maj?.url) return;
+// Mise à jour de l'app elle-même : téléchargée, vérifiée, remplacée, puis rouverte (la ferme de ce Mac repart avec)
+tauri?.event?.listen("maj_app", (e) => { if (etat.majApp) { etat.majApp = { texte: e.payload?.texte || "", pct: Math.max(etat.majApp.pct, e.payload?.pct ?? 0) }; rendreNav(); } });
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest("[data-maj]") || !etat.maj?.disponible || etat.majApp) return;
   e.preventDefault(); e.stopPropagation();
-  ouvrirLien(etat.maj.url);
-  toast(`Téléchargement de la version ${etat.maj.version} : ouvre-la pour remplacer l'app`, 6000);
+  etat.majApp = { texte: "recherche de la version", pct: 0 }; rendreNav();
+  try {
+    const r = await invoke("mettre_a_jour_app");
+    toast(r.deplacee ? `Version ${r.version} installée dans ${r.cible} : l'app se rouvre de là` : `Version ${r.version} installée : l'app se rouvre`, 8000);
+  } catch (err) {
+    delete etat.majApp; rendreNav();
+    toast(`Mise à jour impossible : ${err}`, 10000);
+    // dernier recours : la page de la version, pour la télécharger soi-même
+    if (etat.maj.page) ouvrirLien(etat.maj.page);
+  }
 }, true);
 
 // « Tout tester » : panneau en bas avec les étapes. Le test se fait en un seul appel (~20 s) : les étapes
