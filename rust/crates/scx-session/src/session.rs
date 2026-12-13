@@ -478,22 +478,15 @@ impl Session {
                 let home = self.bouton_home.load(Ordering::Relaxed);
                 // Écran éteint avant l'appui ? Une capture CoreDevice part tout de suite : noire, elle revient en
                 // ~0,1 s (petite image) ; allumé, elle met ~0,5 s et on ne l'attend pas.
-                let avant = if home && !self.wda_actif() {
-                    let e = self.ecran.clone();
-                    Some(tokio::spawn(async move {
-                        let png = e.png().await.ok()?;
-                        Some(image::load_from_memory(&png).ok()?.to_luma8().pixels().map(|p| p.0[0]).max().unwrap_or(0) < 12)
-                    }))
-                } else {
-                    None
-                };
+                let e = self.ecran.clone();
+                let avant = tokio::spawn(async move {
+                    let png = e.png().await.ok()?;
+                    Some(image::load_from_memory(&png).ok()?.to_luma8().pixels().map(|p| p.0[0]).max().unwrap_or(0) < 12)
+                });
                 hid.bouton("accueil").await?;
                 // écran éteint avant l'appui ? (capture noire, ~0,1 s). Sans réponse à temps (iPhone qui sort d'une
                 // longue veille), on fait comme s'il l'était.
-                let eteint = match avant {
-                    Some(t) => !matches!(tokio::time::timeout(Duration::from_millis(300), t).await, Ok(Ok(Some(false)))),
-                    None => false,
-                };
+                let eteint = !matches!(tokio::time::timeout(Duration::from_millis(300), avant).await, Ok(Ok(Some(false))));
                 if home {
                     // « Appuyez sur le bouton principal pour déverrouiller » : le 1er appui allume, le 2e ouvre
                     // « Touch ID / Utiliser le code » (mesuré sur un SE 3 : à 150 ms le 2e appui est perdu, 400 passe
@@ -502,7 +495,9 @@ impl Session {
                     tokio::time::sleep(Duration::from_millis(if eteint { 1100 } else { 400 })).await;
                     hid.bouton("accueil").await?;
                 } else {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    // Louka (iPhone 12 mini, 2026-12-13) écran éteint depuis 4 min : glissé à 300 ms perdu, l'écran
+                    // s'allumait encore ; le code partait sur l'écran verrouillé. 900 ms écran éteint.
+                    tokio::time::sleep(Duration::from_millis(if eteint { 900 } else { 300 })).await;
                     hid.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.96, x2: 0.5, y2: 0.45, ms: 200 })?;
                 }
                 let code = code_iphone();
@@ -524,10 +519,17 @@ impl Session {
                 }
                 let mut touches = None;
                 if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
-                    let fin = Instant::now() + Duration::from_secs(5);
+                    let debut = Instant::now();
+                    let fin = debut + Duration::from_secs(5);
+                    let mut reglisse = home;
                     while touches.is_none() && Instant::now() < fin {
                         touches = self.wda.touches_code().await;
                         if touches.is_none() {
+                            // pas de pavé après 1,5 s : le glissé s'est perdu (écran qui s'allumait), un 2e
+                            if !reglisse && debut.elapsed() > Duration::from_millis(1500) {
+                                reglisse = true;
+                                hid.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.96, x2: 0.5, y2: 0.45, ms: 200 })?;
+                            }
                             tokio::time::sleep(Duration::from_millis(300)).await;
                         }
                     }
