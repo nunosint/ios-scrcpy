@@ -17,8 +17,8 @@
 #
 # Options :
 #   --python       ajoute la V1 (moteur « python ») : Python 3, l'environnement .venv du dépôt (pymobiledevice3)
-#                  et go-ios dans bin/ios. Seulement pour les modes vidéo que la session Rust ne fait pas encore
-#                  (quicktime, coredevice, captures) ou un iPhone en « moteur »: "python".
+#                  et go-ios dans bin/ios. Seulement pour le mode vidéo quicktime, que la session Rust ne fait pas
+#                  encore, ou un iPhone en « moteur »: "python".
 #   --sans-ferme   n'installe ni ne relance le service scx-ferme (machine de compilation, par exemple)
 #   --depot DIR    dépôt ios-scrcpy (défaut : ~/ios-scrcpy, cloné s'il manque)
 #   --sans-reveil  pas de Wake-on-LAN
@@ -258,5 +258,5 @@ rm -f "$tmp"
 
 etape "Vérification"
 printf '   iPhones branchés : %s\n' "$(/usr/local/bin/idevice_id -l 2>/dev/null | wc -l)"
-[ "$PYTHON" = 1 ] || echo "   Sans la V1 : modes vidéo de la session Rust seulement (wda). Pour les autres : relance avec --python."
+[ "$PYTHON" = 1 ] || echo "   Sans la V1 : tout sauf le mode vidéo QuickTime. Pour lui : relance avec --python."
 echo "Terminé. Branche un iPhone, déverrouille-le et touche « Se fier » quand il le demande."

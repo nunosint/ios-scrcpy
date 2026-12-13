@@ -137,11 +137,24 @@ scx enregistrer --session … film.mp4 # filmer l'écran d'une session
 
 ---
 
-## Ancienne version (Python)
+## La partie Python (V1)
 
-La première version, en Python, reste disponible au tag [`v1`](https://github.com/nunosint/ios-scrcpy/tree/v1),
-avec sa [documentation](docs/v1.md). Sur cette branche, `ios_scrcpy.py` ne sert plus qu'au mode vidéo QuickTime,
-pas encore porté en Rust.
+La première version d'ios-scrcpy était un script Python, `ios_scrcpy.py`. **Tu n'en as pas besoin** : l'app et la
+ferme font tout en Rust.
+
+Elle ne sert plus qu'à un cas : le mode vidéo **QuickTime** (recopie USB façon QuickTime), pas encore porté en
+Rust. Sans Python, ce mode est simplement grisé dans l'app. Pour l'avoir sur un serveur Linux :
+
+```bash
+bash ~/ios-scrcpy/installer/linux.sh --python
+```
+
+Fichiers concernés : `ios_scrcpy.py`, `requirements.txt` et `capture/` (outils QuickTime pour macOS). La ferme
+lance une session Python seulement pour un iPhone en mode QuickTime, ou réglé sur `"moteur": "python"` dans
+`ferme.json`.
+
+La V1 complète, en ligne de commande, reste disponible au tag [`v1`](https://github.com/nunosint/ios-scrcpy/tree/v1),
+avec sa [documentation](docs/v1.md).
 
 ## Licences
 
