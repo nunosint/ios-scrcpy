@@ -44,6 +44,21 @@ if [ -n "$SIM" ] && [ -d "$APP/Frameworks/Testing.framework" ] && [ ! -f "$APP/F
   if [ -f "$INTEROP" ]; then cp "$INTEROP" "$APP/Frameworks/"; else echo "lib_TestingInterop.dylib absent de Xcode : l'app ne s'ouvrira que lancée par XCTest" >&2; fi
 fi
 
+# l'icône de l'app Mac (crates/scx-iphone/icone, version iOS pleine de icons/icon.png) à la place de celle de Xcode :
+# le catalogue du runner ne contient que AppIcon, et actool produit les mêmes noms (AppIcon60x60@2x.png…)
+if [ -n "$SIM" ]; then PLATEFORME=iphonesimulator; else PLATEFORME=iphoneos; fi
+IC=$(mktemp -d "${TMPDIR:-/tmp}/scx-icone.XXXXXX")
+mkdir -p "$IC/Assets.xcassets" "$IC/sortie"
+cp -R "$RUST"/crates/scx-iphone/icone/. "$IC/Assets.xcassets/"
+xcrun actool "$IC/Assets.xcassets" --compile "$IC/sortie" --platform "$PLATEFORME" --minimum-deployment-target 15.0 \
+  --app-icon AppIcon --target-device iphone --target-device ipad --output-partial-info-plist "$IC/partiel.plist" >/dev/null
+rm -f "$APP"/AppIcon*.png
+cp "$IC"/sortie/* "$APP/"
+rm -rf "$IC"
+
+# le nom sous l'icône (le runner s'appelle WebDriverAgentRunner-Runner)
+/usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName ios-scrcpy' "$APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string ios-scrcpy' "$APP/Info.plist"
+
 # sans écran de lancement déclaré, iOS ouvre l'app en mode compatibilité (petit cadre au milieu de l'écran)
 /usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$APP/Info.plist" >/dev/null 2>&1 || /usr/libexec/PlistBuddy -c 'Add :UILaunchScreen dict' "$APP/Info.plist"
 

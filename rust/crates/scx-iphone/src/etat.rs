@@ -47,6 +47,8 @@ pub struct Etat {
     pub langue: String,
     /// adresses par interface (en0 Wi-Fi, pdp_ip* cellulaire, utun* tunnels, bridge* partage)
     pub interfaces: BTreeMap<String, Vec<String>>,
+    /// interfaces qu'iOS déclare VPN (clés __SCOPED__ de CFNetworkCopySystemProxySettings) ; None hors iOS
+    pub vpn_systeme: Option<Vec<String>>,
     pub pilotage: Pilotage,
     pub machines: Vec<Machine>,
     /// version de l'app (celle de scx)
@@ -116,10 +118,19 @@ impl Etat {
         }
     }
 
-    /// Tunnels VPN montés : une interface utun/ipsec… avec une adresse routable (iOS garde des utun système
-    /// avec seulement une adresse locale fe80, déjà écartée à la lecture).
+    /// Tunnels VPN montés. Sur l'iPhone, ceux qu'iOS déclare : il garde des tunnels à lui, avec adresse
+    /// (ipsec* de l'opérateur pour la VoLTE et les appels Wi-Fi, utun* de services Apple), qui ne sont pas des VPN.
+    /// Ailleurs (essais), une interface utun/ipsec… avec une adresse routable.
     pub fn vpn(&self) -> Vec<&str> {
-        self.interfaces.iter().filter(|(n, v)| genre(n) == "tunnel" && !v.is_empty()).map(|(n, _)| n.as_str()).collect()
+        match &self.vpn_systeme {
+            Some(l) => {
+                let mut v: Vec<&str> = l.iter().map(String::as_str).filter(|n| genre(n) == "tunnel").collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+            None => self.interfaces.iter().filter(|(n, v)| genre(n) == "tunnel" && !v.is_empty()).map(|(n, _)| n.as_str()).collect(),
+        }
     }
 
     pub fn partage_connexion(&self) -> bool {
@@ -261,6 +272,16 @@ mod essais {
         assert_eq!(e.vpn(), ["utun4"], "les utun sans adresse routable ne sont pas des VPN");
         assert!(e.partage_connexion());
         assert!(!etat(&[("en0", &["192.168.1.20"])]).partage_connexion());
+    }
+
+    #[test]
+    fn vpn_selon_ios() {
+        // cellulaire avec les tunnels de l'opérateur et d'Apple, aucun VPN lancé
+        let mut e = etat(&[("pdp_ip0", &["10.142.142.74"]), ("ipsec2", &["2a01:cb08::1"]), ("utun3", &["fd00::5"])]);
+        e.vpn_systeme = Some(vec!["pdp_ip0".into()]);
+        assert!(e.vpn().is_empty()); // tunnels d'iOS : pas un VPN
+        e.vpn_systeme = Some(vec!["pdp_ip0".into(), "utun3".into(), "utun3".into()]);
+        assert_eq!(e.vpn(), ["utun3"]);
     }
 
     #[test]

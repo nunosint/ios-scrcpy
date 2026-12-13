@@ -250,7 +250,8 @@ fn page_reseau(e: &Etat, maintenant: u64) -> String {
             "wifi" => ("wifi", "Wi-Fi"),
             "cellulaire" => ("antenne", "Cellulaire"),
             "partage" => ("partage", "Partage de connexion"),
-            "tunnel" => ("bouclier", "VPN"),
+            "tunnel" if vpn.contains(&nom.as_str()) => ("bouclier", "VPN"),
+            "tunnel" => ("globe", "Tunnel d'iOS"),
             "filaire" => ("prise", "Filaire"),
             _ => ("globe", "Autre"),
         };
@@ -418,6 +419,7 @@ pub fn exemple(maintenant: u64) -> Etat {
             .into_iter()
             .map(|(n, a)| (n.to_string(), a.into_iter().map(String::from).collect()))
             .collect(),
+        vpn_systeme: Some(vec!["en0".into(), "utun4".into()]),
         pilotage: Pilotage { mode_test: true, wda_repond: true, machine: Some("octogw".into()), version_ferme: Some("2.1.7".into()), depuis: Some(maintenant - 240) },
         machines,
         version: env!("CARGO_PKG_VERSION").into(),
