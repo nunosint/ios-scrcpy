@@ -950,8 +950,19 @@ impl Session {
         for essai in 0..3 {
             d.url("com.apple.Preferences", DEVELOPPEMENT).await?;
             attendre(1500).await;
-            let i = capture().await?;
+            let mut i = capture().await?;
             vu = crate::wifi::interrupteur(&i);
+            // une alerte d'iOS par-dessus (« Disposition des icônes » : OK gris ; ou bouton bleu) : refermée
+            if vu.is_none()
+                && let Some((x, y)) = crate::wifi::alerte_bouton_gris(&i).or_else(|| crate::wifi::fermer_alerte(&i))
+            {
+                d.envoyer(Ordre::Poser(x, y))?;
+                attendre(60).await;
+                d.envoyer(Ordre::Lever(None))?;
+                attendre(900).await;
+                i = capture().await?;
+                vu = crate::wifi::interrupteur(&i);
+            }
             img = Some(i);
             if vu.is_some() {
                 break;
