@@ -264,6 +264,40 @@ pub fn carte_du_profil(img: &image::RgbImage, deja_installes: bool) -> Option<(f
     (bas - haut < 0.2).then_some((0.5, (haut + bas) / 2.0))
 }
 
+/// Alerte d'iOS 27 à un seul bouton gris sur toute sa largeur (« Disposition des icônes » : OK) : où le toucher.
+/// Mesuré sur le SE EA201E : bouton (202,202,204) de 79 % de la largeur sur 7 % de la hauteur, panneau (234,234,235).
+/// Lignes où le gris neutre couvre au moins 55 % de la largeur, sur 4 à 10 % de la hauteur, avec le panneau clair
+/// juste au-dessus (les cartes de la page, grisées par l'alerte, ont du gris foncé au-dessus).
+pub fn alerte_bouton_gris(img: &image::RgbImage) -> Option<(f64, f64)> {
+    let (l, h) = (img.width(), img.height());
+    let gris = |p: &image::Rgb<u8>| {
+        let [r, g, b] = p.0;
+        (190..=215).contains(&r) && (190..=215).contains(&g) && (190..=218).contains(&b) && r.max(g).max(b) - r.min(g).min(b) < 7
+    };
+    let mut debut: Option<(u32, u32, u32)> = None; // première ligne, x min, x max
+    for y in h * 30 / 100..h * 88 / 100 {
+        // tous les pixels gris de la ligne (le texte « OK » coupe le bouton en deux)
+        let (mut n, mut mx0, mut mx1) = (0u32, u32::MAX, 0u32);
+        for x in l * 3 / 100..l * 97 / 100 {
+            if gris(img.get_pixel(x, y)) {
+                n += 1;
+                (mx0, mx1) = (mx0.min(x), mx1.max(x));
+            }
+        }
+        if n as f64 >= 0.55 * l as f64 {
+            let d = debut.get_or_insert((y, mx0, mx1));
+            (d.1, d.2) = (d.1.min(mx0), d.2.max(mx1));
+        } else if let Some((d, x0, x1)) = debut.take() {
+            let haut = (y - d) as f64 / h as f64;
+            let dessus = img.get_pixel((x0 + x1) / 2, d.saturating_sub(h / 100)).0;
+            if (0.04..=0.10).contains(&haut) && dessus.iter().all(|&v| v >= 222) {
+                return Some(((x0 + x1) as f64 / 2.0 / l as f64, (d + y) as f64 / 2.0 / h as f64));
+            }
+        }
+    }
+    None
+}
+
 // ── « Activer l'automatisation de l'IU » (Réglages › Développement) ────────────────────────────────────────
 
 fn vert_interrupteur(p: &image::Rgb<u8>) -> bool {
@@ -442,6 +476,6 @@ fn captures_reelles() {
     l.sort();
     for p in l {
         let i = image::open(&p).unwrap().to_rgb8();
-        println!("{:?}: haut-droite {:?} alerte {:?} rouge {:?} carte {:?} / {:?} interrupteur {:?}", p.file_name().unwrap(), bouton_haut_droite(&i), fermer_alerte(&i), installer_rouge(&i), carte_du_profil(&i, false), carte_du_profil(&i, true), interrupteur(&i));
+        println!("{:?}: haut-droite {:?} alerte {:?} rouge {:?} carte {:?} / {:?} interrupteur {:?} alerte grise {:?}", p.file_name().unwrap(), bouton_haut_droite(&i), fermer_alerte(&i), installer_rouge(&i), carte_du_profil(&i, false), carte_du_profil(&i, true), interrupteur(&i), alerte_bouton_gris(&i));
     }
 }
