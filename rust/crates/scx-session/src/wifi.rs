@@ -264,6 +264,77 @@ pub fn carte_du_profil(img: &image::RgbImage, deja_installes: bool) -> Option<(f
     (bas - haut < 0.2).then_some((0.5, (haut + bas) / 2.0))
 }
 
+// ── « Activer l'automatisation de l'IU » (Réglages › Développement) ────────────────────────────────────────
+
+fn vert_interrupteur(p: &image::Rgb<u8>) -> bool {
+    let [r, g, b] = p.0;
+    g > 170 && r < 110 && b < 150 && g as i32 - r as i32 > 90
+}
+
+fn gris_interrupteur(p: &image::Rgb<u8>) -> bool {
+    let [r, g, b] = p.0;
+    (184..=212).contains(&r) && (184..=212).contains(&g) && (184..=214).contains(&b) && r.max(g).max(b) - r.min(g).min(b) < 9
+}
+
+/// Le premier interrupteur de la page, de haut en bas (sur iOS 27, celui de l'automatisation de l'IU) : (allumé,
+/// centre). Mesuré sur le SE EA201E : piste grise (197,197,199) éteint, verte (52,200,90) allumé. Une piste, c'est
+/// un bloc à droite de 10 à 25 % de la largeur sur 2,5 à 7 % de la hauteur (plus longue suite de pixels de piste
+/// de chaque ligne), rempli à 40 % au moins (la pastille blanche en prend une part), posé sur une carte de Réglages :
+/// blanche (ou gris foncé en mode sombre) juste à sa gauche, d'une autre couleur que la marge de la page. Ni un chevron, ni un séparateur, ni la batterie de la
+/// barre d'état, ni un widget de l'écran d'accueil (2026-12-13 : vu à tort sur l'accueil du SE avant ce filtre).
+pub fn interrupteur(img: &image::RgbImage) -> Option<(bool, (f64, f64))> {
+    let (l, h) = (img.width(), img.height());
+    let (x0, x1) = (l * 60 / 100, l * 98 / 100);
+    let min_ligne = (l as f64 * 0.05) as u32;
+    // couleur de carte juste à gauche de la piste (le texte de la ligne est plus à gauche), marge de la page à 2 %
+    let carte = |x: u32, y: u32| {
+        let c = img.get_pixel(x, y).0;
+        let m = img.get_pixel(l * 2 / 100, y).0;
+        let clair = c.iter().all(|&v| v >= 248);
+        let sombre = c.iter().all(|&v| (18..=48).contains(&v));
+        let ecart: i32 = (0..3).map(|k| (c[k] as i32 - m[k] as i32).abs()).sum();
+        (clair || sombre) && ecart > 6
+    };
+    let mut bloc: Option<(u32, u32, u32, u64, u64, f64)> = None; // début, x min, x max, verts, gris, somme x
+    for y in h * 8 / 100..h * 75 / 100 {
+        // la plus longue suite de pixels de piste sur la ligne : le bord gris d'un texte n'en fait que de courtes
+        let (mut v, mut g, mut sxl, mut bx0, mut bx1) = (0u32, 0u32, 0f64, 0u32, 0u32);
+        let (mut cv, mut cg, mut csx, mut cx0) = (0u32, 0u32, 0f64, x0);
+        for x in x0..=x1 {
+            let p = (x < x1).then(|| img.get_pixel(x, y));
+            let (vert, gris) = p.map_or((false, false), |p| (vert_interrupteur(p), gris_interrupteur(p)));
+            if vert || gris {
+                if cv + cg == 0 {
+                    cx0 = x;
+                }
+                cv += vert as u32;
+                cg += gris as u32;
+                csx += x as f64;
+            } else {
+                if cv + cg > v + g {
+                    (v, g, sxl, bx0, bx1) = (cv, cg, csx, cx0, x - 1);
+                }
+                (cv, cg, csx) = (0, 0, 0.0);
+            }
+        }
+        if v + g >= min_ligne {
+            let b = bloc.get_or_insert((y, u32::MAX, 0, 0, 0, 0.0));
+            (b.1, b.2) = (b.1.min(bx0), b.2.max(bx1));
+            (b.3, b.4, b.5) = (b.3 + v as u64, b.4 + g as u64, b.5 + sxl);
+        } else if let Some((d, bx0, bx1, verts, gris, sx)) = bloc.take() {
+            let (haut, large) = ((y - d) as f64 / h as f64, (bx1 + 1 - bx0) as f64 / l as f64);
+            let n = verts + gris;
+            let plein = n as f64 >= 0.4 * (bx1 + 1 - bx0) as f64 * (y - d) as f64;
+            let yc = (d + y) / 2;
+            let xg = bx0.saturating_sub(l * 3 / 100);
+            if (0.025..=0.07).contains(&haut) && (0.10..=0.25).contains(&large) && plein && carte(xg, yc) {
+                return Some((verts > gris, (sx / n as f64 / l as f64, yc as f64 / h as f64)));
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod essais_image {
     use super::*;
@@ -337,6 +408,29 @@ mod essais_image {
             assert_eq!(carte_du_profil(&page(fond), false), None);
         }
     }
+
+    #[test]
+    fn interrupteur_de_l_automatisation() {
+        // page Développement (375 × 667) : carte blanche, piste à droite, pastille blanche ; plus bas un séparateur
+        // gris sur toute la largeur et un chevron « › » gris (ni l'un ni l'autre n'est un interrupteur)
+        for (piste, allume) in [([197, 197, 199], false), ([52, 200, 90], true)] {
+            let mut p = page([243, 242, 248]);
+            rect(&mut p, (16, 212, 359, 262), [255, 255, 255]);
+            rect(&mut p, (278, 224, 341, 252), piste);
+            let pastille = if allume { (314, 226, 339, 250) } else { (280, 226, 305, 250) };
+            rect(&mut p, pastille, [255, 255, 255]);
+            rect(&mut p, (16, 380, 359, 381), [198, 198, 200]);
+            rect(&mut p, (330, 400, 334, 412), [196, 196, 199]);
+            let (a, (x, y)) = interrupteur(&p).unwrap();
+            assert_eq!(a, allume);
+            assert!((x - 0.83).abs() < 0.04 && (y - 238.0 / 667.0).abs() < 0.01, "{x} {y}");
+        }
+        // batterie verte dans la barre d'état, pas d'interrupteur : rien
+        let mut p = page([243, 242, 248]);
+        rect(&mut p, (330, 4, 360, 18), [52, 200, 90]);
+        rect(&mut p, (16, 380, 359, 381), [198, 198, 200]);
+        assert_eq!(interrupteur(&p), None);
+    }
 }
 
 /// Sur de vraies captures (dossier SCX_CAPTURES_PROFIL) : `cargo test -p scx-session captures_reelles -- --ignored --nocapture`
@@ -348,6 +442,6 @@ fn captures_reelles() {
     l.sort();
     for p in l {
         let i = image::open(&p).unwrap().to_rgb8();
-        println!("{:?}: haut-droite {:?} alerte {:?} rouge {:?} carte {:?} / {:?}", p.file_name().unwrap(), bouton_haut_droite(&i), fermer_alerte(&i), installer_rouge(&i), carte_du_profil(&i, false), carte_du_profil(&i, true));
+        println!("{:?}: haut-droite {:?} alerte {:?} rouge {:?} carte {:?} / {:?} interrupteur {:?}", p.file_name().unwrap(), bouton_haut_droite(&i), fermer_alerte(&i), installer_rouge(&i), carte_du_profil(&i, false), carte_du_profil(&i, true), interrupteur(&i));
     }
 }

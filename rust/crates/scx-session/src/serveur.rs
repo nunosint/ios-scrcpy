@@ -720,6 +720,14 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
         // Wi-Fi de base de la ferme : profil posé par USB puis validé dans Réglages
         "wifi_installer" => Ok(ok_msg(s.installer_wifi(c["forcer"].as_bool() == Some(true))?)),
         "wifi_etat" => Ok(json_rep(StatusCode::OK, s.etat_wifi())),
+        // « Activer l'automatisation de l'IU » (Réglages › Développement), sans WDA
+        "automatisation_ui" => {
+            s.diffuseur.demander(Demande::Reveil);
+            match s.activer_automatisation_ui().await {
+                Ok(active) => Ok(json_rep(StatusCode::OK, json!({"ok": true, "activee": active}))),
+                Err(e) => Ok(erreur(StatusCode::CONFLICT, format!("{e:#}"))),
+            }
+        }
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
             let g = match c["nom"].as_str() {
