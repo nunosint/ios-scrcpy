@@ -57,7 +57,7 @@ pub async fn boucle(chef: Arc<Chef>) {
                 if let Some((d, pct)) = relancer {
                     let (chef, t) = (chef.clone(), t.clone());
                     tokio::spawn(async move {
-                        let r = tokio::time::timeout(Duration::from_secs(40), crate::usb::relancer_prise(&t.udid, &chef.reglages.script)).await;
+                        let r = tokio::time::timeout(Duration::from_secs(40), crate::usb::relancer_prise(&t.udid)).await;
                         let suite = match r {
                             Ok(Ok(m)) => m,
                             Ok(Err(e)) => format!("échec : {e:#}"),

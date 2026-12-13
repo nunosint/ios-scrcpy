@@ -1,4 +1,8 @@
-# ios-scrcpy V1 (Python) : documentation complète
+# ios-scrcpy V1 (Python) : archive
+
+> **Archivée, plus maintenue.** La version actuelle est l'app Mac et la ferme en Rust : voir le
+> [README principal](../../README.md). Ce dossier garde la V1 telle quelle (licence GPL-3.0, voir `LICENSE`) ;
+> la ferme ne s'en sert que pour le mode vidéo QuickTime.
 
 L'écran d'un iPhone dans une fenêtre, piloté à la souris et au clavier, comme scrcpy pour Android.
 macOS, Linux et Windows.

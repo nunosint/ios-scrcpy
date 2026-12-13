@@ -1132,12 +1132,12 @@ fn scx_local_rapide() -> bool {
         || ["release", "essai"].iter().any(|p| maison().join(format!("ios-scrcpy/rust/target/{p}/scx")).is_file())
 }
 
-/// Installe l'environnement Python d'ios_scrcpy.py : ~/ios-scrcpy/.venv puis requirements.txt (pymobiledevice3).
+/// Installe l'environnement Python d'ios_scrcpy.py (V1 archivée) : ~/ios-scrcpy/archive/v1/.venv puis requirements.txt.
 #[tauri::command]
 async fn installer_python() -> Result<String, String> {
-    let depot = maison().join("ios-scrcpy");
+    let depot = maison().join("ios-scrcpy/archive/v1");
     if !depot.join("requirements.txt").is_file() {
-        return Err("dépôt ios-scrcpy introuvable dans ton dossier personnel (git clone du projet)".into());
+        return Err("V1 introuvable : ~/ios-scrcpy/archive/v1 (git clone du projet dans ton dossier personnel)".into());
     }
     let venv = depot.join(".venv");
     if !venv.join("bin/python").is_file() {
@@ -1753,7 +1753,7 @@ async fn outils() -> Value {
     }
     let ssh = ok("ssh".as_ref(), &["-V"]).await;
     // Pour les iPhones branchés sur ce poste : l'environnement Python d'ios_scrcpy.py (pymobiledevice3) et go-ios (WDA)
-    let depot = maison().join("ios-scrcpy");
+    let depot = maison().join("ios-scrcpy/archive/v1");
     let python = depot.join(".venv/bin/python");
     let pmd3 = python.is_file() && ok(python.as_os_str(), &["-c", "import pymobiledevice3"]).await;
     let goios = ok("ios".as_ref(), &["version"]).await || ok(maison().join("bin/ios").as_os_str(), &["version"]).await;

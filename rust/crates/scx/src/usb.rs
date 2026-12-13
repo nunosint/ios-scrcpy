@@ -1,6 +1,6 @@
 //! `scx relancer-usb` : relance la prise USB d'un iPhone, comme un débranchement-rebranchement (`relancer_usb` de
 //! la V1). Linux : le port est coupé puis rétabli (/sys/bus/usb/devices/*/port/disable), sinon « authorized ».
-//! macOS : `usb-reset` (capture/usb_reset.c, USBDeviceReEnumerate), compilé au premier usage. Root par sudo.
+//! macOS : `usb-reset` (usb_reset.c, USBDeviceReEnumerate), compilé au premier usage. Root par sudo.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ fn ecrire_root(sudo: &[&str], fichier: &Path, valeur: &str) -> Result<()> {
 /// L'outil macOS, compilé depuis le source gardé dans le programme (cc : outils de ligne de commande d'Xcode).
 #[cfg(target_os = "macos")]
 fn outil_mac() -> Result<PathBuf> {
-    const SOURCE: &str = include_str!("../../../../capture/usb_reset.c");
+    const SOURCE: &str = include_str!("../../scx-ferme/src/usb_reset.c");
     let dossier = scx_ferme::chemin("~/.local/share/scx");
     let outil = dossier.join("usb-reset");
     let source = dossier.join("usb_reset.c");

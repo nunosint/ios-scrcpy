@@ -16,8 +16,8 @@
 #   8. droits de l'app : relancer la ferme, redémarrer ou éteindre le serveur sans mot de passe (systemctl)
 #
 # Options :
-#   --python       ajoute la V1 (moteur « python ») : Python 3, l'environnement .venv du dépôt (pymobiledevice3)
-#                  et go-ios dans bin/ios. Seulement pour le mode vidéo quicktime, que la session Rust ne fait pas
+#   --python       ajoute la V1 archivée (moteur « python ») : Python 3, archive/v1/.venv (pymobiledevice3)
+#                  et go-ios dans archive/v1/bin/ios. Seulement pour le mode vidéo quicktime, que la session Rust ne fait pas
 #                  encore, ou un iPhone en « moteur »: "python".
 #   --sans-ferme   n'installe ni ne relance le service scx-ferme (machine de compilation, par exemple)
 #   --depot DIR    dépôt ios-scrcpy (défaut : ~/ios-scrcpy, cloné s'il manque)
@@ -135,10 +135,10 @@ fi
 
 if [ "$PYTHON" = 1 ]; then
   etape "V1 : Python (pymobiledevice3) et go-ios"
-  [ -x "$DEPOT/.venv/bin/python" ] || python3 -m venv "$DEPOT/.venv"
-  "$DEPOT/.venv/bin/python" -m pip install --disable-pip-version-check -q -r "$DEPOT/requirements.txt"
-  ok "pymobiledevice3 dans $DEPOT/.venv"
-  if ! "$DEPOT/bin/ios" version >/dev/null 2>&1; then
+  [ -x "$DEPOT/archive/v1/.venv/bin/python" ] || python3 -m venv "$DEPOT/archive/v1/.venv"
+  "$DEPOT/archive/v1/.venv/bin/python" -m pip install --disable-pip-version-check -q -r "$DEPOT/archive/v1/requirements.txt"
+  ok "pymobiledevice3 dans $DEPOT/archive/v1/.venv"
+  if ! "$DEPOT/archive/v1/bin/ios" version >/dev/null 2>&1; then
     tmp=$(mktemp -d)
     curl -fsSL -o "$tmp/go-ios.zip" https://github.com/danielpaulus/go-ios/releases/latest/download/go-ios-linux.zip
     unzip -q "$tmp/go-ios.zip" -d "$tmp/x"
@@ -146,10 +146,10 @@ if [ "$PYTHON" = 1 ]; then
     bin=$(find "$tmp/x" -type f -name "ios-$(dpkg --print-architecture)" | head -n 1)
     [ -n "$bin" ] || bin=$(find "$tmp/x" -type f -name ios | head -n 1)
     [ -n "$bin" ] || { echo "go-ios : binaire introuvable dans l'archive"; rm -rf "$tmp"; exit 1; }
-    install -D -m 755 "$bin" "$DEPOT/bin/ios"
+    install -D -m 755 "$bin" "$DEPOT/archive/v1/bin/ios"
     rm -rf "$tmp"
   fi
-  ok "go-ios $("$DEPOT/bin/ios" version 2>/dev/null | tail -n 1)"
+  ok "go-ios $("$DEPOT/archive/v1/bin/ios" version 2>/dev/null | tail -n 1)"
 fi
 
 if [ "$FERME" = 1 ]; then

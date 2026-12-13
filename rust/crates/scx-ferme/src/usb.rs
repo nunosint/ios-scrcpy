@@ -2,7 +2,7 @@
 //! porté ici : la ferme n'a plus besoin de Python pour ça). Il faut root : `sudo -n`, jamais de mot de passe.
 //!
 //! Linux : le port du hub coupé puis rétabli (/sys/bus/usb/devices/…/port/disable), l'iPhone revient en ~2 s ;
-//! à défaut « authorized » 0 puis 1. macOS : l'outil usb-reset (capture/usb_reset.c, compilé à la demande).
+//! à défaut « authorized » 0 puis 1. macOS : l'outil usb-reset (usb_reset.c, gardé dans le programme et compilé à la demande).
 
 use anyhow::{Result, anyhow, bail};
 use std::path::Path;
@@ -53,7 +53,7 @@ pub(crate) fn appareil_sysfs(racine: &Path, serie: &str) -> Option<std::path::Pa
     })
 }
 
-pub(crate) async fn relancer_prise(udid: &str, script: &Path) -> Result<String> {
+pub(crate) async fn relancer_prise(udid: &str) -> Result<String> {
     let serie = serie_de(udid);
     if !sudo_sans_mot_de_passe().await {
         bail!("sudo demande un mot de passe : relance la prise depuis un terminal (ou sudo sans mot de passe)");
@@ -82,17 +82,15 @@ pub(crate) async fn relancer_prise(udid: &str, script: &Path) -> Result<String> 
         return Ok(format!("relancé : {appareil}"));
     }
     if cfg!(target_os = "macos") {
-        // l'outil du dépôt (à côté d'ios_scrcpy.py, s'il est là), sinon ~/.local/share/scx
-        let depot = script.parent().map(Path::to_path_buf).unwrap_or_default();
-        let source = depot.join("capture").join("usb_reset.c");
-        let outil = if depot.join("bin").is_dir() { depot.join("bin").join("usb-reset") } else { crate::chemin_maison("~/.local/share/scx/usb-reset") };
-        if !outil.is_file() {
-            if !source.is_file() {
-                bail!("usb-reset introuvable (capture/usb_reset.c du dépôt ios-scrcpy)");
-            }
+        // l'outil compilé dans ~/.local/share/scx depuis le source gardé dans le programme (refait s'il change)
+        const SOURCE: &str = include_str!("usb_reset.c");
+        let outil = crate::chemin_maison("~/.local/share/scx/usb-reset");
+        let source = crate::chemin_maison("~/.local/share/scx/usb_reset.c");
+        if !outil.is_file() || std::fs::read_to_string(&source).ok().as_deref() != Some(SOURCE) {
             if let Some(d) = outil.parent() {
                 std::fs::create_dir_all(d)?;
             }
+            std::fs::write(&source, SOURCE)?;
             let o = tokio::process::Command::new("cc")
                 .args(["-O2", "-framework", "IOKit", "-framework", "CoreFoundation"])
                 .arg(&source)
