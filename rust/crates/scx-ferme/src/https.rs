@@ -17,8 +17,19 @@ pub async fn servir(public: u16, local: u16) -> Result<()> {
     }
     let args = ["serve", "--bg", &format!("--https={public}"), &format!("http://127.0.0.1:{local}")];
     let mut sortie = tokio::process::Command::new("tailscale").args(args).output().await.context("tailscale absent")?;
-    if !sortie.status.success() {
+    // Tailscale refuse deux changements de config à la fois (« Another client is changing the serve config; please
+    // try again ») : le site et les iPhones s'ouvrent ensemble au démarrage (octogw, 2026-12-13). Jusqu'à 5 essais.
+    for essai in 0..5 {
+        if sortie.status.success() {
+            break;
+        }
+        if essai > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(400 + 300 * essai)).await;
+        }
         sortie = tokio::process::Command::new("sudo").arg("-n").arg("tailscale").args(args).output().await.context("sudo")?;
+        if !String::from_utf8_lossy(&sortie.stderr).contains("try again") {
+            break;
+        }
     }
     if !sortie.status.success() {
         bail!(
