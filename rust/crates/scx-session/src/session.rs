@@ -712,8 +712,13 @@ impl Session {
         // demandés). Plus de code tapé à l'aveugle : Réglages › Développement, l'interrupteur vu sur la capture.
         let surveille = async {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            if self.doigt().is_some() && !self.wda.pret(Duration::from_secs(1)).await {
+            if !self.wda.pret(Duration::from_secs(1)).await {
                 journal("WDA muet : déverrouillage si besoin, puis Réglages › Développement › automatisation de l'IU");
+                if self.doigt().is_none()
+                    && let Err(e) = self.refaire_doigt().await
+                {
+                    journal(&format!("doigt HID : {e:#}"));
+                }
                 self.code_au_depart.store(true, Ordering::Relaxed);
                 match self.activer_automatisation_ui().await {
                     Ok(true) => journal("automatisation de l'IU activée"),
