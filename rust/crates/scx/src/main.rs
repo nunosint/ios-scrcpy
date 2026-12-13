@@ -175,9 +175,9 @@ enum Commande {
         /// Jeton de l'API (sinon SCX_JETON)
         #[arg(long, env = "SCX_JETON", default_value = "")]
         jeton: String,
-        #[arg(long, default_value = "~/ios-scrcpy/.venv/bin/python")]
+        #[arg(long, default_value = "~/ios-scrcpy/archive/v1/.venv/bin/python")]
         python: String,
-        #[arg(long, default_value = "~/ios-scrcpy/ios_scrcpy.py")]
+        #[arg(long, default_value = "~/ios-scrcpy/archive/v1/ios_scrcpy.py")]
         script: String,
         /// Image développeur pour les iPhones adoptés
         #[arg(long, default_value = "~/.local/share/scx/ddi")]

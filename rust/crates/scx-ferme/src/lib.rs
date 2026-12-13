@@ -1397,7 +1397,7 @@ impl Chef {
                     return http::repondre(flux, 200, &json!({"ok": true, "message": "Session relancée"})).await;
                 }
                 // Comme un débranchement-rebranchement (sysfs sous Linux, usb-reset sous macOS), sans Python
-                let (ok, texte) = match tokio::time::timeout(Duration::from_secs(40), usb::relancer_prise(&t.udid, &self.reglages.script)).await {
+                let (ok, texte) = match tokio::time::timeout(Duration::from_secs(40), usb::relancer_prise(&t.udid)).await {
                     Ok(Ok(m)) => (true, m),
                     Ok(Err(e)) => (false, format!("{e:#}")),
                     Err(_) => (false, "pas de réponse en 40 s".into()),
