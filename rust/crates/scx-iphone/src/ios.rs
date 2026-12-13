@@ -33,6 +33,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
 
+#[link(name = "CFNetwork", kind = "framework")]
+unsafe extern "C" {
+    /// Réglages proxy du système (CFDictionaryRef à libérer) ; « __SCOPED__ » a une entrée par interface
+    /// réseau en service, dont chaque tunnel VPN monté, et jamais les tunnels internes d'iOS.
+    fn CFNetworkCopySystemProxySettings() -> *mut AnyObject;
+}
+
+/// Les interfaces que le système déclare en service (clés de « __SCOPED__ »).
+fn vpn_systeme() -> Option<Vec<String>> {
+    use objc2::ClassType;
+    // SAFETY : fonction « Copy » : le dictionnaire (NSDictionary par pont gratuit) nous appartient, Retained le libère.
+    let reglages: Retained<NSDictionary<NSString, AnyObject>> = unsafe { Retained::from_raw(CFNetworkCopySystemProxySettings().cast())? };
+    let Some(scoped) = reglages.objectForKey(objc2_foundation::ns_string!("__SCOPED__")) else {
+        return Some(Vec::new());
+    };
+    // SAFETY : isKindOfClass: existe sur tout objet ; allKeys seulement sur un NSDictionary, vérifié avant.
+    let dico: bool = unsafe { msg_send![&*scoped, isKindOfClass: NSDictionary::<NSString, AnyObject>::class()] };
+    if !dico {
+        return Some(Vec::new());
+    }
+    let cles: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![&*scoped, allKeys] };
+    Some(cles.iter().filter_map(|k| k.downcast_ref::<NSString>().map(|s| s.to_string())).collect())
+}
+
 objc2::extern_class!(
     #[unsafe(super(UIView, UIResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -310,6 +334,7 @@ fn lire_etat(mtm: MainThreadMarker) -> Etat {
         fuseau: NSTimeZone::localTimeZone().name().to_string(),
         langue: NSLocale::preferredLanguages().firstObject().map(|l| l.to_string()).unwrap_or_default(),
         interfaces: etat::lire_interfaces(),
+        vpn_systeme: vpn_systeme(),
         pilotage: Pilotage {
             mode_test: test,
             wda_repond: wda,
