@@ -734,7 +734,10 @@ impl Session {
             journal(&format!("lancement de WDA : {bundle}"));
             let agi = AtomicBool::new(false);
             let surveille = async {
-                tokio::time::sleep(Duration::from_secs(10)).await;
+                // 10 s pour voir l'invite d'XCTest d'un iPhone verrouillé ; ensuite, iPhone ouvert, WDA met souvent
+                // plus de 10 s à répondre : ouvrir Réglages à 10 s coupait un lancement qui allait réussir (Mathéo,
+                // 2026-12-14)
+                tokio::time::sleep(Duration::from_secs(if tentative == 0 { 10 } else { 30 })).await;
                 if self.wda.pret(Duration::from_secs(1)).await {
                     return std::future::pending::<bool>().await;
                 }
