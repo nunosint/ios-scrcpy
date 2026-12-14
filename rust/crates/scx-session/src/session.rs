@@ -728,6 +728,15 @@ impl Session {
                 journal(&format!("doigt HID : {e:#}"));
             }
             self.code_au_depart.store(true, Ordering::Relaxed);
+            // déverrouillé d'abord (Accueil, code), puis Réglages : ouvert sur l'écran verrouillé, Réglages ajoutait
+            // sa propre invite (« Ouvrir Réglages avec Touch ID ») par-dessus celle d'XCTest (2026-12-14)
+            if !code_iphone().is_empty() {
+                journal("déverrouillage avant Réglages");
+                if let Err(e) = self.bouton("deverrouiller").await {
+                    journal(&format!("déverrouillage : {e:#}"));
+                }
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+            }
             match self.activer_automatisation_ui().await {
                 Ok(true) => {
                     journal("automatisation de l'IU activée");
