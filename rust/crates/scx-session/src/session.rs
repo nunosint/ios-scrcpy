@@ -161,7 +161,6 @@ pub(crate) fn chemin_maison(c: &str) -> PathBuf {
 /// Réglages › Général › VPN et gestion de l'appareil (profils), ouvert par URL
 const PROFILS: &str = "prefs:root=General&path=ManagedConfigurationList";
 /// Réglages › Développement (« Activer l'automatisation de l'IU »)
-const DEVELOPPEMENT: &str = "prefs:root=DEVELOPER_SETTINGS";
 
 pub fn code_iphone() -> String {
     let code = std::env::var("IPHONE_CODE").unwrap_or_default();
@@ -728,14 +727,14 @@ impl Session {
         // WDA muet après 10 s : iOS demande le code pour XCTest (« Saisissez le code de l'iPhone pour XCTest »,
         // Enable UI Automation), en feuille sans pavé visible quand le clavier HID est branché (Jade, 2026-12-14).
         // 1) le code tapé au clavier HID dans cette feuille, rien touché à l'écran ; 2) toujours muet : déverrouillage
-        // (il referme la feuille) et WDA relancé ; 3) muet sur l'iPhone ouvert : Réglages › Développement,
-        // interrupteur de l'automatisation de l'IU touché s'il est gris. Avant (2.1.21 à 2.1.27), déverrouillage
-        // ou Réglages d'emblée : la feuille refermée sans réponse, les iPhones relançaient WDA en boucle.
-        for tentative in 0..3 {
+        // (il referme la feuille) et WDA relancé, le code retapé si besoin. Plus de passage par Réglages ›
+        // Développement (2.1.21 à 2.1.28) : il refermait la feuille sans y répondre, et les iPhones relançaient
+        // WDA en boucle.
+        for tentative in 0..2 {
             journal(&format!("lancement de WDA : {bundle}"));
             let agi = AtomicBool::new(false);
             let surveille = async {
-                tokio::time::sleep(Duration::from_secs(if tentative < 2 { 10 } else { 30 })).await;
+                tokio::time::sleep(Duration::from_secs(10)).await;
                 if self.wda.pret(Duration::from_secs(1)).await {
                     return std::future::pending::<bool>().await;
                 }
@@ -746,10 +745,6 @@ impl Session {
                     journal(&format!("doigt HID : {e:#}"));
                 }
                 self.code_au_depart.store(true, Ordering::Relaxed);
-                if tentative == 2 {
-                    journal("WDA toujours muet après le code, le déverrouillage et Réglages");
-                    return false;
-                }
                 let code = code_iphone();
                 if code.is_empty() {
                     journal("WDA muet : iOS attend sans doute le code pour XCTest, que la ferme ne connaît pas");
@@ -781,21 +776,8 @@ impl Session {
                     tokio::time::sleep(Duration::from_millis(2500)).await;
                     return true;
                 }
-                journal("WDA muet sur l'iPhone déverrouillé : Réglages › Développement › automatisation de l'IU");
-                match self.activer_automatisation_ui().await {
-                    Ok(true) => {
-                        journal("automatisation de l'IU activée");
-                        true
-                    }
-                    Ok(false) => {
-                        journal("automatisation de l'IU déjà active");
-                        true
-                    }
-                    Err(e) => {
-                        journal(&format!("automatisation de l'IU : {e:#}"));
-                        false
-                    }
-                }
+                journal("WDA toujours muet après le code et le déverrouillage");
+                false
             };
             tokio::pin!(surveille);
             let mut fait: Option<bool> = None;
@@ -816,7 +798,7 @@ impl Session {
                     }
                     return Ok(());
                 }
-                Err(e) if agi.load(Ordering::Relaxed) && tentative < 2 => {
+                Err(e) if agi.load(Ordering::Relaxed) && tentative < 1 => {
                     journal(&format!("lancement de WDA interrompu ({e:#})"));
                     let ok = match fait {
                         Some(ok) => ok,
@@ -829,7 +811,7 @@ impl Session {
                 Err(e) => return Err(e).with_context(|| format!("WDA ({bundle}) n'a pas démarré")),
             }
         }
-        bail!("WDA ({bundle}) n'a pas démarré après déverrouillage et Réglages")
+        bail!("WDA ({bundle}) n'a pas démarré après le code et le déverrouillage")
     }
 
     /// Lance WDA une fois : par un gardien à part si la session le garde (WDA survit à la session, relance de la
@@ -1023,101 +1005,6 @@ impl Session {
             }
         }
         bail!("l'iPhone reste verrouillé après le code : déverrouille-le puis relance la pose")
-    }
-
-    /// « Activer l'automatisation de l'IU » (Réglages › Développement), sans WDA puisque c'est lui qui en a besoin.
-    /// Coupé, iOS demande Touch ID ou le code au lancement de WDA (SE EA201E après sa signature, 2026-12-13 : 30
-    /// relances en 51 min). Réglages ouvert par son URL (CoreDevice) ; l'interrupteur reconnu sur la capture et
-    /// touché seulement s'il est gris. iPhone verrouillé : l'URL fait paraître l'invite du code, où le code au
-    /// clavier HID compte ; sinon le bouton Déverrouiller. Vrai s'il vient d'être activé, faux s'il l'était.
-    pub async fn activer_automatisation_ui(&self) -> Result<bool> {
-        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
-        let attendre = |ms| tokio::time::sleep(Duration::from_millis(ms));
-        let capture = || async { Ok::<_, anyhow::Error>(image::load_from_memory(&self.ecran.png().await?)?.to_rgb8()) };
-        // pas deux codes en 10 s (garde du bouton Déverrouiller)
-        let garde = || async {
-            let reste = self.dernier_code.lock().unwrap().map(|t| Duration::from_secs(10).saturating_sub(t.elapsed()));
-            if let Some(r) = reste.filter(|r| !r.is_zero()) {
-                tokio::time::sleep(r + Duration::from_millis(200)).await;
-            }
-        };
-        let mut vu = None;
-        let mut img = None;
-        for essai in 0..3 {
-            d.url("com.apple.Preferences", DEVELOPPEMENT).await?;
-            attendre(1500).await;
-            // Réglages rouvre la page là où on l'avait laissée : défilée, le premier interrupteur vu n'était plus
-            // celui de l'automatisation (Noham, 2026-12-14). Deux glissés vers le bas, au milieu de l'écran, la
-            // remontent tout en haut. Pas d'appui sur la barre d'état : en haut à gauche, la pastille violette du
-            // pilotage à distance ouvre « Ordinateurs jumelés » (Carla, 2026-12-14).
-            for _ in 0..2 {
-                d.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.3, x2: 0.5, y2: 0.85, ms: 250 })?;
-                attendre(500).await;
-            }
-            attendre(500).await;
-            let mut i = capture().await?;
-            vu = crate::wifi::interrupteur(&i);
-            // une alerte d'iOS par-dessus (« Disposition des icônes » : OK gris ; ou bouton bleu) : refermée
-            if vu.is_none()
-                && let Some((x, y)) = crate::wifi::alerte_bouton_gris(&i).or_else(|| crate::wifi::fermer_alerte(&i))
-            {
-                d.envoyer(Ordre::Poser(x, y))?;
-                attendre(60).await;
-                d.envoyer(Ordre::Lever(None))?;
-                attendre(900).await;
-                i = capture().await?;
-                vu = crate::wifi::interrupteur(&i);
-            }
-            img = Some(i);
-            if vu.is_some() {
-                break;
-            }
-            // pas la page : iPhone verrouillé (invite « Ouvrir Réglages » ou écran éteint)
-            if code_iphone().is_empty() {
-                bail!("iPhone verrouillé et la ferme n'a pas son code : déverrouille-le une fois");
-            }
-            match essai {
-                0 => {
-                    garde().await;
-                    *self.dernier_code.lock().unwrap() = Some(Instant::now());
-                    d.envoyer(Ordre::Code(code_iphone()))?;
-                    attendre(2000).await;
-                }
-                1 => {
-                    let _ = d.bouton("accueil").await; // referme un pavé laissé ouvert avec des chiffres
-                    attendre(800).await;
-                    garde().await;
-                    self.bouton("deverrouiller").await?;
-                    attendre(1500).await;
-                }
-                _ => {}
-            }
-        }
-        let rate = |quoi: &str, img: Option<&image::RgbImage>| {
-            let f = std::env::temp_dir().join(format!("scx-automatisation-{}.png", self.o.udid));
-            if let Some(i) = img {
-                let _ = i.save(&f);
-            }
-            anyhow!("{quoi} (écran gardé dans {}) : Réglages › Développement › Activer l'automatisation de l'IU, à la main", f.display())
-        };
-        let Some((allume, (x, y))) = vu else { return Err(rate("page Développement pas vue", img.as_ref())) };
-        if allume {
-            let _ = d.bouton("accueil").await;
-            return Ok(false);
-        }
-        for _ in 0..2 {
-            d.envoyer(Ordre::Poser(x, y))?;
-            attendre(60).await;
-            d.envoyer(Ordre::Lever(None))?;
-            attendre(1000).await;
-            let i = capture().await?;
-            if matches!(crate::wifi::interrupteur(&i), Some((true, _))) {
-                let _ = d.bouton("accueil").await;
-                return Ok(true);
-            }
-            img = Some(i);
-        }
-        Err(rate("l'interrupteur ne passe pas au vert", img.as_ref()))
     }
 
     /// Profil déposé → installé, sans WDA : Réglages ouvert sur « VPN et gestion de l'appareil » (URL par
