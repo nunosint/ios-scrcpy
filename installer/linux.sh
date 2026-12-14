@@ -196,7 +196,9 @@ EnvironmentFile=$HOME/ios-ferme/scx.env
 ExecStart=$SCX ferme $HOME/ios-ferme/ferme.json --port 8700 --ecoute 127.0.0.1
 Restart=always
 RestartSec=5
-KillMode=mixed
+# process : à l'arrêt, systemd ne tue que la ferme. Elle ferme ses sessions elle-même ; les gardiens de WDA restent
+# en vie, et un iPhone verrouillé repart sur son WDA (iOS refuse d'en relancer un tant qu'il est verrouillé).
+KillMode=process
 TimeoutStopSec=40
 
 [Install]

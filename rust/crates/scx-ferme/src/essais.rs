@@ -1589,3 +1589,23 @@ async fn api_proxy_du_wifi_serveur_et_iphone() {
     poster(port, "/api/wifi_proxy", json!({"proxy": null})).await;
     assert!(banc.lire_config()["wifi"].get("proxy").is_none());
 }
+
+#[test]
+fn sessions_d_une_ferme_d_avant_reconnues_a_leur_jeton() {
+    let ps = "\
+    1     1 /sbin/init
+  500   500 /home/u/scx ferme /home/u/ios-ferme/ferme.json --port 8700
+  610   610 /home/u/scx session -u AAA --sans-fenetre --ecoute 127.0.0.1 --port 8701 --jeton=jA --video wda
+  611   610 /home/u/scx session -u AAA --sans-fenetre --port 8701 --jeton=jA
+  620   620 /home/u/scx wda-garde -u AAA --bundle com.x.xctrunner
+  630   630 /usr/bin/python3 ios_scrcpy.py -u BBB --port 8702 --jeton=jB
+  640   640 /home/u/scx session -u CCC --port 8703 --jeton=jAutre
+  650   650 /home/u/scx session -u DDD --port 8704 --jeton=jA2
+";
+    let jetons = vec![("A".to_owned(), "jA".to_owned()), ("B".to_owned(), "jB".to_owned()), ("vide".to_owned(), String::new())];
+    let restes = sessions_orphelines(ps, &jetons, 500);
+    // les deux processus de la session de A (même groupe), celle de B ; jamais le gardien de WDA, ni la ferme,
+    // ni une session au jeton inconnu ou qui ne fait que commencer pareil
+    assert_eq!(restes, vec![("A".into(), 610, 610), ("A".into(), 611, 610), ("B".into(), 630, 630)]);
+    assert!(sessions_orphelines(ps, &jetons, 610).iter().all(|(_, pid, _)| *pid != 610), "jamais la ferme elle-même");
+}

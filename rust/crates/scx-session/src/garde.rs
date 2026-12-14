@@ -4,6 +4,8 @@
 //! mourait quelques secondes après elle, et la session suivante attendait ~35 s qu'on le relance. Le testeur est
 //! donc tenu par un petit processus à part (`scx wda-garde`), dans son propre groupe : il survit à la session et à
 //! la relance de la ferme, et la session suivante se rebranche sur WDA aussitôt. Un seul gardien par iPhone.
+//! Sous systemd, son groupe à part ne suffit pas : le service de la ferme doit être en KillMode=process, sinon
+//! systemd le tue avec la ferme (et un iPhone verrouillé ne laisse pas relancer WDA).
 
 use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;

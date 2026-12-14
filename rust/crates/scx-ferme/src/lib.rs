@@ -1190,7 +1190,31 @@ impl Chef {
     }
 
     /// Lance tout et sert l'API jusqu'à Ctrl+C ou SIGTERM ; arrête alors les sessions poliment.
+    /// Sessions d'une ferme d'avant encore en vie (arrêt plus long que le délai de systemd, plantage : avec
+    /// KillMode=process, systemd ne les tue plus) : fermées poliment avant tout démarrage, sinon la nouvelle session
+    /// trouve son port pris. Les gardiens de WDA restent : la nouvelle session se rebranche sur leur WDA.
+    async fn fermer_sessions_orphelines(&self) {
+        let Ok(ps) = tokio::process::Command::new("ps").args(["-A", "-o", "pid=,pgid=,args="]).output().await else { return };
+        let jetons: Vec<(String, String)> = self.telephones.lock().unwrap().iter().map(|t| (t.nom(), t.jeton.clone())).collect();
+        let restes = sessions_orphelines(&String::from_utf8_lossy(&ps.stdout), &jetons, std::process::id());
+        for (nom, pid, _) in &restes {
+            unsafe { libc::kill(*pid, libc::SIGTERM) };
+            self.noter(nom, "session d'une ferme d'avant encore en vie", "fermée avant la reprise");
+        }
+        let fin = Instant::now() + ARRET_MAX;
+        while Instant::now() < fin && restes.iter().any(|(_, pid, _)| unsafe { libc::kill(*pid, 0) } == 0) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        for (_, pid, pgid) in &restes {
+            if unsafe { libc::kill(*pid, 0) } == 0 {
+                // son propre groupe (lancée par la ferme) : ce qu'elle a lancé part avec elle, pas les gardiens
+                if pgid == pid { unsafe { libc::killpg(*pgid, libc::SIGKILL) }; } else { unsafe { libc::kill(*pid, libc::SIGKILL) }; }
+            }
+        }
+    }
+
     pub async fn servir(self: Arc<Self>) -> Result<()> {
+        self.fermer_sessions_orphelines().await;
         // Un premier relevé avant tout démarrage : sans lui, chaque iPhone de ferme.json, même débranché, lançait
         // sa session au démarrage de la ferme (état USB encore inconnu).
         self.lire_usb().await;
@@ -1238,7 +1262,9 @@ impl Chef {
         }
         // Plus de déverrouillage de tous les iPhones prêts à l'arrêt (fait jusqu'en 2.1.11 pour la reprise) : tous
         // allumés en même temps, des iPhones ouvraient Wallet. Les sessions relancées reprennent des iPhones
-        // verrouillés (vu sur octogw le 2026-12-12 : 8 iPhones verrouillés, WDA réinstallé et relancé sans code).
+        // verrouillés tant que leur WDA tourne encore : la session suivante s'y rebranche. Les gardiens de WDA doivent
+        // donc survivre à l'arrêt (KillMode=process dans le service) : tués avec la ferme (KillMode=mixed, 2.1.19 du
+        // 2026-12-13), les iPhones verrouillés finissaient « en panne », iOS refusant d'y relancer WDA.
         println!("Arrêt de la ferme : sessions fermées poliment…");
         self.arret.store(true, Ordering::Relaxed);
         self.arret_signal.notify_waiters();
@@ -2521,6 +2547,27 @@ impl Telephone {
             }
         }
     }
+}
+
+/// Dans la sortie de `ps -A -o pid=,pgid=,args=` : les sessions lancées avec le jeton d'un de nos iPhones (son nom,
+/// pid, groupe). Ni la ferme elle-même, ni les gardiens de WDA (`scx wda-garde`, sans jeton).
+pub(crate) fn sessions_orphelines(ps: &str, jetons: &[(String, String)], moi: u32) -> Vec<(String, i32, i32)> {
+    let mut restes = Vec::new();
+    for ligne in ps.lines() {
+        let mut champs = ligne.split_whitespace();
+        let (Some(pid), Some(pgid)) = (champs.next().and_then(|p| p.parse::<i32>().ok()), champs.next().and_then(|p| p.parse::<i32>().ok()))
+        else {
+            continue;
+        };
+        let args: Vec<&str> = champs.collect();
+        if pid as u32 == moi || args.contains(&"wda-garde") {
+            continue;
+        }
+        if let Some((nom, _)) = jetons.iter().find(|(_, j)| !j.is_empty() && args.iter().any(|a| a.strip_prefix("--jeton=") == Some(j.as_str()))) {
+            restes.push((nom.clone(), pid, pgid));
+        }
+    }
+    restes
 }
 
 /// Python ou ios_scrcpy.py absents : la phrase à montrer, sinon None.
