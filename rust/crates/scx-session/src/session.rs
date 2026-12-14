@@ -1018,6 +1018,12 @@ impl Session {
         for essai in 0..3 {
             d.url("com.apple.Preferences", DEVELOPPEMENT).await?;
             attendre(1500).await;
+            // Réglages rouvre la page là où on l'avait laissée : défilée, le premier interrupteur vu n'était plus
+            // celui de l'automatisation (Noham, 2026-12-14). Un appui sur la barre d'état remonte tout en haut.
+            d.envoyer(Ordre::Poser(0.12, 0.02))?;
+            attendre(60).await;
+            d.envoyer(Ordre::Lever(None))?;
+            attendre(900).await;
             let mut i = capture().await?;
             vu = crate::wifi::interrupteur(&i);
             // une alerte d'iOS par-dessus (« Disposition des icônes » : OK gris ; ou bouton bleu) : refermée

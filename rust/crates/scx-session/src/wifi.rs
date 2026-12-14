@@ -305,9 +305,11 @@ fn vert_interrupteur(p: &image::Rgb<u8>) -> bool {
     g > 170 && r < 110 && b < 150 && g as i32 - r as i32 > 90
 }
 
+/// Piste éteinte : (197,197,199) sur le SE EA201E, (233,233,234) sur Noham (iPhone XS, iOS 27, 2026-12-14). Pas la
+/// marge de la page (242,242,247) ni le blanc de la carte.
 fn gris_interrupteur(p: &image::Rgb<u8>) -> bool {
     let [r, g, b] = p.0;
-    (184..=212).contains(&r) && (184..=212).contains(&g) && (184..=214).contains(&b) && r.max(g).max(b) - r.min(g).min(b) < 9
+    (184..=238).contains(&r) && (184..=238).contains(&g) && (184..=239).contains(&b) && r.max(g).max(b) - r.min(g).min(b) < 9
 }
 
 /// Le premier interrupteur de la page, de haut en bas (sur iOS 27, celui de l'automatisation de l'IU) : (allumé,
@@ -447,7 +449,7 @@ mod essais_image {
     fn interrupteur_de_l_automatisation() {
         // page Développement (375 × 667) : carte blanche, piste à droite, pastille blanche ; plus bas un séparateur
         // gris sur toute la largeur et un chevron « › » gris (ni l'un ni l'autre n'est un interrupteur)
-        for (piste, allume) in [([197, 197, 199], false), ([52, 200, 90], true)] {
+        for (piste, allume) in [([197, 197, 199], false), ([233, 233, 234], false), ([52, 200, 90], true)] {
             let mut p = page([243, 242, 248]);
             rect(&mut p, (16, 212, 359, 262), [255, 255, 255]);
             rect(&mut p, (278, 224, 341, 252), piste);
