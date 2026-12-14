@@ -710,43 +710,84 @@ impl Session {
         journal(&format!("lancement de WDA : {bundle}"));
         // WDA muet après 10 s : l'iPhone attend (verrouillé, ou automatisation de l'IU coupée : Touch ID / code
         // demandés). Plus de code tapé à l'aveugle : Réglages › Développement, l'interrupteur vu sur la capture.
+        // Réglages ouvert par-dessus l'invite d'XCTest l'annule, et le lancement en cours échoue (« unexpected
+        // response ») : on laisse alors Réglages finir (code, interrupteur), puis WDA est relancé une fois, sur un
+        // iPhone déverrouillé. Avant, l'échec du lancement tuait la session au milieu (2026-12-14, tous les
+        // iPhones rebranchés : invite du code laissée à l'écran, session relancée en boucle).
+        let en_reglages = AtomicBool::new(false);
         let surveille = async {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            if !self.wda.pret(Duration::from_secs(1)).await {
-                journal("WDA muet : déverrouillage si besoin, puis Réglages › Développement › automatisation de l'IU");
-                if self.doigt().is_none()
-                    && let Err(e) = self.refaire_doigt().await
-                {
-                    journal(&format!("doigt HID : {e:#}"));
+            if self.wda.pret(Duration::from_secs(1)).await {
+                return std::future::pending::<bool>().await;
+            }
+            en_reglages.store(true, Ordering::Relaxed);
+            journal("WDA muet : déverrouillage si besoin, puis Réglages › Développement › automatisation de l'IU");
+            if self.doigt().is_none()
+                && let Err(e) = self.refaire_doigt().await
+            {
+                journal(&format!("doigt HID : {e:#}"));
+            }
+            self.code_au_depart.store(true, Ordering::Relaxed);
+            match self.activer_automatisation_ui().await {
+                Ok(true) => {
+                    journal("automatisation de l'IU activée");
+                    true
                 }
-                self.code_au_depart.store(true, Ordering::Relaxed);
-                match self.activer_automatisation_ui().await {
-                    Ok(true) => journal("automatisation de l'IU activée"),
-                    Ok(false) => journal("automatisation de l'IU déjà active"),
-                    Err(e) => journal(&format!("automatisation de l'IU : {e:#}")),
+                Ok(false) => {
+                    journal("automatisation de l'IU déjà active");
+                    true
+                }
+                Err(e) => {
+                    journal(&format!("automatisation de l'IU : {e:#}"));
+                    false
                 }
             }
-            std::future::pending::<()>().await
         };
-        if self.o.garder_wda {
-            // tenu par un gardien à part : WDA survit à la session (relance de la ferme sans attendre WDA)
-            let r = tokio::select! {
-                r = crate::garde::lancer(&self.o.udid, &bundle, &self.wda, Duration::from_secs(90)) => r,
-                () = surveille => unreachable!(),
-            };
-            r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?;
-        } else {
-            let r = tokio::select! {
-                r = self.iphone.lancer_wda(&bundle, Duration::from_secs(90)) => r,
-                () = surveille => unreachable!(),
-            };
-            let r = r.map_err(|e| {
-                let texte = format!("{e:#}");
-                anyhow!("{texte}{}", crate::garde::explication_refus(&texte))
-            });
-            *self.runner.lock().await = Some(r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?);
+        tokio::pin!(surveille);
+        let mut reglages: Option<bool> = None;
+        let r = {
+            let lancement = self.lancer_wda_brut(&bundle);
+            tokio::pin!(lancement);
+            loop {
+                tokio::select! {
+                    r = &mut lancement => break r,
+                    ok = &mut surveille, if reglages.is_none() => reglages = Some(ok),
+                }
+            }
+        };
+        let r = match r {
+            Err(e) if en_reglages.load(Ordering::Relaxed) => {
+                journal(&format!("lancement de WDA interrompu ({e:#}) : on laisse Réglages finir"));
+                let ok = match reglages {
+                    Some(ok) => ok,
+                    None => tokio::time::timeout(Duration::from_secs(90), &mut surveille).await.unwrap_or(false),
+                };
+                if !ok {
+                    return Err(e).with_context(|| format!("WDA ({bundle}) n'a pas démarré"));
+                }
+                journal(&format!("nouveau lancement de WDA : {bundle}"));
+                self.lancer_wda_brut(&bundle).await
+            }
+            r => r,
+        };
+        let runner = r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?;
+        if let Some(runner) = runner {
+            *self.runner.lock().await = Some(runner);
         }
         Ok(())
+    }
+
+    /// Lance WDA une fois : par un gardien à part si la session le garde (WDA survit à la session, relance de la
+    /// ferme sans attendre WDA), sinon dans la session (le runner rendu).
+    async fn lancer_wda_brut(&self, bundle: &str) -> Result<Option<idevice::services::dvt::xctest::WdaBridgedRunHandle>> {
+        if self.o.garder_wda {
+            crate::garde::lancer(&self.o.udid, bundle, &self.wda, Duration::from_secs(90)).await?;
+            return Ok(None);
+        }
+        self.iphone.lancer_wda(bundle, Duration::from_secs(90)).await.map(Some).map_err(|e| {
+            let texte = format!("{e:#}");
+            anyhow!("{texte}{}", crate::garde::explication_refus(&texte))
+        })
     }
 
     /// Lance WDA (ou se rebranche sur celui qui tourne) et ouvre sa session.
