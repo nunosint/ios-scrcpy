@@ -1019,11 +1019,14 @@ impl Session {
             d.url("com.apple.Preferences", DEVELOPPEMENT).await?;
             attendre(1500).await;
             // Réglages rouvre la page là où on l'avait laissée : défilée, le premier interrupteur vu n'était plus
-            // celui de l'automatisation (Noham, 2026-12-14). Un appui sur la barre d'état remonte tout en haut.
-            d.envoyer(Ordre::Poser(0.12, 0.02))?;
-            attendre(60).await;
-            d.envoyer(Ordre::Lever(None))?;
-            attendre(900).await;
+            // celui de l'automatisation (Noham, 2026-12-14). Deux glissés vers le bas, au milieu de l'écran, la
+            // remontent tout en haut. Pas d'appui sur la barre d'état : en haut à gauche, la pastille violette du
+            // pilotage à distance ouvre « Ordinateurs jumelés » (Carla, 2026-12-14).
+            for _ in 0..2 {
+                d.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.3, x2: 0.5, y2: 0.85, ms: 250 })?;
+                attendre(500).await;
+            }
+            attendre(500).await;
             let mut i = capture().await?;
             vu = crate::wifi::interrupteur(&i);
             // une alerte d'iOS par-dessus (« Disposition des icônes » : OK gris ; ou bouton bleu) : refermée
