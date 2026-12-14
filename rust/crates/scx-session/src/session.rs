@@ -725,83 +725,87 @@ impl Session {
             Some(b) => b.clone(),
             None => self.iphone.runners_wda().await?.into_iter().next().ok_or_else(|| anyhow!("aucun WDA installé sur l'iPhone"))?,
         };
-        journal(&format!("lancement de WDA : {bundle}"));
-        // WDA muet après 10 s : l'iPhone attend (verrouillé, ou automatisation de l'IU coupée : Touch ID / code
-        // demandés). Plus de code tapé à l'aveugle : Réglages › Développement, l'interrupteur vu sur la capture.
-        // Réglages ouvert par-dessus l'invite d'XCTest l'annule, et le lancement en cours échoue (« unexpected
-        // response ») : on laisse alors Réglages finir (code, interrupteur), puis WDA est relancé une fois, sur un
-        // iPhone déverrouillé. Avant, l'échec du lancement tuait la session au milieu (2026-12-14, tous les
-        // iPhones rebranchés : invite du code laissée à l'écran, session relancée en boucle).
-        let en_reglages = AtomicBool::new(false);
-        let surveille = async {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            if self.wda.pret(Duration::from_secs(1)).await {
-                return std::future::pending::<bool>().await;
-            }
-            en_reglages.store(true, Ordering::Relaxed);
-            journal("WDA muet : déverrouillage si besoin, puis Réglages › Développement › automatisation de l'IU");
-            if self.doigt().is_none()
-                && let Err(e) = self.refaire_doigt().await
-            {
-                journal(&format!("doigt HID : {e:#}"));
-            }
-            self.code_au_depart.store(true, Ordering::Relaxed);
-            // déverrouillé d'abord (Accueil, code), puis Réglages : ouvert sur l'écran verrouillé, Réglages ajoutait
-            // sa propre invite (« Ouvrir Réglages avec Touch ID ») par-dessus celle d'XCTest (2026-12-14)
-            if !code_iphone().is_empty() {
-                journal("déverrouillage avant Réglages");
-                if let Err(e) = self.bouton("deverrouiller").await {
-                    journal(&format!("déverrouillage : {e:#}"));
+        // WDA muet après 10 s : l'iPhone attend. D'abord verrouillé : iOS affiche l'invite d'XCTest (Touch ID / Face
+        // ID). Le déverrouiller la referme et le lancement en cours échoue : WDA est relancé sur l'iPhone ouvert, sans
+        // toucher à Réglages. Muet encore sur un iPhone ouvert : seulement là, Réglages › Développement, interrupteur
+        // de l'automatisation de l'IU (touché s'il est gris). Avant (2.1.21 à 2.1.25), Réglages à chaque fois, même
+        // interrupteur allumé : les iPhones y partaient en boucle (2026-12-14).
+        for tentative in 0..3 {
+            journal(&format!("lancement de WDA : {bundle}"));
+            let agi = AtomicBool::new(false);
+            let surveille = async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                if self.wda.pret(Duration::from_secs(1)).await {
+                    return std::future::pending::<bool>().await;
                 }
-                tokio::time::sleep(Duration::from_millis(2500)).await;
+                agi.store(true, Ordering::Relaxed);
+                if self.doigt().is_none()
+                    && let Err(e) = self.refaire_doigt().await
+                {
+                    journal(&format!("doigt HID : {e:#}"));
+                }
+                self.code_au_depart.store(true, Ordering::Relaxed);
+                if tentative == 0 {
+                    if code_iphone().is_empty() {
+                        journal("WDA muet, iPhone sans doute verrouillé, et la ferme n'a pas son code");
+                        return false;
+                    }
+                    journal("WDA muet : déverrouillage (invite d'XCTest), puis WDA relancé");
+                    if let Err(e) = self.bouton("deverrouiller").await {
+                        journal(&format!("déverrouillage : {e:#}"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                    return true;
+                }
+                journal("WDA muet sur l'iPhone déverrouillé : Réglages › Développement › automatisation de l'IU");
+                match self.activer_automatisation_ui().await {
+                    Ok(true) => {
+                        journal("automatisation de l'IU activée");
+                        true
+                    }
+                    Ok(false) => {
+                        journal("automatisation de l'IU déjà active");
+                        true
+                    }
+                    Err(e) => {
+                        journal(&format!("automatisation de l'IU : {e:#}"));
+                        false
+                    }
+                }
+            };
+            tokio::pin!(surveille);
+            let mut fait: Option<bool> = None;
+            let r = {
+                let lancement = self.lancer_wda_brut(&bundle);
+                tokio::pin!(lancement);
+                loop {
+                    tokio::select! {
+                        r = &mut lancement => break r,
+                        ok = &mut surveille, if fait.is_none() => fait = Some(ok),
+                    }
+                }
+            };
+            match r {
+                Ok(runner) => {
+                    if let Some(runner) = runner {
+                        *self.runner.lock().await = Some(runner);
+                    }
+                    return Ok(());
+                }
+                Err(e) if agi.load(Ordering::Relaxed) && tentative < 2 => {
+                    journal(&format!("lancement de WDA interrompu ({e:#})"));
+                    let ok = match fait {
+                        Some(ok) => ok,
+                        None => tokio::time::timeout(Duration::from_secs(90), &mut surveille).await.unwrap_or(false),
+                    };
+                    if !ok {
+                        return Err(e).with_context(|| format!("WDA ({bundle}) n'a pas démarré"));
+                    }
+                }
+                Err(e) => return Err(e).with_context(|| format!("WDA ({bundle}) n'a pas démarré")),
             }
-            match self.activer_automatisation_ui().await {
-                Ok(true) => {
-                    journal("automatisation de l'IU activée");
-                    true
-                }
-                Ok(false) => {
-                    journal("automatisation de l'IU déjà active");
-                    true
-                }
-                Err(e) => {
-                    journal(&format!("automatisation de l'IU : {e:#}"));
-                    false
-                }
-            }
-        };
-        tokio::pin!(surveille);
-        let mut reglages: Option<bool> = None;
-        let r = {
-            let lancement = self.lancer_wda_brut(&bundle);
-            tokio::pin!(lancement);
-            loop {
-                tokio::select! {
-                    r = &mut lancement => break r,
-                    ok = &mut surveille, if reglages.is_none() => reglages = Some(ok),
-                }
-            }
-        };
-        let r = match r {
-            Err(e) if en_reglages.load(Ordering::Relaxed) => {
-                journal(&format!("lancement de WDA interrompu ({e:#}) : on laisse Réglages finir"));
-                let ok = match reglages {
-                    Some(ok) => ok,
-                    None => tokio::time::timeout(Duration::from_secs(90), &mut surveille).await.unwrap_or(false),
-                };
-                if !ok {
-                    return Err(e).with_context(|| format!("WDA ({bundle}) n'a pas démarré"));
-                }
-                journal(&format!("nouveau lancement de WDA : {bundle}"));
-                self.lancer_wda_brut(&bundle).await
-            }
-            r => r,
-        };
-        let runner = r.with_context(|| format!("WDA ({bundle}) n'a pas démarré"))?;
-        if let Some(runner) = runner {
-            *self.runner.lock().await = Some(runner);
         }
-        Ok(())
+        bail!("WDA ({bundle}) n'a pas démarré après déverrouillage et Réglages")
     }
 
     /// Lance WDA une fois : par un gardien à part si la session le garde (WDA survit à la session, relance de la
