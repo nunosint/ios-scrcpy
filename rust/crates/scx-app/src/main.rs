@@ -914,7 +914,8 @@ if [ "$(systemctl show -p KillMode --value scx-ferme)" != process ]; then
     || echo "KillMode pas changé (systemd trop ancien) : les gardiens de WDA s'arrêtent avec la ferme"
 fi
 sudo -n systemctl stop scx-ferme
-cp "$B" "$B.avant-maj"; cp target/essai/scx "$B"
+# remplacé, pas écrasé : les gardiens de WDA, restés en vie, tournent sur ce binaire (« Text file busy »)
+cp "$B" "$B.avant-maj"; cp target/essai/scx "$B.nouveau" && mv -f "$B.nouveau" "$B"
 sudo -n systemctl start scx-ferme
 echo "FINI"
 "#);
