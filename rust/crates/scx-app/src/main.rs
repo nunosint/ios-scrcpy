@@ -907,6 +907,12 @@ if ! printf '%s' "$ETAT" | grep -q '"reprise_auto"'; then
   [ -n "$CONF" ] && printf '%s' "$ETAT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps([t["udid"].replace("-","").upper() for t in d.get("telephones",[]) if t.get("etat")=="prêt"]))' > "$(dirname "$CONF")/reprise.json" 2>/dev/null || true
   curl -s -m 60 -X POST -H 'Content-Type: application/json' -d '{{"tel":"*","duree":120}}' "http://127.0.0.1:8700/api/deverrouiller?jeton=$J" >/dev/null 2>&1 || true
 fi
+# Gardiens de WDA laissés en vie à l'arrêt (serveurs installés avant la 2.1.20, en KillMode=mixed : systemd les tuait
+# avec la ferme, et les iPhones verrouillés finissaient « en panne », iOS refusant d'y relancer WDA)
+if [ "$(systemctl show -p KillMode --value scx-ferme)" != process ]; then
+  printf '[Service]\nKillMode=process\n' | sudo -n systemctl edit --stdin --drop-in=garder-wda scx-ferme >/dev/null 2>&1 \
+    || echo "KillMode pas changé (systemd trop ancien) : les gardiens de WDA s'arrêtent avec la ferme"
+fi
 sudo -n systemctl stop scx-ferme
 cp "$B" "$B.avant-maj"; cp target/essai/scx "$B"
 sudo -n systemctl start scx-ferme
