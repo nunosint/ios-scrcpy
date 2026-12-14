@@ -725,19 +725,17 @@ impl Session {
             Some(b) => b.clone(),
             None => self.iphone.runners_wda().await?.into_iter().next().ok_or_else(|| anyhow!("aucun WDA installé sur l'iPhone"))?,
         };
-        // WDA muet après 10 s : l'iPhone attend. D'abord verrouillé : iOS affiche l'invite d'XCTest (Touch ID / Face
-        // ID). Le déverrouiller la referme et le lancement en cours échoue : WDA est relancé sur l'iPhone ouvert, sans
-        // toucher à Réglages. Muet encore sur un iPhone ouvert : seulement là, Réglages › Développement, interrupteur
-        // de l'automatisation de l'IU (touché s'il est gris). Avant (2.1.21 à 2.1.25), Réglages à chaque fois, même
-        // interrupteur allumé : les iPhones y partaient en boucle (2026-12-14).
+        // WDA muet après 10 s : iOS demande le code pour XCTest (« Saisissez le code de l'iPhone pour XCTest »,
+        // Enable UI Automation), en feuille sans pavé visible quand le clavier HID est branché (Jade, 2026-12-14).
+        // 1) le code tapé au clavier HID dans cette feuille, rien touché à l'écran ; 2) toujours muet : déverrouillage
+        // (il referme la feuille) et WDA relancé ; 3) muet sur l'iPhone ouvert : Réglages › Développement,
+        // interrupteur de l'automatisation de l'IU touché s'il est gris. Avant (2.1.21 à 2.1.27), déverrouillage
+        // ou Réglages d'emblée : la feuille refermée sans réponse, les iPhones relançaient WDA en boucle.
         for tentative in 0..3 {
             journal(&format!("lancement de WDA : {bundle}"));
             let agi = AtomicBool::new(false);
             let surveille = async {
-                // 10 s pour voir l'invite d'XCTest d'un iPhone verrouillé ; ensuite, iPhone ouvert, WDA met souvent
-                // plus de 10 s à répondre : ouvrir Réglages à 10 s coupait un lancement qui allait réussir (Mathéo,
-                // 2026-12-14)
-                tokio::time::sleep(Duration::from_secs(if tentative == 0 { 10 } else { 30 })).await;
+                tokio::time::sleep(Duration::from_secs(if tentative < 2 { 10 } else { 30 })).await;
                 if self.wda.pret(Duration::from_secs(1)).await {
                     return std::future::pending::<bool>().await;
                 }
@@ -748,12 +746,35 @@ impl Session {
                     journal(&format!("doigt HID : {e:#}"));
                 }
                 self.code_au_depart.store(true, Ordering::Relaxed);
-                if tentative == 0 {
-                    if code_iphone().is_empty() {
-                        journal("WDA muet, iPhone sans doute verrouillé, et la ferme n'a pas son code");
-                        return false;
+                if tentative == 2 {
+                    journal("WDA toujours muet après le code, le déverrouillage et Réglages");
+                    return false;
+                }
+                let code = code_iphone();
+                if code.is_empty() {
+                    journal("WDA muet : iOS attend sans doute le code pour XCTest, que la ferme ne connaît pas");
+                    return false;
+                }
+                // pas deux codes en 10 s : des codes répétés finiraient par bloquer l'iPhone
+                let reste = self.dernier_code.lock().unwrap().map(|t| Duration::from_secs(10).saturating_sub(t.elapsed()));
+                if let Some(r) = reste.filter(|r| !r.is_zero()) {
+                    tokio::time::sleep(r + Duration::from_millis(200)).await;
+                }
+                if let Some(d) = self.doigt() {
+                    journal("WDA muet : code tapé dans l'invite d'XCTest");
+                    *self.dernier_code.lock().unwrap() = Some(Instant::now());
+                    if let Err(e) = d.envoyer(Ordre::Code(code)) {
+                        journal(&format!("code : {e:#}"));
                     }
-                    journal("WDA muet : déverrouillage (invite d'XCTest), puis WDA relancé");
+                    for _ in 0..15 {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        if self.wda.pret(Duration::from_secs(1)).await {
+                            return std::future::pending::<bool>().await;
+                        }
+                    }
+                }
+                if tentative == 0 {
+                    journal("WDA muet après le code : déverrouillage, puis WDA relancé");
                     if let Err(e) = self.bouton("deverrouiller").await {
                         journal(&format!("déverrouillage : {e:#}"));
                     }
