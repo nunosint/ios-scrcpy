@@ -420,7 +420,7 @@ async fn post(e: &Etat, chemin: &str, c: &Value, role: &str) -> Result<Response>
             Ok(json_rep(StatusCode::OK, json!({"ips": ips, "ips_cache": ips_cache})))
         }
         "/visible" => {
-            s.visible(c["visible"].as_bool().unwrap_or(true), c["page"].as_str().unwrap_or("").to_owned(), c["partie"].as_bool().unwrap_or(false))
+            s.visible(c["visible"].as_bool().unwrap_or(true), c["page"].as_str().unwrap_or("").to_owned(), c["partie"].as_bool().unwrap_or(false), c["apercu"].as_bool().unwrap_or(false))
                 .await;
             Ok(ok())
         }

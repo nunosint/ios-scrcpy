@@ -961,7 +961,15 @@ function post(url, corps) {
 // Chaque page dit si elle est vue, sous son propre nom : la cadence ne baisse que si AUCUNE page
 // n'est vue (une page cachée dans un autre onglet faisait tomber tout le monde à 2 images/s).
 const pageVue = Math.random().toString(36).slice(2);
-const direVue = () => post('/visible', { visible: !document.hidden, page: pageVue });
+// une carte de la flotte (aperçu) : cadence réduite tant qu'aucune page en grand ne regarde. Carte hors de la
+// fenêtre (l'app le dit, comme Octo qui met en veille les tuiles qu'on ne voit pas) : comptée comme cachée.
+let carteVue = true;
+const direVue = () => post('/visible', { visible: !document.hidden && carteVue, page: pageVue, apercu: new URLSearchParams(location.search).has('apercu') });
+addEventListener('message', (e) => {
+  if (!e.data || typeof e.data.scx_carte_vue !== 'boolean' || e.data.scx_carte_vue === carteVue) return;
+  carteVue = e.data.scx_carte_vue;
+  direVue();
+});
 document.addEventListener('visibilitychange', direVue);
 addEventListener('pageshow', e => { if (e.persisted) direVue(); });
 direVue();
