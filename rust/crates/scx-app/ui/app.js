@@ -2601,6 +2601,28 @@ setInterval(async () => {
     if (src) etat.vignettes[cle] = { ...(etat.vignettes[cle] || {}), src };
   }
 }, 4000);
+// Cartes hors de la fenêtre : leur page le sait et passe en vignette (~1 i/s), comme Octo met en veille le décodage
+// des tuiles qu'on ne voit pas. 19 cartes en direct à pleine cadence saturaient le Mac (2026-12-14).
+const carteVue = new WeakMap();
+const direCarteVue = (f) => { try { f.contentWindow?.postMessage({ scx_carte_vue: carteVue.get(f) !== false }, "*"); } catch (_) {} };
+const observateurCartes = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entrees) => {
+  for (const e of entrees) {
+    const vue = e.isIntersecting;
+    if (carteVue.get(e.target) === vue) continue;
+    carteVue.set(e.target, vue);
+    direCarteVue(e.target);
+  }
+}, { rootMargin: "200px" });
+const cartesSuivies = new WeakSet();
+setInterval(() => {
+  if (!observateurCartes) return;
+  for (const f of document.querySelectorAll(".tel iframe")) {
+    if (cartesSuivies.has(f)) continue;
+    cartesSuivies.add(f);
+    observateurCartes.observe(f);
+    f.addEventListener("load", () => direCarteVue(f)); // page rechargée : elle repart en « vue », on lui redit
+  }
+}, 1000);
 const depuisCadre = new WeakMap();
 setInterval(() => {
   const tv = etat.vue === "tel" ? trouverTel(etat.machine, etat.tel) : null;

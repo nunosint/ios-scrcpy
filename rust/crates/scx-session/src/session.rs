@@ -21,6 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Installation du raccourci en cours (une à la fois par session), et son dernier résultat (réussi, texte)
+/// Images par seconde quand seules des cartes de la flotte (aperçus) regardent l'iPhone : 20, la qualité « Moyenne »
+/// d'Octo, qui tient des dizaines de tuiles en direct.
+const IPS_CARTE: u32 = 20;
 static RACCOURCI_EN_COURS: AtomicBool = AtomicBool::new(false);
 static RACCOURCI_FIN: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::new(None);
 /// Profil Wi-Fi de la ferme en cours de pose, et le dernier résultat (réussi, texte)
@@ -184,8 +187,11 @@ pub struct Session {
     bouton_home: AtomicBool,
     wda_vu: Mutex<(Option<Instant>, bool)>,
     pub derniere_activite: Mutex<Option<Instant>>,
-    pages_vues: Mutex<HashMap<String, bool>>,
+    /// page → (vue, carte de la flotte)
+    pages_vues: Mutex<HashMap<String, (bool, bool)>>,
     pleine: AtomicBool,
+    /// seules des cartes de la flotte regardent : cadence réduite (IPS_CARTE)
+    cartes_seules: AtomicBool,
     runner: tokio::sync::Mutex<Option<idevice::services::dvt::xctest::WdaBridgedRunHandle>>,
     /// l'iPhone a coupé la connexion vidéo : WDA mort, la surveillance relance sans attendre
     pub wda_douteux: Arc<AtomicBool>,
@@ -602,9 +608,14 @@ impl Session {
         Occupe(&self.occupe)
     }
 
-    /// Les images par seconde à demander à WDA maintenant : pleine cadence si une page regarde, sinon vignette.
+    /// Les images par seconde à demander à WDA maintenant : pleine cadence si une page regarde, IPS_CARTE si
+    /// seules des cartes de la flotte regardent, sinon vignette.
     pub fn cadence_du_moment(&self) -> u32 {
-        if self.pleine.load(Ordering::Relaxed) { self.ips.load(Ordering::Relaxed) } else { self.ips_cache.load(Ordering::Relaxed) }
+        if !self.pleine.load(Ordering::Relaxed) {
+            return self.ips_cache.load(Ordering::Relaxed);
+        }
+        let ips = self.ips.load(Ordering::Relaxed);
+        if self.cartes_seules.load(Ordering::Relaxed) { ips.min(IPS_CARTE) } else { ips }
     }
 
     /// Écran éteint, d'après une capture CoreDevice (noire quand l'écran est éteint). None : pas de capture.
@@ -627,20 +638,27 @@ impl Session {
     }
 
     /// Une page devient visible ou cachée : pleine qualité si au moins une est vue, sinon vignette.
-    pub async fn visible(&self, oui: bool, page: String, partie: bool) {
-        let pleine = {
+    /// Une carte de la flotte seule (aperçu) : cadence réduite, 19 cartes à 60 i/s saturaient le Mac (2026-12-14).
+    pub async fn visible(&self, oui: bool, page: String, partie: bool, carte: bool) {
+        let (pleine, cartes) = {
             let mut p = self.pages_vues.lock().unwrap();
             if partie {
                 p.remove(&page);
             } else {
-                p.insert(page, oui);
+                p.insert(page, (oui, carte));
             }
-            p.is_empty() || p.values().any(|v| *v)
+            let vues: Vec<bool> = p.values().filter(|(v, _)| *v).map(|(_, c)| *c).collect();
+            (p.is_empty() || !vues.is_empty(), !vues.is_empty() && vues.iter().all(|c| *c))
         };
+        let avant_cartes = self.cartes_seules.swap(cartes, Ordering::Relaxed);
         if self.pleine.swap(pleine, Ordering::Relaxed) == pleine {
+            if pleine && avant_cartes != cartes && self.video_wda() {
+                journal(&format!("cadence : {} i/s ({})", self.cadence_du_moment(), if cartes { "cartes de la flotte seules" } else { "page en grand" }));
+                let _ = self.wda.reglages_video(self.cadence_du_moment(), self.o.qualite, self.echelle).await;
+            }
             return;
         }
-        journal(&if pleine { format!("page visible : pleine qualité ({} i/s)", self.ips.load(Ordering::Relaxed)) } else { format!("aucune page visible : vignette ({} i/s)", self.ips_cache.load(Ordering::Relaxed)) });
+        journal(&if pleine { format!("page visible : {} i/s", self.cadence_du_moment()) } else { format!("aucune page visible : vignette ({} i/s)", self.ips_cache.load(Ordering::Relaxed)) });
         if self.video_wda() {
             let ips = self.cadence_du_moment();
             let _ = self.wda.reglages_video(ips, self.o.qualite, self.echelle).await;
@@ -1709,6 +1727,7 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         derniere_activite: Mutex::new(None),
         pages_vues: Mutex::new(HashMap::new()),
         pleine: AtomicBool::new(true),
+        cartes_seules: AtomicBool::new(false),
         runner: tokio::sync::Mutex::new(None),
         wda_douteux: Arc::new(AtomicBool::new(false)),
         occupe: std::sync::atomic::AtomicU32::new(0),
