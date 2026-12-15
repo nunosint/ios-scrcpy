@@ -95,7 +95,7 @@ Pour brancher beaucoup d'iPhones sur un PC qui reste allumé :
      ```powershell
      Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd
      ```
-2. Dans l'app, clique sur **Ajouter un serveur**, choisis Linux ou Windows, et saisis l'adresse du PC, l'utilisateur et son mot de passe.
+2. Dans l'app, clique sur **Ajouter un serveur** et saisis l'adresse du PC, l'utilisateur et son mot de passe. L'app reconnaît Linux ou Windows toute seule.
 3. Clique sur **Tout installer**. Le mot de passe ne sert qu'une fois et n'est jamais gardé.
 
 Les iPhones branchés sur ce serveur apparaissent dans l'app comme les autres.

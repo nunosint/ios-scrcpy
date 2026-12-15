@@ -1874,24 +1874,16 @@ function etapeApple(o) {
   if ((o.apple || c.resultat) && !o.signature) h += `<div class="bandeau warn">${ic("cle")}<span>Il reste à créer le certificat de signature d'ios-scrcpy.</span><a class="voir" data-creer-certificat>Le créer</a></div>`;
   return h + `</div>`;
 }
-// Ajouter un serveur : une question, puis la suite selon la réponse. Un PC sous Linux : l'app y entre avec son
-// mot de passe (une fois) et installe tout elle-même, étape par étape, à l'écran (événement « installation_serveur »).
-const srv = () => (etat.srv ||= { choix: null, suivi: null });
-const CHOIX_SERVEUR = [
-  ["linux", "serveur", "Oui, un PC sous Linux", "L'app installe tout dessus"],
-  ["windows", "ecran", "Oui, un PC sous Windows", "Windows 10 ou 11 : l'app installe tout dessus"],
-  ["pret", "coche", "Oui, ios-scrcpy y tourne déjà", "Il suffit de l'ajouter"],
-  ["rien", "plus", "Non, pas encore", "On en prépare un ensemble"],
-];
+// Ajouter un serveur : son adresse suffit. L'app y entre (avec le mot de passe, la première fois), reconnaît Linux ou
+// Windows et si ios-scrcpy y tourne déjà, puis installe ce qui manque, à l'écran (événement « installation_serveur »).
+const srv = () => (etat.srv ||= { preparer: false, suivi: null, saisie: {} });
 // Le serveur SSH de Windows, à activer une fois sur le PC : la seule chose que l'app ne peut pas faire de loin
 const COMMANDE_SSH_WINDOWS = "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd";
 function assistantServeur() {
   const s = srv(), suivi = s.suivi;
   if (suivi) return suiviInstallation(suivi);
-  if (!s.choix) return `<div class="question-srv"><b>Tu as déjà un serveur pour brancher des iPhones ?</b><div class="choix-srv">${CHOIX_SERVEUR.map(([k, i, t, d]) => `<button data-choix-srv="${k}">${ic(i)}<span><b>${t}</b><small>${d}</small></span></button>`).join("")}</div></div>`;
-  const retour = `<button class="lien-retour" data-choix-srv="">${ic("chevron")}Changer de réponse</button>`;
-  if (s.choix === "pret") return retour + formulaireServeur();
-  if (s.choix === "rien") {
+  if (s.preparer) {
+    const retour = `<button class="lien-retour" data-preparer-srv="">${ic("chevron")}J'ai déjà un PC</button>`;
     const carte = (n, titre, texte, bouton = "") => `<div class="carte-prep"><span class="num">${n}</span><b>${titre}</b><p>${texte}</p>${bouton}</div>`;
     const os = s.os === "windows" ? "windows" : "linux";
     const bascule = `<div class="os-srv"><b>Quel système sur ce PC ?</b><div class="bascule-apple"><button data-os-srv="linux" class="${os === "linux" ? "actif" : ""}">Linux (conseillé)</button><button data-os-srv="windows" class="${os === "windows" ? "actif" : ""}">Windows</button></div></div>`;
@@ -1899,38 +1891,39 @@ function assistantServeur() {
       ${carte(1, "Un PC en Ethernet", "Windows 10 ou 11, 64 bits. Câble réseau vers ta box, hub USB alimenté pour les iPhones.")}
       ${carte(2, "Ouvrir l'accès à l'app", "Sur ce PC : clic droit sur Démarrer › Terminal (administrateur), puis colle cette commande. Elle active le serveur SSH de Windows.", `<div class="liens-prep"><button class="btn petit" data-copier="${esc(COMMANDE_SSH_WINDOWS)}">${ic("copier")}Copier la commande</button></div>`)}
       ${carte(3, "Son adresse et ton nom", "Au même endroit : <code>ipconfig</code> donne l'adresse IPv4, <code>whoami</code> ton nom d'utilisateur (après la barre).")}
-      </div><div class="pied-prep"><button class="btn bleu" data-choix-srv="windows">C'est prêt, on installe</button></div>`;
+      </div><div class="pied-prep"><button class="btn bleu" data-preparer-srv="">C'est prêt, on l'ajoute</button></div>`;
     return `${retour}${bascule}<div class="prep-srv">
       ${carte(1, "Un PC en Ethernet", "N'importe lequel, même ancien. Câble réseau vers ta box, hub USB alimenté pour les iPhones.")}
       ${carte(2, "Debian sur une clé USB", "Démarre le PC sur la clé. Garde tout par défaut, coche juste « serveur SSH ».", `<div class="liens-prep"><button class="btn petit" data-lien="https://www.debian.org/download">Debian</button><button class="btn petit" data-lien="https://etcher.balena.io">balenaEtcher</button></div>`)}
       ${carte(3, "Son adresse", "Sur le PC, tape <code>hostname -I</code> : le premier nombre.")}
-      </div><div class="pied-prep"><button class="btn bleu" data-choix-srv="linux">C'est prêt, on installe</button></div>`;
+      </div><div class="pied-prep"><button class="btn bleu" data-preparer-srv="">C'est prêt, on l'ajoute</button></div>`;
   }
-  const win = s.choix === "windows";
-  return `${retour}<form id="installation" class="form-serveur" data-systeme="${s.choix}"><div class="champs">
-    <div class="champ"><label>Adresse</label><input name="adresse" placeholder="192.168.1.20" required autocomplete="off" spellcheck="false"></div>
-    <div class="champ"><label>Utilisateur</label><input name="utilisateur" placeholder="${win ? "ton nom d'utilisateur Windows" : "celui créé avec Debian"}" required autocomplete="off" spellcheck="false"></div>
-    <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" placeholder="pour l'autoriser une fois" autocomplete="off"><small>${win ? "Celui de Windows, pas le code PIN. Jamais gardé" : "Jamais gardé : il sert à autoriser ce Mac"}</small></div>
-    <div class="champ"><label>Nom affiché</label><input name="nom" placeholder="serveur-1" required autocomplete="off"></div>
-  </div><div class="pied-form"><span class="muet">${ic("cadenas")}${win ? "Installe ios-scrcpy et le pilote USB d'Apple (sa licence est acceptée pour toi), puis lance la ferme à chaque démarrage." : "Ferme, allumage à distance, Tailscale : tout est installé et réglé."}</span><button class="btn bleu" type="submit">Tout installer</button></div></form>`;
+  const v = (k) => `name="${k}" value="${esc(s.saisie[k] || "")}"`;
+  return `<form id="installation" class="form-serveur"><div class="champs">
+    <div class="champ"><label>Adresse</label><input ${v("adresse")} placeholder="192.168.1.20" required autocomplete="off" spellcheck="false"><small>Ou son nom dans ~/.ssh/config</small></div>
+    <div class="champ"><label>Utilisateur</label><input ${v("utilisateur")} placeholder="ton nom sur ce PC" autocomplete="off" spellcheck="false"><small>Vide avec un nom de ~/.ssh/config</small></div>
+    <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" placeholder="la première fois seulement" autocomplete="off"><small>Jamais gardé. Windows : pas le code PIN</small></div>
+    <div class="champ"><label>Nom affiché</label><input ${v("nom")} placeholder="serveur-1" required autocomplete="off"><small>Le nom dans le menu de gauche</small></div>
+  </div><div class="pied-form"><span class="muet">${ic("cadenas")}Linux ou Windows, l'app le voit seule et installe ce qui manque. Sous Windows, cela comprend le pilote USB d'Apple (sa licence est acceptée pour toi).</span><button class="btn bleu" type="submit">Ajouter</button></div></form>
+  <button class="lien-retour apres-form" data-preparer-srv="1">Pas encore de PC ? On le prépare ensemble</button>`;
 }
 function suiviInstallation(x) {
   const fini = x.fini, rate = !!x.erreur;
   const etapes = (x.etapes || []).map((e) => `<li data-etat="${e.etat}"><span class="pastille">${e.etat === "fait" ? ic("coche") : e.etat === "erreur" ? ic("croix") : e.etat === "encours" ? ic("relance", "tourne") : ""}</span><div><b>${esc(e.titre)}</b>${e.detail ? `<small>${esc(e.detail)}</small>` : ""}</div></li>`).join("");
   const ts = x.tailscale_url ? `<div class="appel-ts">${ic("direct")}<div><b>Valide ce serveur sur Tailscale</b><small>Pour le joindre de partout. Connecte-toi, puis « Connect ».</small></div><button class="btn bleu" data-lien="${esc(x.tailscale_url)}">Ouvrir</button></div>` : "";
   const tete = fini ? `${ic("coche")}<b>${esc(x.nom)} est prêt</b><small>Branche un iPhone sur son hub : il entrera seul dans la ferme.</small>`
-    : rate ? `${ic("croix")}<b>Installation arrêtée</b><small>${esc(x.erreur)}</small>`
-    : `${ic("relance", "tourne")}<b>Installation de ${esc(x.nom)}</b><small>Tu peux faire autre chose : ça continue tout seul.</small>`;
+    : rate ? `${ic("croix")}<b>Ajout arrêté</b><small>${esc(x.erreur)}</small>`
+    : `${ic("relance", "tourne")}<b>Ajout de ${esc(x.nom)}</b><small>Tu peux faire autre chose : ça continue tout seul.</small>`;
   const pied = fini ? `<button class="btn" data-fin-install>Ajouter un autre serveur</button>` : rate ? `<button class="btn" data-fin-install>Revenir</button>` : "";
   return `<div class="suivi-install ${fini ? "ok" : rate ? "rate" : ""}"><div class="tete-install">${tete}</div>${ts}<ol>${etapes}</ol>${pied ? `<div class="pied-prep">${pied}</div>` : ""}</div>`;
 }
 tauri?.event?.listen("installation_serveur", (ev) => { srv().suivi = ev.payload; if (ev.payload?.fini) lireFlotte(); rendre(); });
 document.addEventListener("click", (e) => {
-  const c = e.target.closest("[data-choix-srv],[data-fin-install],[data-os-srv]");
+  const c = e.target.closest("[data-preparer-srv],[data-fin-install],[data-os-srv]");
   if (!c) return;
   if (c.dataset.osSrv) { srv().os = c.dataset.osSrv; return rendre(); }
-  if (c.dataset.finInstall !== undefined) { const rate = !!srv().suivi?.erreur; srv().suivi = null; if (!rate) srv().choix = null; }
-  else srv().choix = c.dataset.choixSrv || null;
+  if (c.dataset.finInstall !== undefined) { if (!srv().suivi?.erreur) srv().saisie = {}; srv().suivi = null; }
+  else srv().preparer = !!c.dataset.preparerSrv;
   rendre();
 });
 document.addEventListener("submit", async (e) => {
@@ -1938,9 +1931,10 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   const f = new FormData(e.target);
   const u = String(f.get("utilisateur")).trim(), a = String(f.get("adresse")).trim(), nom = String(f.get("nom")).trim();
+  srv().saisie = { utilisateur: u, adresse: a, nom }; // gardée si ça échoue (jamais le mot de passe)
   srv().suivi = { nom, etapes: [{ titre: "Connexion au serveur", etat: "encours", detail: "" }] };
   rendre();
-  try { await invoke("installer_serveur", { nom, hote: `${u}@${a}`, mdp: String(f.get("mdp") || ""), systeme: e.target.dataset.systeme }); lireFlotte(); lireOutils(); }
+  try { await invoke("installer_serveur", { nom, hote: u ? `${u}@${a}` : a, mdp: String(f.get("mdp") || "") }); lireFlotte(); lireOutils(); }
   catch (err) { const s = srv(); if (s.suivi && !s.suivi.erreur) s.suivi.erreur = String(err); rendre(); }
 }, true);
 function etapeServeurs() {
@@ -3860,6 +3854,7 @@ if (tauri && tauri.event) {
 }
 
 // ---------------------------------------------------------------- démarrage
+if (WINDOWS) invoke("menu_icone", { ouvrir: tr("Ouvrir ios-scrcpy"), quitter: tr("Quitter") }).catch(() => {});
 (async () => {
   // après ⌘R, la page d'avant passe avant la page demandée au lancement
   const [demandee, etapeDemandee] = localStorage.getItem("vueAvantRecharge") ? [] : (window.SCX_VUE || "").split(":");

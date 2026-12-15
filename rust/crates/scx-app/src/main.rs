@@ -15,6 +15,8 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 mod acces_site;
+#[cfg(windows)]
+mod icone;
 mod lectures;
 mod poste;
 mod raccourci;
@@ -610,16 +612,23 @@ async fn cle_ssh() -> Result<PathBuf, String> {
 }
 
 /// Autorise la clé de ce poste sur le serveur avec son mot de passe (une fois) : la clé publique passe par l'entrée de
-/// ssh, le mot de passe par SSH_ASKPASS (jamais écrit sur le disque, ni dans une commande).
-async fn autoriser_cle(hote: &str, mdp: &str, windows: bool) -> Result<(), String> {
+/// ssh. Le système est demandé d'abord : Linux et Windows ne rangent pas les clés au même endroit.
+async fn autoriser_cle(hote: &str, mdp: &str) -> Result<(), String> {
     let cle = std::fs::read_to_string(cle_ssh().await?.with_extension("pub")).map_err(|e| e.to_string())?;
-    let mut c = poste::cmd("ssh");
-    c.args(["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1", hote]);
-    c.arg(if windows {
+    let systeme = serveur_windows::systeme_lu(&avec_mdp(hote, mdp, serveur_windows::SONDE, "").await?).ok_or("le serveur ne dit pas s'il est sous Linux ou Windows")?;
+    let commande = if systeme == "windows" {
         serveur_windows::commande(serveur_windows::AUTORISER)
     } else {
         r#"umask 077; mkdir -p ~/.ssh; K=$(cat); F=~/.ssh/authorized_keys; touch $F; grep -qxF "$K" $F || { [ -z "$(tail -c1 $F)" ] || echo >> $F; echo "$K" >> $F; }"#.to_owned()
-    });
+    };
+    avec_mdp(hote, mdp, &commande, &format!("{}\n", cle.trim())).await.map(|_| ())
+}
+
+/// Lance une commande sur un serveur avec son mot de passe, donné par SSH_ASKPASS (jamais écrit sur le disque, ni dans
+/// une commande). Rend sa sortie.
+async fn avec_mdp(hote: &str, mdp: &str, commande: &str, entree: &str) -> Result<String, String> {
+    let mut c = poste::cmd("ssh");
+    c.args(["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1", hote, commande]);
     // ssh demande le mot de passe au programme de SSH_ASKPASS : un petit script, ou cette app sous Windows (poste::preparer)
     #[cfg(unix)]
     let aide = {
@@ -632,11 +641,11 @@ async fn autoriser_cle(hote: &str, mdp: &str, windows: bool) -> Result<(), Strin
     #[cfg(not(unix))]
     let aide = std::env::current_exe().map_err(|e| e.to_string())?;
     c.env("SSH_ASKPASS", &aide).env("SSH_ASKPASS_REQUIRE", "force").env("DISPLAY", ":0").env("SCX_ASKPASS", "1").env("SCX_MDP", mdp);
-    let fait = ssh_avec_entree(c, &format!("{}\n", cle.trim()), 40).await;
+    let fait = ssh_avec_entree(c, entree, 40).await;
     #[cfg(unix)]
     let _ = std::fs::remove_file(&aide);
     match fait? {
-        (true, _) => Ok(()),
+        (true, t) => Ok(t),
         (false, t) if t.contains("Permission denied") => Err("mot de passe ou utilisateur refusé".into()),
         (false, t) => Err(t.trim().lines().last().unwrap_or("échec").to_owned()),
     }
@@ -645,10 +654,9 @@ async fn autoriser_cle(hote: &str, mdp: &str, windows: bool) -> Result<(), Strin
 /// Ajoute un serveur et y installe tout ce qu'il faut, en racontant chaque étape à l'app (événement
 /// « installation_serveur ») : connexion, droits, paquets, usbmuxd, Rust, ferme, réveil, Tailscale.
 #[tauri::command]
-async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, nom: String, hote: String, mdp: String, systeme: Option<String>) -> Result<Value, String> {
-    let windows = systeme.as_deref() == Some("windows");
+async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, nom: String, hote: String, mdp: String) -> Result<Value, String> {
     let (nom, hote) = (nom.trim().to_owned(), hote.trim().to_owned());
-    if nom.is_empty() || hote.is_empty() || hote.starts_with('-') || hote.rsplit('@').next().is_some_and(|a| a.is_empty() || a.contains(char::is_whitespace)) || (!windows && hote.contains(char::is_whitespace)) {
+    if nom.is_empty() || hote.is_empty() || hote.starts_with('-') || hote.rsplit('@').next().is_some_and(|a| a.is_empty() || a.contains(char::is_whitespace)) {
         return Err("nom et adresse requis".into()); // un nom d'utilisateur Windows peut contenir des espaces
     }
     if nom == "Ce Mac" || lire_machines().iter().any(|m| m.nom == nom) {
@@ -668,25 +676,25 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
         let adresse = adresse_ssh(&hote).await;
         let ouvert = port_ssh_ouvert(&adresse).await || tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect((adresse.as_str(), 22))).await.is_ok_and(|r| r.is_ok());
         if !ouvert {
-            return Err(s.echec(&app, format!("Rien ne répond à l'adresse {adresse} : vérifie qu'il est allumé, branché à ta box, et que {}", if windows { "le serveur OpenSSH y est activé" } else { "« serveur SSH » était coché en installant Debian" })));
+            return Err(s.echec(&app, format!("Rien ne répond à l'adresse {adresse} : vérifie qu'il est allumé, branché à ta box, et que son serveur SSH est activé")));
         }
         if mdp.is_empty() {
             return Err(s.echec(&app, "Ce Mac n'est pas encore autorisé sur le serveur : donne son mot de passe".into()));
         }
         s.detail(&app, "autorisation de ce Mac (clé SSH)");
-        if let Err(e) = autoriser_cle(&hote, &mdp, windows).await {
+        if let Err(e) = autoriser_cle(&hote, &mdp).await {
             return Err(s.echec(&app, format!("Connexion impossible : {e}")));
         }
         if !essai(hote.clone()).await {
             return Err(s.echec(&app, "Connexion impossible après l'autorisation".into()));
         }
     }
-    // le choix fait dans l'app et le vrai système doivent aller ensemble : les commandes ne sont pas les mêmes
-    match serveur_windows::systeme(&hote).await {
-        Some("windows") if !windows => return Err(s.echec(&app, "Ce serveur est sous Windows : reviens et choisis Windows".into())),
-        Some("linux") if windows => return Err(s.echec(&app, "Ce serveur est sous Linux : reviens et choisis Linux".into())),
-        _ => {}
-    }
+    // Linux ou Windows : les commandes ne sont pas les mêmes
+    let Some(systeme) = serveur_windows::systeme(&hote).await else {
+        return Err(s.echec(&app, "Le serveur ne dit pas s'il est sous Linux ou Windows : réessaie".into()));
+    };
+    let windows = systeme == "windows";
+    s.detail(&app, if windows { "Windows détecté" } else { "Linux détecté" });
     let m = Machine { nom: nom.clone(), hote: hote.clone(), port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None, systeme: if windows { "windows".into() } else { String::new() } };
 
     // déjà une ferme : rien à installer
@@ -694,6 +702,9 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
     if deja && windows {
         // la ferme de l'app ouverte sur ce PC ne compte pas : elle s'arrête avec l'app
         deja = serveur_windows::executer(&m, "if(Test-Path \"$env:USERPROFILE\\ios-ferme\\service\"){'oui'}", 20).await.is_ok_and(|t| t == "oui");
+    }
+    if deja {
+        s.detail(&app, "ios-scrcpy y tourne déjà : rien à installer");
     }
     if !deja && windows {
         let fait = serveur_windows::installer(&hote, |l| match l.strip_prefix("== ") {
@@ -706,6 +717,9 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
         }
         s.finir_etape(&app);
     } else if !deja {
+        if tokio::time::timeout(Duration::from_secs(15), ssh(&hote).arg("uname -s").output()).await.is_ok_and(|r| r.is_ok_and(|o| o.stdout.starts_with(b"Darwin"))) {
+            return Err(s.echec(&app, "C'est un Mac : ouvre l'app ios-scrcpy dessus pour lancer sa ferme, puis ajoute-le".into()));
+        }
         // 2. droits : sudo sans mot de passe le temps de l'installation (retiré à la fin)
         s.commencer(&app, "Droits d'installation");
         let sans_mdp = matches!(tokio::time::timeout(Duration::from_secs(15), ssh(&hote).arg("sudo -n true").output()).await, Ok(Ok(ref o)) if o.status.success());
@@ -2011,6 +2025,15 @@ async fn definir_code(machine: String, fichier: String, code: String) -> Result<
     Ok(())
 }
 
+/// Textes du menu de l'icône près de l'heure (Windows), dans la langue de l'app.
+#[tauri::command]
+fn menu_icone(app: tauri::AppHandle, ouvrir: String, quitter: String) -> Result<(), String> {
+    #[cfg(windows)]
+    icone::textes(&app, &ouvrir, &quitter).map_err(|e| e.to_string())?;
+    let _ = (app, ouvrir, quitter);
+    Ok(())
+}
+
 #[tauri::command]
 fn serveurs() -> Vec<Machine> {
     lire_machines()
@@ -2257,8 +2280,10 @@ fn main() {
     }
     let _ = rustls::crypto::ring::default_provider().install_default();
     fermer_tunnels_orphelins();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+    let app = tauri::Builder::default();
+    #[cfg(windows)]
+    let app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| icone::montrer(app)));
+    app.plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Etat::default())
@@ -2279,8 +2304,10 @@ fn main() {
             let fenetre = fenetre.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
             // barre de titre de Windows : sombre, comme l'app
             #[cfg(windows)]
-            let fenetre = fenetre.theme(Some(tauri::Theme::Dark));
+            let fenetre = fenetre.theme(Some(tauri::Theme::Dark)).skip_taskbar(true);
             fenetre.build()?;
+            #[cfg(windows)]
+            icone::poser(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
@@ -2288,7 +2315,7 @@ fn main() {
             configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
-            ecran_placer, ecran_fermer, ecran_message
+            ecran_placer, ecran_fermer, ecran_message, menu_icone
         ])
         .build(tauri::generate_context!())
         .expect("scx-app n'a pas pu démarrer")
@@ -2327,6 +2354,16 @@ mod essais {
     }
 
     use super::*;
+
+    /// Le système est demandé avant de ranger la clé ; un refus du mot de passe se dit clairement. Avec un faux ssh :
+    /// PATH=DOSSIER_DU_FAUX:$PATH cargo test -p scx-app autoriser_par_mot_de_passe -- --ignored
+    #[tokio::test]
+    #[ignore = "demande un faux ssh dans le PATH"]
+    async fn autoriser_par_mot_de_passe() {
+        assert_eq!(autoriser_cle("moi@linux", "bon").await, Ok(()));
+        assert_eq!(autoriser_cle("mon nom@windows", "bon").await, Ok(()));
+        assert_eq!(autoriser_cle("moi@linux", "faux").await, Err("mot de passe ou utilisateur refusé".into()));
+    }
 
     #[test]
     fn wda_ancien_jamais_par_dessus_le_nouveau() {

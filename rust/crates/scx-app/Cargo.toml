@@ -31,6 +31,11 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tokio.workspace = true
 
+# l'app dans les petites icônes près de l'heure ; relancée, elle rouvre celle qui tourne déjà
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+
 # coins arrondis de la vue séparée de l'écran (calque de la WKWebView)
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
