@@ -1005,6 +1005,24 @@ async fn repos_verrouille_ce_que_la_ferme_n_a_pas_ouvert() {
     assert_eq!(s.boutons().len(), une + 1);
 }
 
+/// Tenu en main : jamais verrouillé sous les doigts, puis verrouillé 5 min après le dernier toucher.
+#[tokio::test]
+async fn repos_iphone_tenu_en_main() {
+    let banc = Banc::nouveau("repos-main");
+    let (chef, t, s) = chef_ecran(&banc).await;
+    let usage = |secondes| t.etat.lock().unwrap().dernier_usage = il_y_a(secondes);
+    usage(600);
+    t.suivre_usage(&chef, &json!({"inactif": 600, "main": 3})).await;
+    t.suivre_usage(&chef, &json!({"inactif": 840, "main": 240})).await;
+    assert!(s.boutons().is_empty(), "lu sans toucher depuis 4 min : encore ouvert");
+    t.suivre_usage(&chef, &json!({"inactif": 900, "main": 300})).await;
+    assert_eq!(s.boutons(), [VERROUILLER]);
+    // repris en main après un verrouillage : pris en compte aussi
+    t.suivre_usage(&chef, &json!({"main": 2})).await;
+    assert!(t.etat.lock().unwrap().a_verrouiller);
+    assert_eq!(s.boutons().len(), 1);
+}
+
 /// Écran resté allumé (la session répond une erreur) : réessayé après le même délai, puis abandonné.
 #[tokio::test]
 async fn repos_verrouillage_rate_reessaye() {

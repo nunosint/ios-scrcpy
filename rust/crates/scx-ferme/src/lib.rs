@@ -2033,6 +2033,12 @@ impl Telephone {
                 e.a_verrouiller = true;
                 e.verrous_rates = 0;
             }
+            // tenu en main (contact sur l'écran physique, vu par la session) : on peut lire sans toucher, plus de marge
+            if s.get("main").and_then(|v| v.as_u64()).is_some_and(|m| m < MAIN.as_secs()) {
+                e.a_verrouiller = true;
+                e.verrous_rates = 0;
+                return;
+            }
             if garder || repos.is_zero() || !(e.deverrouille || e.a_verrouiller) || maintenant.saturating_duration_since(e.dernier_usage) < repos {
                 return;
             }
@@ -2598,6 +2604,9 @@ impl Telephone {
         }
     }
 }
+
+/// Utilisé à la main : pas de verrouillage au repos avant ce temps sans toucher l'écran.
+const MAIN: Duration = Duration::from_secs(300);
 
 /// Essais de verrouillage au repos avant d'abandonner jusqu'au prochain usage (écran qui ne s'éteint jamais).
 const VERROUS_RATES_MAX: u32 = 5;
