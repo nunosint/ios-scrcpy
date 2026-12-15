@@ -254,7 +254,8 @@ function rendreNav() {
   const lien = (attrs, actif, icone, texte, n, alerte) =>
     `<a ${attrs} title="${esc(texte)}" class="${actif ? "actif" : ""}">${icone}<span>${esc(texte)}</span>${n !== undefined ? `<span class="n ${alerte ? "alerte" : ""}">${n}</span>` : ""}</a>`;
   const plusieurs = new Set(tels.map((t) => t.machine)).size > 1;
-  let h = `<div class="marque">ios-scrcpy</div><h6>Vue</h6>`;
+  let h = `<div class="marque">ios-scrcpy</div>`;
+  h += lien(`data-palette`, false, ic("loupe"), "Ouvrir un iPhone", TOUCHE_PALETTE) + `<h6>Vue</h6>`;
   h += `<div class="ligne-nav">${lien(`data-vue="flotte"`, etat.vue === "flotte" && !etat.machine, ic("grille"), "Toute la flotte", tels.length)}${fleche("flotte")}</div>` + listeNav("flotte", tels, plusieurs);
   const pannesNav = tels.filter((t) => ton(t) === "bad").length;
   h += lien(`data-vue="traiter"`, etat.vue === "traiter", ic("suivi"), "Suivi", aTraiter || undefined, pannesNav > 0);
@@ -404,6 +405,90 @@ document.addEventListener("click", (e) => {
   } else if (e.target.closest("[data-chercher-partout]")) aller("flotte");
 });
 ETROIT.addEventListener?.("change", () => appliquerRecherche());
+
+// ---------------------------------------------------------------- ⌘K : ouvrir un iPhone au clavier
+const SUR_MAC = /Mac|iPhone|iPad/.test(navigator.platform || "");
+const TOUCHE_PALETTE = SUR_MAC ? "⌘K" : "Ctrl K";
+// Les derniers iPhones ouverts d'abord quand rien n'est tapé (⌘K puis Entrée : retour au précédent)
+const recents = () => { try { const r = JSON.parse(localStorage.getItem("recents") || "[]"); return Array.isArray(r) ? r : []; } catch (_) { return []; } };
+const noterRecent = (cle) => localStorage.setItem("recents", JSON.stringify([cle, ...recents().filter((x) => x !== cle)].slice(0, 12)));
+function listePalette(texte) {
+  const mots = simple(texte).split(/\s+/).filter(Boolean), q = mots.join(" ");
+  const r = recents(), ici = etat.vue === "tel" ? etat.machine + "/" + etat.tel : "";
+  // le nom qui commence par la saisie, puis un mot du nom, puis le nom qui la contient, puis le reste (modèle, serveur…)
+  const rang = (t) => { const n = simple(t.nom); return n.startsWith(q) ? 0 : n.split(/[\s\-_.]+/).some((x) => x.startsWith(q)) ? 1 : n.includes(q) ? 2 : 3; };
+  const ordre = (t) => { const c = t.machine + "/" + t.nom, i = r.indexOf(c); return c === ici ? 1000 : i < 0 ? 100 : i; };
+  return telephones().filter((t) => correspond(t, mots)).map((t) => ({ t, r: q ? rang(t) : 0, o: ordre(t) }))
+    .sort((a, b) => a.r - b.r || a.o - b.o || a.t.nom.localeCompare(b.t.nom, "fr", { numeric: true })).map((x) => x.t);
+}
+let palette = null; // { fond, choix, avant }
+function fermerPalette() {
+  if (!palette) return;
+  const { fond, avant } = palette;
+  palette = null;
+  fond.remove();
+  if (avant?.isConnected) avant.focus?.();
+}
+function peindrePalette() {
+  const { fond } = palette, tels = (palette.tels = listePalette(fond.querySelector("input").value));
+  palette.choix = Math.max(0, Math.min(palette.choix, tels.length - 1));
+  const liste = fond.querySelector(".liste-palette");
+  liste.innerHTML = tels.map((t, i) => `<a role="option" id="palette-${i}" data-i="${i}" aria-selected="${i === palette.choix}"><i class="pt ${ton(t)}"></i><b>${esc(t.nom)}</b><small>${esc([modele((t.mesures || {}).modele), t.machine].filter(Boolean).join(" · "))}</small></a>`).join("")
+    || `<p class="vide-palette">${etat.lu ? "Aucun iPhone trouvé" : "Connexion aux machines…"}</p>`;
+  choisirPalette(palette.choix);
+}
+function choisirPalette(i) {
+  palette.choix = i;
+  const champ = palette.fond.querySelector("input");
+  palette.fond.querySelectorAll("[data-i]").forEach((a) => a.setAttribute("aria-selected", String(+a.dataset.i === i)));
+  const a = palette.fond.querySelector(`[data-i="${i}"]`);
+  if (a) { champ.setAttribute("aria-activedescendant", a.id); a.scrollIntoView({ block: "nearest" }); } else champ.removeAttribute("aria-activedescendant");
+}
+function ouvrirDePalette(i) {
+  const t = palette?.tels[i];
+  if (!t) return;
+  palette.avant = null; // le clavier ira au nouvel iPhone
+  fermerPalette();
+  if (etat.vue !== "tel" || etat.machine !== t.machine || etat.tel !== t.nom) aller("tel", { machine: t.machine, tel: t.nom });
+}
+function ouvrirPalette() {
+  if (palette) return fermerPalette();
+  if (document.querySelector(".modale-fond, .modale-2fa")) return; // une question attend déjà une réponse
+  fermerMenu();
+  const fond = document.createElement("div");
+  fond.className = "fond-palette";
+  fond.innerHTML = `<div class="palette" role="dialog" aria-modal="true" aria-label="Ouvrir un iPhone"><div class="champ-palette">${ic("loupe")}<input type="text" placeholder="Ouvrir un iPhone" aria-label="Ouvrir un iPhone" role="combobox" aria-expanded="true" aria-controls="liste-palette" enterkeyhint="go" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></div><div class="liste-palette" id="liste-palette" role="listbox" aria-label="iPhones"></div></div>`;
+  const actif = document.activeElement;
+  palette = { fond, choix: 0, tels: [], avant: actif && actif !== document.body ? actif : null };
+  document.body.appendChild(fond);
+  const champ = fond.querySelector("input"), liste = fond.querySelector(".liste-palette");
+  champ.addEventListener("input", () => { palette.choix = 0; peindrePalette(); liste.scrollTop = 0; });
+  fond.addEventListener("keydown", (e) => {
+    if (e.isComposing || !palette) return;
+    const n = palette.tels.length, pas = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (pas) { e.preventDefault(); if (n) choisirPalette((palette.choix + pas + n) % n); }
+    else if (e.key === "Enter") { e.preventDefault(); ouvrirDePalette(palette.choix); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fermerPalette(); }
+    else if (e.key === "Tab") e.preventDefault(); // le clavier reste dans la recherche
+  });
+  // la souris ne choisit que si elle bouge : la liste qui défile dessous ne change pas le choix du clavier
+  liste.addEventListener("mousemove", (e) => { const a = e.target.closest("[data-i]"); if (a && +a.dataset.i !== palette?.choix) choisirPalette(+a.dataset.i); });
+  fond.addEventListener("mousedown", (e) => { if (e.target === fond) { e.preventDefault(); fermerPalette(); } else if (e.target !== champ) e.preventDefault(); });
+  fond.addEventListener("click", (e) => { const a = e.target.closest("[data-i]"); if (a) { e.stopPropagation(); ouvrirDePalette(+a.dataset.i); } });
+  peindrePalette();
+  champ.focus();
+}
+// ⌘K tapé dans l'écran d'un iPhone : sa page le dit à l'app, qui reprend d'abord le clavier
+function paletteDepuisEcran(vue) {
+  if (vue) invoke("clavier_app").catch(() => {}).then(() => palette?.fond.querySelector("input").focus());
+  ouvrirPalette();
+}
+document.addEventListener("keydown", (e) => {
+  if (!(SUR_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "k") return;
+  e.preventDefault(); e.stopPropagation();
+  if (!e.repeat) ouvrirPalette();
+}, true);
+document.addEventListener("click", (e) => { if (e.target.closest("[data-palette]")) ouvrirPalette(); });
 
 // ---------------------------------------------------------------- flotte
 function tuiles(tels) {
@@ -2447,6 +2532,7 @@ function aller(vue, extra = {}) {
   if (vue === "apple") lireApple(true);
   if (vue === "assistant") lireOutils();
   if (vue === "tel") {
+    noterRecent(etat.machine + "/" + etat.tel);
     lireInfos(); ouvrirDirect();
     const k = "m:" + etat.machine;
     if (navAuto && navAuto !== k) { deplies.delete(navAuto); navAuto = null; }
@@ -2791,6 +2877,7 @@ setInterval(() => {
 }, 1000);
 window.addEventListener("message", (e) => {
   if (!e.data) return;
+  if (e.data.scx_palette) return paletteDepuisEcran(false);
   const carte = [...document.querySelectorAll(".tel iframe")].find((f) => f.contentWindow === e.source)?.closest(".tel");
   if (carte) {
     if (e.data.scx_flux) trace("flux " + e.data.scx_flux + " " + carte.dataset.tel);
@@ -2894,6 +2981,7 @@ if (VUE_SEPAREE) {
 // Messages de l'écran de la fiche : de son iframe (source = sa fenêtre) ou de la vue séparée (source = "vue")
 function messageFiche(d, source) {
   if (!d) return;
+  if (d.scx_palette) return paletteDepuisEcran(source === "vue");
   if (d.scx_image) {
     // vue séparée : le cliché part quand elle se montre (placerVueEcran)
     if (source === "vue") { vueEcran.image = true; return; }
