@@ -8,6 +8,7 @@
 //! une WKWebView montre l'interface (ui/), et l'état de l'iPhone est relu toutes les 2 s. Elle est retirée quand
 //! l'app passe en arrière-plan : WDA, qui travaille l'app en arrière-plan, ne porte pas de page web.
 
+use crate::acces;
 use crate::etat::{self, Charge, Etat, Pilotage};
 use crate::machines;
 use crate::vue::{self, Page};
@@ -218,6 +219,21 @@ fn recevoir(mtm: MainThreadMarker, texte: &str) {
             }
         }
     }
+    if v["action"].as_str() == Some("tout-autoriser") && !acces::en_cours() {
+        acces::tout_demander();
+        let tic = RcBlock::new(|t: NonNull<NSTimer>| {
+            acces::avancer();
+            if !acces::en_cours() {
+                // SAFETY : la minuterie est valide pendant son propre appel.
+                unsafe { t.as_ref() }.invalidate();
+            }
+            if let Some(mtm) = MainThreadMarker::new() {
+                rafraichir(mtm);
+            }
+        });
+        // SAFETY : minuterie sur la boucle principale, bloc gardé par elle.
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.5, true, &tic) };
+    }
     rafraichir(mtm);
 }
 
@@ -274,6 +290,7 @@ fn montrer(mtm: MainThreadMarker, scene: &UIWindowScene) {
 }
 
 fn cacher() {
+    acces::arreter();
     let ancien = ECRAN.with(|e| e.borrow_mut().take());
     if let Some(e) = ancien {
         e.minuterie.invalidate();
@@ -346,5 +363,7 @@ fn lire_etat(mtm: MainThreadMarker) -> Etat {
         machines: machines::fichier().map(|f| machines::lire(&f)).unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION").into(),
         identifiant: objc2_foundation::NSBundle::mainBundle().bundleIdentifier().map(|i| i.to_string()).unwrap_or_default(),
+        acces: if PAGE.with(|p| p.get()) == Page::Reglages { acces::lire() } else { Vec::new() },
+        acces_en_cours: acces::en_cours(),
     }
 }

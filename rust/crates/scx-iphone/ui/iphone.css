@@ -37,3 +37,9 @@ nav a:active { background: #1f1f23; }
 .lignes > div > span:first-child { white-space: nowrap; }
 .lignes .d { overflow-wrap: anywhere; }
 .lignes > div > b { white-space: nowrap; }
+/* une ferme : son nom, et le détail dessous (un nom long se coupe, il ne pousse rien hors de l'écran) */
+.lignes > .ferme > div { flex: 1; min-width: 0; }
+.ferme b, .ferme small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ferme small { margin-top: 2px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ferme .pilote { color: var(--ok); font-weight: 600; }
+.panneau .btn.carre { margin-top: 12px; width: 100%; }

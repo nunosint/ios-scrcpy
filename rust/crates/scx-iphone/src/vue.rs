@@ -285,14 +285,15 @@ fn page_machines(e: &Etat, maintenant: u64) -> String {
     let mut l = String::new();
     for m in &e.machines {
         let active = pilote == Some(m.nom.as_str());
-        let etat = if active { pastille("ok", "Pilote cet iPhone") } else { String::new() };
         let detail = [
+            active.then(|| r#"<span class="pilote">Pilote cet iPhone</span>"#.to_string()),
             (!m.version.is_empty()).then(|| esc(&format!("scx {}", m.version))),
-            Some(format!("<span>{}</span>", esc(&il_y_a(m.derniere, maintenant)))),
+            (!active).then(|| format!("<span>{}</span>", esc(&il_y_a(m.derniere, maintenant)))),
         ];
         let detail: Vec<String> = detail.into_iter().flatten().collect();
+        // le nom d'une machine peut être long : le détail va dessous, jamais à côté
         l += &format!(
-            r#"<div><span class="pt {}"></span><b>{}</b>{etat}<span class="d">{}</span></div>"#,
+            r#"<div class="ferme"><span class="pt {}"></span><div><b>{}</b><small>{}</small></div></div>"#,
             if active { "ok" } else { "" },
             esc(&m.nom),
             detail.join(" · ")
@@ -315,6 +316,39 @@ fn page_machines(e: &Etat, maintenant: u64) -> String {
     h
 }
 
+/// Les autorisations d'iOS : leur état, et « Tout autoriser » tant qu'il en reste à demander.
+fn panneau_acces(e: &Etat) -> String {
+    use crate::etat::EtatAcces::*;
+    if e.acces.is_empty() {
+        return String::new();
+    }
+    let mut l = String::new();
+    for a in &e.acces {
+        let (ton, texte) = match a.etat {
+            Autorise => ("ok", "Autorisé"),
+            Limite => ("warn", "Limité"),
+            Refuse => ("bad", "Refusé"),
+            Demande => ("neutre", "Demandé"),
+            ADemander | Absent => ("neutre", "À demander"),
+        };
+        l += &format!(r#"<div><span>{}</span><span class="d">{}</span></div>"#, esc(&a.nom), pastille(ton, texte));
+    }
+    let combien = |v| e.acces.iter().filter(|a| a.etat == v).count();
+    let bouton = if e.acces_en_cours {
+        r#"<p class="muet">Réponds aux questions de l'iPhone, l'une après l'autre.</p>"#.to_string()
+    } else if combien(ADemander) > 0 {
+        format!(r#"<button type="button" class="btn bleu carre" data-action="tout-autoriser">{}<span>Tout autoriser</span></button>"#, ic("bouclier"))
+    } else {
+        String::new()
+    };
+    let refus = if combien(Refuse) > 0 {
+        r#"<p class="muet">Un accès refusé se change dans les Réglages de l'iPhone.</p>"#
+    } else {
+        ""
+    };
+    panneau("bouclier", "Accès de l'app", &format!("{} / {}", combien(Autorise), e.acces.len()), &format!(r#"<div class="lignes">{l}</div>{refus}{bouton}"#))
+}
+
 fn page_reglages(e: &Etat) -> String {
     let mut h = entete("Réglages", &format!("<span>ios-scrcpy {}</span>", esc(&e.version)));
     let choix = [("auto", "Automatique"), ("fr", "Français"), ("en", "English")];
@@ -328,6 +362,7 @@ fn page_reglages(e: &Etat) -> String {
         "",
         &format!(r#"<p class="muet">La langue de l'app. Automatique : celle de l'iPhone.</p><div class="choix-langue">{boutons}</div>"#),
     );
+    h += &panneau_acces(e);
     let mut l = String::new();
     l += &ligne("Version", &esc(&e.version));
     if !e.identifiant.is_empty() {
@@ -398,7 +433,7 @@ pub fn rendre(e: &Etat, page: Page, maintenant: u64) -> Rendu {
 
 /// Un iPhone d'exemple (essais et aperçu) : piloté par octogw, Wi-Fi et VPN.
 pub fn exemple(maintenant: u64) -> Etat {
-    use crate::etat::Pilotage;
+    use crate::etat::{Acces, EtatAcces, Pilotage};
     let mut machines = Vec::new();
     crate::machines::noter(&mut machines, Some("octo-gw2"), Some("2.1.5"), maintenant - 3 * 86_400);
     crate::machines::noter(&mut machines, Some("octogw"), Some("2.1.7"), maintenant - 240);
@@ -424,6 +459,10 @@ pub fn exemple(maintenant: u64) -> Etat {
         machines,
         version: env!("CARGO_PKG_VERSION").into(),
         identifiant: "com.nunosint.iphonecontrol.wda.xctrunner".into(),
+        acces: [("Photos", EtatAcces::Autorise), ("Micro", EtatAcces::Refuse), ("Réseau local", EtatAcces::Demande), ("Contacts", EtatAcces::ADemander)]
+            .map(|(n, etat)| Acces { nom: n.into(), etat })
+            .into(),
+        acces_en_cours: false,
     }
 }
 
@@ -483,9 +522,16 @@ mod essais {
         assert!(r.page.contains("47,2 <span>Go</span> <span>libres sur</span> 238 <span>Go</span>"), "{}", r.page);
         assert!(r.page.contains("3 <span>j</span> 5 <span>h</span>"));
         let m = rendre(&e, Page::Machines, T);
-        assert!(m.page.contains(r#"<span class="pt ok"></span><b>octogw</b><span class="pastille ok">Pilote cet iPhone</span>"#), "{}", m.page);
+        assert!(m.page.contains(r#"<span class="pt ok"></span><div><b>octogw</b><small><span class="pilote">Pilote cet iPhone</span> · scx 2.1.7</small></div>"#), "{}", m.page);
         assert!(m.page.contains("scx 2.1.5 · <span>il y a 3 j</span>"));
         assert!(m.nav.contains(r#"<span class="pt ok"></span><span>octogw</span>"#) && m.nav.contains("<span>octo-gw2</span>"));
+        let mut g = e.clone();
+        let r = rendre(&g, Page::Reglages, T).page;
+        assert!(r.contains("Tout autoriser") && r.contains("1 / 4") && r.contains("Un accès refusé se change"), "{r}");
+        g.acces_en_cours = true;
+        assert!(!rendre(&g, Page::Reglages, T).page.contains("Tout autoriser"));
+        g.acces.clear();
+        assert!(!rendre(&g, Page::Reglages, T).page.contains("Accès de l"));
         let n = rendre(&e, Page::Reseau, T);
         assert!(n.page.contains("<span>Wi-Fi</span> · <span>VPN actif</span>") && n.page.contains("192.168.1.42") && n.page.contains("VPN"));
     }

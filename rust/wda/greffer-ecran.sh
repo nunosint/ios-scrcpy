@@ -62,6 +62,14 @@ rm -rf "$IC"
 # sans écran de lancement déclaré, iOS ouvre l'app en mode compatibilité (petit cadre au milieu de l'écran)
 /usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$APP/Info.plist" >/dev/null 2>&1 || /usr/libexec/PlistBuddy -c 'Add :UILaunchScreen dict' "$APP/Info.plist"
 
+# les questions d'autorisation d'iOS, en clair (Xcode y met un texte anglais sur les tests) ; les deux « FullAccess »
+# manquent au runner, et sans elles iOS 17+ refuse l'accès complet aux calendriers et aux rappels
+for cle in NSAppleMusic NSBluetoothAlways NSCalendars NSCalendarsFullAccess NSCamera NSContacts NSLocalNetwork \
+  NSLocationAlwaysAndWhenInUse NSLocationWhenInUse NSMicrophone NSMotion NSPhotoLibrary NSReminders NSRemindersFullAccess \
+  NSSpeechRecognition NSUserTracking; do
+  plutil -replace "${cle}UsageDescription" -string "ios-scrcpy pilote cet iPhone depuis ta ferme." "$APP/Info.plist"
+done
+
 # le runner sans signature (celle d'Xcode, ou la signature du lieur dans le simulateur), puis la greffe
 codesign --remove-signature "$EXE" 2>/dev/null || true
 "$GREFFER" "$EXE" "$CHEMIN"

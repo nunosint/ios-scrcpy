@@ -13,4 +13,6 @@ pub mod relais;
 pub mod vue;
 
 #[cfg(target_os = "ios")]
+mod acces;
+#[cfg(target_os = "ios")]
 mod ios;
