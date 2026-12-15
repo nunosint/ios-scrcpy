@@ -1227,6 +1227,14 @@ fn ferme_locale_etat_sync() -> Value {
 async fn ferme_locale(activer: bool) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || ferme_locale_sync(activer)).await.map_err(|e| e.to_string())?
 }
+/// `source` a été modifié après `cible`, ou `cible` n'existe pas.
+fn plus_recent(source: &std::path::Path, cible: &std::path::Path) -> bool {
+    let date = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (date(source), date(cible)) {
+        (Some(s), Some(c)) => s > c,
+        (s, _) => s.is_some(),
+    }
+}
 fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
     let dossier = maison().join("ios-ferme");
     let plist = plist_local();
@@ -1271,8 +1279,11 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
     // et la ferme restait bloquée derrière cette question
     let ipa = maison().join(".local/share/scx/wda.ipa");
     if let Ok(source) = std::fs::canonicalize(maison().join(".config/ios-scrcpy/wda.ipa")) {
-        let _ = std::fs::create_dir_all(ipa.parent().unwrap());
-        let _ = std::fs::copy(&source, &ipa);
+        // jamais un ancien par-dessus celui que la ferme a signé depuis
+        if plus_recent(&source, &ipa) {
+            let _ = std::fs::create_dir_all(ipa.parent().unwrap());
+            let _ = std::fs::copy(&source, &ipa);
+        }
     } else if !ipa.is_file()
         && let Some(livre) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/wda.ipa")))
         && livre.is_file()
@@ -2148,6 +2159,22 @@ mod essais {
     }
 
     use super::*;
+
+    #[test]
+    fn wda_ancien_jamais_par_dessus_le_nouveau() {
+        let d = std::env::temp_dir().join(format!("scx-essai-wda-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (vieux, neuf, absent) = (d.join("vieux.ipa"), d.join("neuf.ipa"), d.join("absent.ipa"));
+        for (f, age) in [(&vieux, 3600), (&neuf, 0)] {
+            let f = std::fs::File::create(f).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).unwrap();
+        }
+        assert!(!plus_recent(&vieux, &neuf));
+        assert!(plus_recent(&neuf, &vieux));
+        assert!(plus_recent(&vieux, &absent));
+        assert!(!plus_recent(&absent, &neuf));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn maj_app_cible_et_somme() {

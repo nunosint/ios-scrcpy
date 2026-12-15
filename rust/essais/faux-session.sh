@@ -8,6 +8,7 @@ port=""; prev=""
 for a in "$@"; do [ "$prev" = "--port" ] && port="$a"; prev="$a"; done
 printf '%s\n' "$@" > "$d/args-$port"
 printf '%s' "$IPHONE_CODE" > "$d/code-$port"
+printf '%s' "$IOS_SCRCPY_WDA_IPA" > "$d/wda-$port"
 printf '%s' "${FAUX_MOTEUR:-python}" > "$d/moteur-$port"
 mode=$(cat "$d/mode-$port" 2>/dev/null)
 if [ "$mode" = "panne-une-fois" ]; then

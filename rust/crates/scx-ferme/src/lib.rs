@@ -2180,6 +2180,9 @@ impl Telephone {
         if let Some(f) = self.config.get("fichier_code").and_then(|f| f.as_str()).map(chemin_maison).or_else(|| chef.fichier_code.clone()) {
             commande.env("IPHONE_CODE_FICHIER", f);
         }
+        // le WDA que la ferme signe : sans lui, la session prenait d'abord ~/.config/ios-scrcpy/wda.ipa, parfois un
+        // ancien où l'iPhone qu'on vient de signer n'est pas (Victor, 2026-12-15). --ipa-wda passe toujours devant.
+        commande.env("IOS_SCRCPY_WDA_IPA", &chef.reglages.ipa_wda);
         // la session y relit « wda_maj_auto » à chaque lancement de WDA
         commande.env("SCX_FERME_CONFIG", std::fs::canonicalize(&chef.reglages.config).unwrap_or_else(|_| chef.reglages.config.clone()));
         let enfant = commande.spawn().context("session ios-scrcpy pas lancée")?;
