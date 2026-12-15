@@ -20,11 +20,12 @@ pub fn commande(script: &str) -> String {
 
 /// Système d'un serveur, demandé à son interpréteur de commandes : « windows », « linux », ou rien s'il ne répond pas.
 pub async fn systeme(hote: &str) -> Option<&'static str> {
-    // sh, cmd et PowerShell remplacent chacun leur propre écriture de la variable OS
-    let o = tokio::time::timeout(Duration::from_secs(15), ssh(hote).arg("echo scx-%OS%-$env:OS").output()).await.ok()?.ok()?;
+    let o = tokio::time::timeout(Duration::from_secs(20), ssh(hote).arg(SONDE).output()).await.ok()?.ok()?;
     systeme_lu(&String::from_utf8_lossy(&o.stdout))
 }
-fn systeme_lu(sortie: &str) -> Option<&'static str> {
+/// sh, cmd et PowerShell remplacent chacun leur propre écriture de la variable OS
+pub const SONDE: &str = "echo scx-%OS%-$env:OS";
+pub fn systeme_lu(sortie: &str) -> Option<&'static str> {
     sortie.contains("scx-").then(|| if sortie.contains("Windows_NT") { "windows" } else { "linux" })
 }
 

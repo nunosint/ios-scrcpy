@@ -117,12 +117,15 @@ fn role_pour(jeton: Option<&str>, equipe: Option<&str>, recu: &str) -> Option<&'
 /// pourrait sinon piloter l'iPhone par 127.0.0.1.
 fn meme_origine(e: &Etat, h: &HeaderMap) -> bool {
     let origine = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("");
-    if local(e) {
-        origine == format!("http://127.0.0.1:{}", e.port) || origine == format!("http://localhost:{}", e.port)
-    } else {
-        let hote = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-        origine == format!("http://{hote}") || origine == format!("https://{hote}")
-    }
+    let hote = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    origine == format!("http://{hote}") || (!local(e) && origine == format!("https://{hote}"))
+}
+
+/// Une adresse de cette machine, quel que soit le port : l'app d'une autre machine arrive par un tunnel SSH, dont
+/// le port n'est pas celui de la session. Un site piégé (DNS rebinding) garde son propre nom, donc il est refusé.
+fn hote_local(hote: &str) -> bool {
+    let (nom, port) = hote.split_once(':').unwrap_or((hote, "80"));
+    matches!(nom, "127.0.0.1" | "localhost") && port.parse::<u16>().is_ok()
 }
 
 /// En local, seulement 127.0.0.1/localhost (DNS rebinding).
@@ -130,8 +133,7 @@ fn hote_permis(e: &Etat, h: &HeaderMap) -> bool {
     if !local(e) {
         return true;
     }
-    let hote = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-    hote == format!("127.0.0.1:{}", e.port) || hote == format!("localhost:{}", e.port)
+    hote_local(h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or(""))
 }
 
 fn json_rep(code: StatusCode, v: Value) -> Response {
@@ -793,6 +795,16 @@ mod tests {
         assert_eq!(role_pour(Some("p"), Some("q"), "x"), None);
         assert_eq!(role_pour(Some("p"), None, ""), None);
         assert_eq!(role_pour(Some("p"), Some(""), ""), None, "un jeton d'équipe vide n'ouvre rien");
+    }
+
+    #[test]
+    fn adresse_locale_quel_que_soit_le_port() {
+        for h in ["127.0.0.1:8702", "localhost:64545", "127.0.0.1"] {
+            assert!(super::hote_local(h), "{h}");
+        }
+        for h in ["", "piege.example:8702", "127.0.0.1.piege.example:8702", "127.0.0.1:8702@piege", "192.168.1.30:8702"] {
+            assert!(!super::hote_local(h), "{h}");
+        }
     }
 
     #[test]

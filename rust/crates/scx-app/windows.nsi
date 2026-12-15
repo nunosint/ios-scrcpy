@@ -63,7 +63,7 @@ Var ESSAIS
     ClearErrors
     Rename "${FICHIER}" "${FICHIER}.ancien$2"
     ${If} ${Errors}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "ios-scrcpy est encore ouvert : quitte-le puis relance l'installation." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "ios-scrcpy est encore ouvert : quitte-le (clic droit sur son icône, près de l'heure) puis relance l'installation." /SD IDOK
       SetErrorLevel 2
       Quit
     ${EndIf}
@@ -122,7 +122,7 @@ Section "Uninstall"
     !insertmacro ATTENDRE "$INSTDIR\scx.exe"
   ${EndIf}
   ${If} $OUVERT = 1
-    MessageBox MB_OK|MB_ICONEXCLAMATION "ios-scrcpy est encore ouvert : quitte-le puis recommence." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "ios-scrcpy est encore ouvert : quitte-le (clic droit sur son icône, près de l'heure) puis recommence." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}
