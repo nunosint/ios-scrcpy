@@ -136,6 +136,8 @@ fn processus_vivant(pid: i32) -> bool {
 /// Faux serveur de session : /sante rend ce que dit `sante`, le reste {} ; chaque requête est notée
 /// (« MÉTHODE chemin corps »), et le jeton reçu aussi.
 struct FausseSession {
+    /// /bouton répond une erreur (écran qui ne s'éteint pas)
+    refuse: Arc<AtomicBool>,
     port: u16,
     requetes: Arc<Mutex<Vec<String>>>,
     jetons: Arc<Mutex<HashSet<String>>>,
@@ -156,20 +158,23 @@ async fn fausse_session(sante: impl Fn(u16) -> Value + Send + Sync + 'static) ->
     let requetes = Arc::new(Mutex::new(Vec::new()));
     let jetons = Arc::new(Mutex::new(HashSet::new()));
     let (r, j, sante) = (requetes.clone(), jetons.clone(), Arc::new(sante));
+    let refuse = Arc::new(AtomicBool::new(false));
+    let re = refuse.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut flux, _)) = ecouteur.accept().await else { continue };
-            let (r, j, sante) = (r.clone(), j.clone(), sante.clone());
+            let (r, j, sante, re) = (r.clone(), j.clone(), sante.clone(), re.clone());
             tokio::spawn(async move {
                 let Ok(req) = http::lire_requete(&mut flux).await else { return };
                 r.lock().unwrap().push(format!("{} {} {}", req.methode, req.chemin, req.corps));
                 j.lock().unwrap().insert(req.jeton.clone());
                 let corps = if req.chemin == "/sante" { sante(port) } else { json!({}) };
-                let _ = flux.write_all(format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{corps}").as_bytes()).await;
+                let code = if req.chemin == "/bouton" && re.load(Ordering::SeqCst) { "500 Erreur" } else { "200 OK" };
+                let _ = flux.write_all(format!("HTTP/1.0 {code}\r\nContent-Type: application/json\r\n\r\n{corps}").as_bytes()).await;
             });
         }
     });
-    FausseSession { port, requetes, jetons }
+    FausseSession { port, requetes, jetons, refuse }
 }
 
 /// Sert l'API de la ferme sur un port libre de 127.0.0.1.
@@ -953,7 +958,8 @@ async fn repos_reverrouille_apres_le_delai() {
     ouvert_depuis(120);
     t.suivre_usage(&chef, &json!({"inactif": 10.0})).await;
     assert!(s.boutons().is_empty(), "touché il y a 10 s sur l'iPhone : encore ouvert");
-    assert!(t.etat.lock().unwrap().dernier_usage.elapsed() < Duration::from_secs(5));
+    let usage = t.etat.lock().unwrap().dernier_usage.elapsed();
+    assert!((Duration::from_secs(9)..Duration::from_secs(15)).contains(&usage), "les 60 s partent du geste, pas de sa lecture : {usage:?}");
 
     ouvert_depuis(61);
     t.suivre_usage(&chef, &json!({"inactif": 300.0})).await;
@@ -964,6 +970,65 @@ async fn repos_reverrouille_apres_le_delai() {
     ouvert_depuis(3600);
     t.suivre_usage(&chef, &json!({})).await;
     assert_eq!(s.boutons().len(), 1, "repos à 0 : jamais reverrouillé");
+}
+
+/// Déverrouillé sans la ferme (page de la session, automatisation, main) : elle ne le sait pas, mais l'usage se voit.
+#[tokio::test]
+async fn repos_verrouille_ce_que_la_ferme_n_a_pas_ouvert() {
+    let banc = Banc::nouveau("repos-ailleurs");
+    let (chef, t, s) = chef_ecran(&banc).await;
+    assert!(t.verrouiller().await);
+    let une = s.boutons().len();
+    let vieillir = |secondes| {
+        let mut e = t.etat.lock().unwrap();
+        e.dernier_usage = il_y_a(secondes);
+        e.verrouille_a = Some(il_y_a(secondes));
+    };
+    // la session compte notre propre appui comme un geste : il ne relance pas le compte
+    t.suivre_usage(&chef, &json!({"inactif": 0})).await;
+    vieillir(120);
+    t.suivre_usage(&chef, &json!({"inactif": 120})).await;
+    assert_eq!(s.boutons().len(), une, "verrouillé et plus utilisé : rien à refaire");
+    // un geste depuis, puis 60 s
+    vieillir(300);
+    t.suivre_usage(&chef, &json!({"inactif": 30})).await;
+    assert_eq!(s.boutons().len(), une, "geste il y a 30 s : encore ouvert");
+    t.suivre_usage(&chef, &json!({"inactif": 60})).await;
+    assert_eq!(s.boutons().len(), une);
+    t.etat.lock().unwrap().dernier_usage = il_y_a(61);
+    t.suivre_usage(&chef, &json!({"inactif": 61})).await;
+    assert_eq!(s.boutons().len(), une + 1, "60 s après le geste : verrouillé, sans que la ferme l'ait ouvert");
+    // opération en cours (raccourci, photos…) : jamais verrouillé au milieu
+    vieillir(300);
+    t.etat.lock().unwrap().a_verrouiller = true;
+    t.suivre_usage(&chef, &json!({"occupe": true, "inactif": 300})).await;
+    assert_eq!(s.boutons().len(), une + 1);
+}
+
+/// Écran resté allumé (la session répond une erreur) : réessayé après le même délai, puis abandonné.
+#[tokio::test]
+async fn repos_verrouillage_rate_reessaye() {
+    let banc = Banc::nouveau("repos-rate");
+    let (chef, t, s) = chef_ecran(&banc).await;
+    s.refuse.store(true, Ordering::SeqCst);
+    t.etat.lock().unwrap().deverrouille = true;
+    for n in 1..=VERROUS_RATES_MAX as usize {
+        t.etat.lock().unwrap().dernier_usage = il_y_a(61);
+        t.suivre_usage(&chef, &json!({})).await;
+        assert_eq!(s.boutons().len(), n);
+        t.suivre_usage(&chef, &json!({})).await;
+        assert_eq!(s.boutons().len(), n, "pas deux essais de suite");
+        assert_eq!(t.etat.lock().unwrap().deverrouille, n < VERROUS_RATES_MAX as usize, "toujours ouvert pour la ferme");
+    }
+    t.etat.lock().unwrap().dernier_usage = il_y_a(600);
+    t.suivre_usage(&chef, &json!({})).await;
+    assert_eq!(s.boutons().len(), VERROUS_RATES_MAX as usize, "abandonné jusqu'au prochain usage");
+    s.refuse.store(false, Ordering::SeqCst);
+    t.suivre_usage(&chef, &json!({"regardee": true})).await;
+    t.etat.lock().unwrap().dernier_usage = il_y_a(61);
+    t.suivre_usage(&chef, &json!({})).await;
+    assert_eq!(s.boutons().len(), VERROUS_RATES_MAX as usize + 1);
+    assert!(!t.etat.lock().unwrap().a_verrouiller);
 }
 
 #[tokio::test]

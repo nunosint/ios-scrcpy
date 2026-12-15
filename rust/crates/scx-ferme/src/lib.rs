@@ -201,6 +201,10 @@ struct Etat {
     deverrouille: bool,
     dernier_usage: Instant,
     garder_jusqua: Option<Instant>,
+    /// Utilisé depuis le dernier verrouillage réussi (ou jamais verrouillé) : à verrouiller au repos
+    a_verrouiller: bool,
+    verrouille_a: Option<Instant>,
+    verrous_rates: u32,
     lance_a: Instant,
     panne: String,
     /// Quelqu'un regarde l'écran (page de la session ouverte)
@@ -587,6 +591,9 @@ impl Chef {
                 deverrouille: false,
                 dernier_usage: maintenant,
                 garder_jusqua: None,
+                a_verrouiller: true,
+                verrouille_a: None,
+                verrous_rates: 0,
                 lance_a: maintenant,
                 panne: String::new(),
                 regardee: false,
@@ -1347,8 +1354,10 @@ impl Chef {
                                 continue;
                             }
                             if chemin == "/api/deverrouiller" {
-                                // gardé déverrouillé « duree » s (300 par défaut, une heure au plus)
-                                let duree = requete.corps.get("duree").and_then(|d| d.as_f64()).unwrap_or(300.0).clamp(0.0, 3600.0);
+                                // gardé déverrouillé « duree » s (une heure au plus) ; sans durée, le temps du repos, comme
+                                // après tout autre usage (300 s avant : 6 min ouvert sans personne)
+                                let repos = self.repos.lock().unwrap().as_secs_f64();
+                                let duree = requete.corps.get("duree").and_then(|d| d.as_f64()).unwrap_or(repos).clamp(0.0, 3600.0);
                                 t.etat.lock().unwrap().garder_jusqua = Some(Instant::now() + Duration::from_secs_f64(duree));
                                 t.deverrouiller(true).await;
                             } else {
@@ -1963,10 +1972,18 @@ impl Telephone {
     }
 
     // ---- écran : verrouillé au repos, déverrouillé quand on s'en sert ; WDA reste lancé
-    async fn verrouiller(&self) {
+    /// Rendu : l'écran est bien éteint. Sinon il reste « à verrouiller » et suivre_usage réessaie.
+    async fn verrouiller(&self) -> bool {
         let _ecran = self.ecran.lock().await;
-        let _ = self.bouton("verrouiller", 30).await;
-        self.etat.lock().unwrap().deverrouille = false;
+        let ok = self.bouton("verrouiller", 60).await;
+        let mut e = self.etat.lock().unwrap();
+        e.a_verrouiller = !ok;
+        if ok {
+            e.deverrouille = false;
+            e.verrouille_a = Some(Instant::now());
+            e.verrous_rates = 0;
+        }
+        ok
     }
 
     /// `force` : demandé par quelqu'un (app, API, test). L'état gardé ici peut être faux (iOS reverrouille seul,
@@ -1982,36 +1999,61 @@ impl Telephone {
         }
     }
 
-    /// Déverrouille quand quelqu'un regarde l'écran ou l'a demandé ; reverrouille après « repos » sans personne.
+    /// Reverrouille « repos » après le dernier regard ou le dernier geste ; déverrouille si « garder déverrouillé »
+    /// est demandé. La ferme ne voit pas tous les déverrouillages (page de la session, automatisation, main) : après
+    /// chaque usage, elle demande le verrouillage une fois, sans effet sur un écran déjà éteint.
     async fn suivre_usage(&self, chef: &Chef, s: &Value) {
         let maintenant = Instant::now();
+        let vrai = |cle: &str| s.get(cle).and_then(|v| v.as_bool()).unwrap_or(false);
+        let nombre = |cle: &str| s.get(cle).and_then(|v| v.as_u64()).unwrap_or(0);
+        let regardee = vrai("regardee") || nombre("suiveurs") > 0;
         let (deverrouille, garder) = {
-            let e = self.etat.lock().unwrap();
+            let mut e = self.etat.lock().unwrap();
+            e.regardee = regardee;
             (e.deverrouille, e.garder_jusqua.is_some_and(|g| maintenant < g))
         };
-        let regardee = s.get("regardee").and_then(|v| v.as_bool()).unwrap_or(false)
-            || s.get("suiveurs").and_then(|v| v.as_u64()).unwrap_or(0) > 0;
-        self.etat.lock().unwrap().regardee = regardee;
         // Ouvrir un iPhone (fiche, page de la session) ne le déverrouille pas : seulement le bouton, ou « garder
         // déverrouillé » demandé depuis l'app. Regardé, il reste ouvert s'il l'est déjà.
-        let demande = regardee || garder;
         if garder && !deverrouille {
             self.deverrouiller(false).await;
         }
-        // une carte en direct dans l'app (aperçu) ne déverrouille rien, mais garde ouvert un iPhone déjà ouvert
-        let en_carte = s.get("apercus").and_then(|v| v.as_u64()).unwrap_or(0) > 0;
-        let inactif = s.get("inactif").and_then(|v| v.as_f64());
         let repos = *chef.repos.lock().unwrap();
-        if demande || en_carte || inactif.is_some_and(|i| i < repos.as_secs_f64()) {
-            self.etat.lock().unwrap().dernier_usage = maintenant;
-        } else {
-            let (dev, usage) = {
-                let e = self.etat.lock().unwrap();
-                (e.deverrouille, e.dernier_usage)
+        {
+            let mut e = self.etat.lock().unwrap();
+            // une carte affichée dans l'app ne déverrouille rien, mais garde ouvert un iPhone déjà ouvert
+            let usage = if regardee || nombre("apercus") > 0 || vrai("occupe") {
+                Some(maintenant)
+            } else {
+                // le dernier geste, sauf notre propre appui de verrouillage (la session le compte aussi)
+                let geste = s.get("inactif").and_then(|v| v.as_f64()).and_then(|i| maintenant.checked_sub(Duration::from_secs_f64(i.max(0.0))));
+                geste.filter(|g| e.verrouille_a.is_none_or(|v| *g > v + Duration::from_secs(2)))
             };
-            if dev && !repos.is_zero() && maintenant - usage >= repos {
-                self.verrouiller().await;
+            if let Some(u) = usage.filter(|u| *u > e.dernier_usage) {
+                e.dernier_usage = u;
+                e.a_verrouiller = true;
+                e.verrous_rates = 0;
             }
+            if garder || repos.is_zero() || !(e.deverrouille || e.a_verrouiller) || maintenant.saturating_duration_since(e.dernier_usage) < repos {
+                return;
+            }
+        }
+        if self.verrouiller().await {
+            return;
+        }
+        let rates = {
+            let mut e = self.etat.lock().unwrap();
+            e.dernier_usage = Instant::now(); // prochain essai dans « repos »
+            e.verrous_rates += 1;
+            if e.verrous_rates >= VERROUS_RATES_MAX {
+                e.a_verrouiller = false;
+                e.deverrouille = false;
+            }
+            e.verrous_rates
+        };
+        if rates == 1 {
+            chef.noter(&self.nom(), "verrouillage au repos raté : l'écran reste allumé", &format!("nouvel essai dans {} s", repos.as_secs()));
+        } else if rates == VERROUS_RATES_MAX {
+            chef.noter(&self.nom(), &format!("verrouillage au repos raté {rates} fois"), "plus d'essai avant le prochain usage : verrouille-le à la main");
         }
     }
 
@@ -2458,8 +2500,13 @@ impl Telephone {
         }
         chef.finir_arrivee(self);
         if chef.verrouiller_au_repos {
-            // Reverrouillé seulement si on l'a ouvert nous-mêmes : code tapé pour lancer WDA, ou ferme arrêtée qui
-            // l'avait ouvert pour la reprise. Un iPhone déjà ouvert (quelqu'un s'en sert) reste tel quel.
+            {
+                let mut e = self.etat.lock().unwrap();
+                e.dernier_usage = Instant::now();
+                e.a_verrouiller = true;
+            }
+            // Reverrouillé tout de suite seulement si on l'a ouvert nous-mêmes : code tapé pour lancer WDA, ou ferme
+            // arrêtée qui l'avait ouvert pour la reprise. Déjà ouvert pour une autre raison : au repos, comme les autres.
             let code = self.sante().await.and_then(|s| s.get("code_au_depart").and_then(|v| v.as_bool())).unwrap_or(false);
             if code || chef.reprise_prendre(&self.cle) {
                 self.verrouiller().await;
@@ -2551,6 +2598,9 @@ impl Telephone {
         }
     }
 }
+
+/// Essais de verrouillage au repos avant d'abandonner jusqu'au prochain usage (écran qui ne s'éteint jamais).
+const VERROUS_RATES_MAX: u32 = 5;
 
 /// Dans la sortie de `ps -A -o pid=,pgid=,args=` : les sessions lancées avec le jeton d'un de nos iPhones (son nom,
 /// pid, groupe). Ni la ferme elle-même, ni les gardiens de WDA (`scx wda-garde`, sans jeton).
