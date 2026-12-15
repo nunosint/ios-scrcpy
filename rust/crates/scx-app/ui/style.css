@@ -1286,7 +1286,8 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 /* ================================================================ Téléphone (version web à distance)
    Une colonne, la barre d'onglets en bas à portée du pouce, des cibles de 44 px, les menus en feuille qui monte
    du bas. Sur ordinateur, rien de ce bloc ne s'applique. */
-#onglets-mobile, .retour-mobile, .puces-flotte { display: none; }
+#onglets-mobile, .retour-mobile, .puces-flotte, .recherche-flotte { display: none; }
+[data-hors], [data-cherche] .groupe .total, [data-cherche] .oeil-attente { display: none !important; }
 /* version web, site du Mac : appareils connectés, feuille du mot de passe */
 .appareils-web { display: block; }
 .appareils-web ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
@@ -1330,6 +1331,22 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
   .actions-flotte .duo-verrou { flex: 1; display: flex; }
   .actions-flotte .duo-verrou .btn:first-child { flex: 1; justify-content: center; }
   .btn, .onglets button, .onglets-tel button { min-height: 40px; }
+
+  /* chercher un iPhone : reste en haut quand on défile */
+  .recherche-flotte { display: block; position: sticky; top: -14px; z-index: 5; margin: -4px -14px 10px; padding: 4px 14px 6px; background: var(--bg); }
+  .champ-recherche { position: relative; }
+  .champ-recherche > svg { position: absolute; left: 13px; top: 50%; translate: 0 -50%; width: 17px; height: 17px; color: var(--muted); pointer-events: none; }
+  .champ-recherche input { display: block; width: 100%; height: 44px; box-sizing: border-box; margin: 0; padding: 0 46px 0 39px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--card); color: var(--text); font: inherit; appearance: none; -webkit-appearance: none; outline: none; }
+  .champ-recherche input:focus { border-color: var(--accent-2); }
+  .champ-recherche input::placeholder { color: var(--dim); }
+  .champ-recherche input::-webkit-search-cancel-button, .champ-recherche input::-webkit-search-decoration { display: none; -webkit-appearance: none; }
+  .champ-recherche button { position: absolute; right: 0; top: 0; width: 44px; height: 44px; display: grid; place-items: center; border: 0; background: none; color: var(--muted); }
+  .champ-recherche button svg { width: 17px; height: 17px; }
+  .champ-recherche input:placeholder-shown ~ button { display: none; }
+  .bilan-recherche { margin: 7px 2px 0; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .bilan-recherche button { padding: 6px 4px; border: 0; background: none; color: var(--accent-2); font: inherit; font-weight: 700; }
+  /* « Tout déverrouiller » vise toute la flotte, pas les résultats : pas sous la main pendant une recherche */
+  [data-cherche] .actions-flotte .duo-verrou { opacity: .35; pointer-events: none; }
 
   /* machines en puces défilantes */
   .puces-flotte { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; margin: 0 -14px 14px; padding: 0 14px; scrollbar-width: none; }

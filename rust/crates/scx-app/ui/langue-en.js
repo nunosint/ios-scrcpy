@@ -1395,5 +1395,11 @@ window.TRADUCTION_EN = {
 "la première fois seulement": "the first time only",
 "ton nom sur ce PC": "your name on that PC",
 "{0}J'ai déjà un PC": "{0}I already have a PC",
-"{3}Linux ou Windows, l'app le voit seule et installe ce qui manque. Sous Windows, cela comprend le pilote USB d'Apple (sa licence est acceptée pour toi).": "{3}Linux or Windows: the app detects it and installs what's missing. On Windows, that includes Apple's USB driver (its license is accepted for you)."
+"{3}Linux ou Windows, l'app le voit seule et installe ce qui manque. Sous Windows, cela comprend le pilote USB d'Apple (sa licence est acceptée pour toi).": "{3}Linux or Windows: the app detects it and installs what's missing. On Windows, that includes Apple's USB driver (its license is accepted for you).",
+"Chercher un iPhone": "Search iPhones",
+"Effacer la recherche": "Clear search",
+"Aucun iPhone trouvé": "No iPhone found",
+"Rien sur {0}.": "Nothing on {0}.",
+"Voir {0} ailleurs": "Show {0} elsewhere",
+"{0} trouvé{1} sur {2}": "{0} of {2} found"
 };
