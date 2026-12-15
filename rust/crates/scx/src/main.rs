@@ -4,6 +4,7 @@
 mod distant;
 mod enregistrement;
 mod plantages;
+mod service;
 mod supervision;
 mod usb;
 
@@ -186,6 +187,13 @@ enum Commande {
         /// WDA signé installé par les sessions ; re-signé quand un iPhone n'est pas dans son profil
         #[arg(long, default_value = "~/.config/ios-scrcpy/wda.ipa")]
         ipa_wda: String,
+    },
+    /// Tient la ferme en marche sans systemd (serveur Windows) ; créer « arret-demande » à côté de ferme.json l'arrête
+    FermeService {
+        config: String,
+        /// Options passées telles quelles à « scx ferme »
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        options: Vec<String>,
     },
     /// Monte l'image développeur (signée par Apple pour cet iPhone) si elle ne l'est pas
     Image {
@@ -465,8 +473,12 @@ fn afficher_apps(apps: &serde_json::Value, json: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    scx_device::systeme::preparer();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(executer())
+}
+
+async fn executer() -> Result<()> {
     // SCX_LOG=debug (ou idevice=debug) pour voir ce que fait la bibliothèque ; rien par défaut.
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("SCX_LOG").unwrap_or_else(|_| "off".into()))
@@ -529,6 +541,11 @@ async fn main() -> Result<()> {
             };
             scx_ferme::verifier(&reglages)?;
             scx_ferme::Chef::nouveau(reglages)?.servir().await?;
+        }
+        Commande::FermeService { config, options } => {
+            let programme = std::env::current_exe()?;
+            let config = scx_ferme::chemin(&config);
+            tokio::task::spawn_blocking(move || service::tenir(&programme, &config, &options)).await??;
         }
         Commande::Image { udid, dossier } => {
             let Some(iphone) = scx_device::lister().await?.into_iter().find(|i| i.udid == udid) else {

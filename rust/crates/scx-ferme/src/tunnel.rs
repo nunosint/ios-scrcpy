@@ -92,11 +92,10 @@ pub(crate) async fn assurer(chef: &Chef, port: u16) -> Result<()> {
     commande
         .args(["tunnel", "start", "--userspace", &format!("--tunnel-info-port={port}")])
         .arg(format!("--pair-record-path={}", paires.display()))
-        .stdin(std::process::Stdio::null())
         .stdout(sortie.try_clone()?)
         .stderr(sortie)
-        .process_group(0)
         .kill_on_drop(true);
+    crate::processus::a_part(&mut commande);
     let mut enfant = commande.spawn().with_context(|| format!("go-ios pas lancé ({})", go_ios.display()))?;
     chef.noter("ferme", &format!("tunnel go-ios lancé (port {port})"), "pour les sessions Python");
     noter_etat(chef, port, "démarrage", "lancé par la ferme, attend sa réponse");
@@ -120,16 +119,8 @@ pub(crate) async fn assurer(chef: &Chef, port: u16) -> Result<()> {
     Err(anyhow!(m))
 }
 
-/// Arrêt poli (SIGTERM au groupe), puis tué.
 async fn arreter_processus(enfant: &mut tokio::process::Child) {
-    if let Some(pid) = enfant.id() {
-        unsafe { libc::killpg(pid as i32, libc::SIGTERM) };
-        if tokio::time::timeout(Duration::from_secs(3), enfant.wait()).await.is_ok() {
-            return;
-        }
-        unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
-    }
-    let _ = tokio::time::timeout(Duration::from_secs(3), enfant.wait()).await;
+    crate::processus::arreter(enfant, true, Duration::from_secs(3)).await;
 }
 
 /// Toutes les 5 s : les tunnels demandés répondent (relancés sinon), ceux que plus personne ne demande s'arrêtent.

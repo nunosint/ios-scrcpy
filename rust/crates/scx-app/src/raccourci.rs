@@ -194,12 +194,15 @@ pub fn raccourci() -> Value {
 /// Écrit le raccourci, le signe avec le compte iCloud de ce Mac (`shortcuts sign --mode anyone`) et l'ouvre dans
 /// Raccourcis. Rend le chemin du fichier signé.
 pub fn creer(dossier: &Path) -> Result<PathBuf, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("créer le raccourci demande un Mac (app Raccourcis) ; ici, colle le lien iCloud d'un raccourci déjà créé".into());
+    }
     std::fs::create_dir_all(dossier).map_err(|e| e.to_string())?;
     let brut = dossier.join(format!("{NOM}-non-signe.shortcut"));
     let signe = dossier.join(format!("{NOM}.shortcut"));
     raccourci().to_file_binary(&brut).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&signe);
-    let r = std::process::Command::new("shortcuts")
+    let r = crate::poste::cmd_sync("shortcuts")
         .args(["sign", "--mode", "anyone", "--input"])
         .arg(&brut)
         .arg("--output")
@@ -210,7 +213,7 @@ pub fn creer(dossier: &Path) -> Result<PathBuf, String> {
         let detail = String::from_utf8_lossy(if r.stderr.is_empty() { &r.stdout } else { &r.stderr }).trim().to_owned();
         return Err(format!("signature du raccourci refusée ({detail}). Ce Mac doit être connecté à un compte iCloud (Réglages Système › ton nom)."));
     }
-    std::process::Command::new("open").arg(&signe).status().map_err(|e| e.to_string())?;
+    crate::poste::cmd_sync("open").arg(&signe).status().map_err(|e| e.to_string())?;
     Ok(signe)
 }
 

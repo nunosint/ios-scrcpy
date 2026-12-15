@@ -198,6 +198,7 @@ impl AnisetteProvider for DonneesAppareil {
 fn fournisseur() -> Result<isideload::anisette::remote_v3::RemoteV3AnisetteProvider> {
     let dossier = dirs_config().join("anisette");
     std::fs::create_dir_all(&dossier)?;
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dossier, std::fs::Permissions::from_mode(0o700));

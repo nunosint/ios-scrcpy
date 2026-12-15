@@ -30,15 +30,14 @@ fn journal_garde(udid: &str) -> PathBuf {
 /// Le gardien de cet iPhone s'il tourne (vérifié : c'est bien un `scx wda-garde` pour cet UDID).
 pub fn gardien(udid: &str) -> Option<u32> {
     let pid: u32 = std::fs::read_to_string(fichier_pid(udid)).ok()?.trim().parse().ok()?;
-    let ps = std::process::Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).output().ok()?;
-    let ligne = String::from_utf8_lossy(&ps.stdout);
+    let ligne = scx_device::systeme::ligne_de_commande(pid);
     (ligne.contains("wda-garde") && ligne.contains(udid)).then_some(pid)
 }
 
 /// Arrête le gardien de cet iPhone (WDA s'arrête avec lui).
 pub fn arreter(udid: &str) {
     if let Some(pid) = gardien(udid) {
-        let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+        scx_device::systeme::arreter(pid);
     }
     let _ = std::fs::remove_file(fichier_pid(udid));
 }
@@ -51,6 +50,7 @@ pub async fn lancer(udid: &str, bundle: &str, wda: &Wda, delai: Duration) -> Res
     let mut commande = std::process::Command::new(std::env::current_exe().context("chemin de scx")?);
     commande
         .args(["wda-garde", "-u", udid, "--bundle", bundle])
+        .env_remove(scx_device::systeme::ARRET_PAR_ENTREE) // il survit à la session
         .stdin(std::process::Stdio::null())
         .stdout(sortie.try_clone()?)
         .stderr(sortie);

@@ -163,6 +163,7 @@ impl Assembleur {
         Some(serde_json::json!({
             "codec": chaine_codec(sps)?,
             "description": base64::engine::general_purpose::STANDARD.encode(hvcc(vps, sps, pps)?),
+            "taille": taille(sps),
         }))
     }
 }
@@ -181,6 +182,38 @@ fn rbsp(nal: &[u8]) -> Vec<u8> {
         }
     }
     o
+}
+
+/// Taille de l'image décrite par un SPS, bords retirés (fenêtre de conformité).
+pub fn taille(sps: &[u8]) -> Option<(u64, u64)> {
+    let r = rbsp(sps);
+    let mut l = crate::h264::Lecteur { d: &r, p: 0 };
+    l.u(4)?;
+    let couches = l.u(3)?;
+    l.u(1)?;
+    l.u(96)?; // profil et niveau généraux
+    let mut presents = Vec::new();
+    for _ in 0..couches {
+        presents.push((l.u(1)?, l.u(1)?));
+    }
+    if couches > 0 {
+        l.u(2 * (8 - couches as usize))?;
+    }
+    for (profil, niveau) in presents {
+        l.u(88 * profil as usize + 8 * niveau as usize)?;
+    }
+    l.ue()?;
+    let chroma = l.ue()?;
+    if chroma == 3 {
+        l.u(1)?;
+    }
+    let (mut largeur, mut hauteur) = (l.ue()?, l.ue()?);
+    if l.u(1)? == 1 {
+        let (ux, uy) = (if matches!(chroma, 1 | 2) { 2 } else { 1 }, if chroma == 1 { 2 } else { 1 });
+        largeur = largeur.checked_sub((l.ue()? + l.ue()?) * ux)?;
+        hauteur = hauteur.checked_sub((l.ue()? + l.ue()?) * uy)?;
+    }
+    Some((largeur, hauteur))
 }
 
 /// « hev1.<espace><profil>.<compatibilité inversée>.<L|H><niveau>.<contraintes> » (ISO/IEC 14496-15 A.3.3.1)
@@ -235,6 +268,11 @@ mod tests {
     #[test]
     fn chaine_de_codec() {
         assert_eq!(chaine_codec(SPS).as_deref(), Some("hev1.1.6.L153.B0"));
+    }
+
+    #[test]
+    fn taille_du_sps() {
+        assert_eq!(taille(SPS), Some((2560, 1440)));
     }
 
     #[test]

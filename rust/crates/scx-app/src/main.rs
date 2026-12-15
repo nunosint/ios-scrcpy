@@ -16,7 +16,9 @@ use tokio::sync::Mutex;
 
 mod acces_site;
 mod lectures;
+mod poste;
 mod raccourci;
+mod serveur_windows;
 mod site_mac;
 
 /// Une machine de la flotte : « local » (ce Mac) ou un serveur joint par SSH.
@@ -34,6 +36,15 @@ struct Machine {
     /// Allumage à distance (Wake-on-LAN), réglé depuis l'app quand la machine est allumée
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reveil: Option<Reveil>,
+    /// « windows », ou vide (Linux) : les commandes envoyées par SSH ne sont pas les mêmes
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    systeme: String,
+}
+
+impl Machine {
+    fn windows(&self) -> bool {
+        self.systeme == "windows"
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -99,7 +110,7 @@ fn port_libre() -> Result<u16, String> {
 }
 
 fn ssh(hote: &str) -> Command {
-    let mut c = Command::new("ssh");
+    let mut c = poste::cmd("ssh");
     c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"]);
     c.arg(hote);
     c.stdin(Stdio::null()).kill_on_drop(true);
@@ -111,7 +122,7 @@ async fn lire_jeton(m: &Machine) -> Result<String, String> {
         let chemin = m.fichier_jeton.strip_prefix("~/").map(|r| maison().join(r)).unwrap_or(PathBuf::from(&m.fichier_jeton));
         return std::fs::read_to_string(chemin).map(|j| j.trim().to_owned()).map_err(|_| "pas de ferme sur cette machine".into());
     }
-    let sortie = tokio::time::timeout(Duration::from_secs(12), ssh(&m.hote).arg(format!("cat {}", m.fichier_jeton)).output())
+    let sortie = tokio::time::timeout(Duration::from_secs(12), ssh(&m.hote).arg(if m.windows() { serveur_windows::commande(&serveur_windows::lire_fichier(&m.fichier_jeton)) } else { format!("cat {}", m.fichier_jeton) }).output())
         .await
         .map_err(|_| format!("{} ne répond pas en SSH", m.hote))?
         .map_err(|e| format!("ssh introuvable : {e}"))?;
@@ -236,7 +247,7 @@ fn machine(nom: &str) -> Result<Machine, String> {
 }
 
 fn toutes_machines() -> Vec<Machine> {
-    let mut m = vec![Machine { nom: "Ce Mac".into(), hote: String::new(), port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None }];
+    let mut m = vec![Machine { nom: "Ce Mac".into(), hote: String::new(), port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None, systeme: String::new() }];
     m.extend(lire_machines());
     m
 }
@@ -293,7 +304,7 @@ async fn adresse_ssh(hote: &str) -> String {
             return a.clone();
         }
     }
-    let sortie = tokio::time::timeout(Duration::from_secs(3), Command::new("ssh").args(["-G", hote]).stdin(Stdio::null()).output()).await;
+    let sortie = tokio::time::timeout(Duration::from_secs(3), poste::cmd("ssh").args(["-G", hote]).stdin(Stdio::null()).output()).await;
     let Ok(Ok(o)) = sortie else { return String::new() };
     let a = String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(str::to_owned)).unwrap_or_default();
     CACHE.lock().unwrap().insert(hote.to_owned(), (std::time::Instant::now(), a.clone()));
@@ -301,7 +312,7 @@ async fn adresse_ssh(hote: &str) -> String {
 }
 
 fn tailscale_bin() -> &'static str {
-    ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+    [r"C:\Program Files\Tailscale\tailscale.exe", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
         .into_iter()
         .find(|p| std::path::Path::new(p).exists())
         .unwrap_or("tailscale")
@@ -309,7 +320,7 @@ fn tailscale_bin() -> &'static str {
 
 /// Ce que Tailscale sait d'une machine (par son nom ou ses adresses) : en ligne ou non ; None si inconnue
 async fn tailscale_en_ligne(noms: &[&str], adresses: &[&str]) -> Option<bool> {
-    let o = tokio::time::timeout(Duration::from_secs(3), Command::new(tailscale_bin()).args(["status", "--json"]).stdin(Stdio::null()).output()).await.ok()?.ok()?;
+    let o = tokio::time::timeout(Duration::from_secs(3), poste::cmd(tailscale_bin()).args(["status", "--json"]).stdin(Stdio::null()).output()).await.ok()?.ok()?;
     let v: Value = serde_json::from_slice(&o.stdout).ok()?;
     let noms: Vec<String> = noms.iter().filter(|n| !n.is_empty()).map(|n| n.to_lowercase()).collect();
     v["Peer"].as_object()?.values().find_map(|p| {
@@ -341,9 +352,9 @@ async fn mac_arp(adresse: &str) -> Option<String> {
     if adresse.parse::<std::net::Ipv4Addr>().is_err() {
         return None;
     }
-    let o = tokio::time::timeout(Duration::from_secs(2), Command::new("/usr/sbin/arp").args(["-n", adresse]).stdin(Stdio::null()).output()).await.ok()?.ok()?;
+    let o = tokio::time::timeout(Duration::from_secs(2), poste::cmd(if cfg!(windows) { "arp" } else { "/usr/sbin/arp" }).args([if cfg!(windows) { "-a" } else { "-n" }, adresse]).stdin(Stdio::null()).output()).await.ok()?.ok()?;
     let t = String::from_utf8_lossy(&o.stdout).to_string();
-    let mac = t.split(" at ").nth(1)?.split_whitespace().next()?.to_owned();
+    let mac = poste::mac_dans_arp(&t, adresse)?;
     mac_octets(&mac).ok().map(|_| mac)
 }
 
@@ -426,7 +437,7 @@ ExecStart=/bin/sh -c "echo enabled > /sys/class/net/%s/device/power/wakeup 2>/de
 WantedBy=multi-user.target
 ' "$IF" "$IF" | sudo -n tee /etc/systemd/system/scx-reveil.service >/dev/null && sudo -n systemctl daemon-reload && sudo -n systemctl enable --now scx-reveil.service >/dev/null 2>&1 && echo "service=ok"
 command -v ethtool >/dev/null && echo "wol=$(sudo -n ethtool $IF 2>/dev/null | awk -F': ' '/^[[:space:]]*Wake-on/{print $2}')""#;
-    let sortie = tokio::time::timeout(Duration::from_secs(150), ssh(&m.hote).arg(SCRIPT).output())
+    let sortie = tokio::time::timeout(Duration::from_secs(150), ssh(&m.hote).arg(if m.windows() { serveur_windows::commande(serveur_windows::REVEIL) } else { SCRIPT.to_owned() }).output())
         .await
         .map_err(|_| format!("{} ne répond pas en SSH", m.nom))?
         .map_err(|e| e.to_string())?;
@@ -478,6 +489,12 @@ command -v ethtool >/dev/null && echo "wol=$(sudo -n ethtool $IF 2>/dev/null | a
 #[tauri::command]
 async fn installer_tailscale(machine: String) -> Result<Value, String> {
     let m = self::machine(&machine)?;
+    if m.windows() {
+        return match tailscale_etat(machine).await {
+            Ok(v) if v["connecte"] == true => Ok(v),
+            _ => Err(format!("{} : installe Tailscale sur le PC depuis tailscale.com/download et connecte-le, puis recommence", m.nom)),
+        };
+    }
     const SCRIPT: &str = r#"command -v tailscale >/dev/null || curl -fsSL --max-time 120 https://tailscale.com/install.sh | sudo -n sh >/dev/null 2>&1
 command -v tailscale >/dev/null || { echo "erreur=installation de Tailscale impossible"; exit 0; }
 sudo -n systemctl enable --now tailscaled >/dev/null 2>&1
@@ -498,7 +515,7 @@ true"#;
 #[tauri::command]
 async fn tailscale_etat(machine: String) -> Result<Value, String> {
     let m = self::machine(&machine)?;
-    let sortie = tokio::time::timeout(Duration::from_secs(20), ssh(&m.hote).arg("sudo -n tailscale status --json 2>/dev/null || tailscale status --json").output())
+    let sortie = tokio::time::timeout(Duration::from_secs(20), ssh(&m.hote).arg(if m.windows() { serveur_windows::commande(serveur_windows::TAILSCALE_ETAT) } else { "sudo -n tailscale status --json 2>/dev/null || tailscale status --json".into() }).output())
         .await
         .map_err(|_| format!("{} ne répond pas en SSH", m.nom))?
         .map_err(|e| e.to_string())?;
@@ -584,7 +601,7 @@ async fn cle_ssh() -> Result<PathBuf, String> {
     let cle = maison().join(".ssh/id_ed25519");
     if !cle.exists() {
         let _ = std::fs::create_dir_all(maison().join(".ssh"));
-        let o = Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", ""]).arg("-f").arg(&cle).stdin(Stdio::null()).output().await.map_err(|e| e.to_string())?;
+        let o = poste::cmd("ssh-keygen").args(["-q", "-t", "ed25519", "-N", ""]).arg("-f").arg(&cle).stdin(Stdio::null()).output().await.map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err("impossible de créer la clé SSH de ce Mac".into());
         }
@@ -592,47 +609,47 @@ async fn cle_ssh() -> Result<PathBuf, String> {
     Ok(cle)
 }
 
-/// Autorise la clé de ce Mac sur le serveur avec son mot de passe (une fois) : ssh-copy-id, le mot de passe
-/// donné par SSH_ASKPASS (jamais écrit sur le disque, ni dans une commande).
-async fn autoriser_cle(hote: &str, mdp: &str) -> Result<(), String> {
-    let cle = cle_ssh().await?;
-    let aide = std::env::temp_dir().join(format!("scx-askpass-{}", std::process::id()));
-    std::fs::write(&aide, "#!/bin/sh\nprintf '%s\\n' \"$SCX_MDP\"\n").map_err(|e| e.to_string())?;
+/// Autorise la clé de ce poste sur le serveur avec son mot de passe (une fois) : la clé publique passe par l'entrée de
+/// ssh, le mot de passe par SSH_ASKPASS (jamais écrit sur le disque, ni dans une commande).
+async fn autoriser_cle(hote: &str, mdp: &str, windows: bool) -> Result<(), String> {
+    let cle = std::fs::read_to_string(cle_ssh().await?.with_extension("pub")).map_err(|e| e.to_string())?;
+    let mut c = poste::cmd("ssh");
+    c.args(["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1", hote]);
+    c.arg(if windows {
+        serveur_windows::commande(serveur_windows::AUTORISER)
+    } else {
+        r#"umask 077; mkdir -p ~/.ssh; K=$(cat); F=~/.ssh/authorized_keys; touch $F; grep -qxF "$K" $F || { [ -z "$(tail -c1 $F)" ] || echo >> $F; echo "$K" >> $F; }"#.to_owned()
+    });
+    // ssh demande le mot de passe au programme de SSH_ASKPASS : un petit script, ou cette app sous Windows (poste::preparer)
     #[cfg(unix)]
-    {
+    let aide = {
         use std::os::unix::fs::PermissionsExt;
+        let aide = std::env::temp_dir().join(format!("scx-askpass-{}", std::process::id()));
+        std::fs::write(&aide, "#!/bin/sh\nprintf '%s\\n' \"$SCX_MDP\"\n").map_err(|e| e.to_string())?;
         let _ = std::fs::set_permissions(&aide, std::fs::Permissions::from_mode(0o700));
-    }
-    let o = tokio::time::timeout(
-        Duration::from_secs(40),
-        Command::new("ssh-copy-id")
-            .arg("-i")
-            .arg(cle.with_extension("pub"))
-            .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-o", "PreferredAuthentications=password,keyboard-interactive", hote])
-            .env("SSH_ASKPASS", &aide)
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("DISPLAY", ":0")
-            .env("SCX_MDP", mdp)
-            .stdin(Stdio::null())
-            .output(),
-    )
-    .await;
+        aide
+    };
+    #[cfg(not(unix))]
+    let aide = std::env::current_exe().map_err(|e| e.to_string())?;
+    c.env("SSH_ASKPASS", &aide).env("SSH_ASKPASS_REQUIRE", "force").env("DISPLAY", ":0").env("SCX_ASKPASS", "1").env("SCX_MDP", mdp);
+    let fait = ssh_avec_entree(c, &format!("{}\n", cle.trim()), 40).await;
+    #[cfg(unix)]
     let _ = std::fs::remove_file(&aide);
-    let o = o.map_err(|_| "le serveur ne répond pas".to_owned())?.map_err(|e| e.to_string())?;
-    if !o.status.success() {
-        let err = String::from_utf8_lossy(&o.stderr);
-        return Err(if err.contains("Permission denied") { "mot de passe ou utilisateur refusé".into() } else { err.trim().lines().last().unwrap_or("échec").to_owned() });
+    match fait? {
+        (true, _) => Ok(()),
+        (false, t) if t.contains("Permission denied") => Err("mot de passe ou utilisateur refusé".into()),
+        (false, t) => Err(t.trim().lines().last().unwrap_or("échec").to_owned()),
     }
-    Ok(())
 }
 
 /// Ajoute un serveur et y installe tout ce qu'il faut, en racontant chaque étape à l'app (événement
 /// « installation_serveur ») : connexion, droits, paquets, usbmuxd, Rust, ferme, réveil, Tailscale.
 #[tauri::command]
-async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, nom: String, hote: String, mdp: String) -> Result<Value, String> {
+async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, nom: String, hote: String, mdp: String, systeme: Option<String>) -> Result<Value, String> {
+    let windows = systeme.as_deref() == Some("windows");
     let (nom, hote) = (nom.trim().to_owned(), hote.trim().to_owned());
-    if nom.is_empty() || hote.is_empty() || hote.starts_with('-') || hote.contains(char::is_whitespace) {
-        return Err("nom et adresse requis".into());
+    if nom.is_empty() || hote.is_empty() || hote.starts_with('-') || hote.rsplit('@').next().is_some_and(|a| a.is_empty() || a.contains(char::is_whitespace)) || (!windows && hote.contains(char::is_whitespace)) {
+        return Err("nom et adresse requis".into()); // un nom d'utilisateur Windows peut contenir des espaces
     }
     if nom == "Ce Mac" || lire_machines().iter().any(|m| m.nom == nom) {
         return Err(format!("« {nom} » existe déjà"));
@@ -642,7 +659,7 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
     // 1. connexion : la clé de ce Mac, sinon le mot de passe une fois
     s.commencer(&app, "Connexion au serveur");
     let essai = |h: String| async move {
-        tokio::time::timeout(Duration::from_secs(15), Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", &h, "true"]).stdin(Stdio::null()).output())
+        tokio::time::timeout(Duration::from_secs(15), poste::cmd("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", &h, "exit"]).stdin(Stdio::null()).output())
             .await
             .map(|r| r.is_ok_and(|o| o.status.success()))
             .unwrap_or(false)
@@ -651,24 +668,44 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
         let adresse = adresse_ssh(&hote).await;
         let ouvert = port_ssh_ouvert(&adresse).await || tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect((adresse.as_str(), 22))).await.is_ok_and(|r| r.is_ok());
         if !ouvert {
-            return Err(s.echec(&app, format!("Rien ne répond à l'adresse {adresse} : vérifie qu'il est allumé, branché à ta box, et que « serveur SSH » était coché en installant Debian")));
+            return Err(s.echec(&app, format!("Rien ne répond à l'adresse {adresse} : vérifie qu'il est allumé, branché à ta box, et que {}", if windows { "le serveur OpenSSH y est activé" } else { "« serveur SSH » était coché en installant Debian" })));
         }
         if mdp.is_empty() {
             return Err(s.echec(&app, "Ce Mac n'est pas encore autorisé sur le serveur : donne son mot de passe".into()));
         }
         s.detail(&app, "autorisation de ce Mac (clé SSH)");
-        if let Err(e) = autoriser_cle(&hote, &mdp).await {
+        if let Err(e) = autoriser_cle(&hote, &mdp, windows).await {
             return Err(s.echec(&app, format!("Connexion impossible : {e}")));
         }
         if !essai(hote.clone()).await {
             return Err(s.echec(&app, "Connexion impossible après l'autorisation".into()));
         }
     }
-    let m = Machine { nom: nom.clone(), hote: hote.clone(), port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None };
+    // le choix fait dans l'app et le vrai système doivent aller ensemble : les commandes ne sont pas les mêmes
+    match serveur_windows::systeme(&hote).await {
+        Some("windows") if !windows => return Err(s.echec(&app, "Ce serveur est sous Windows : reviens et choisis Windows".into())),
+        Some("linux") if windows => return Err(s.echec(&app, "Ce serveur est sous Linux : reviens et choisis Linux".into())),
+        _ => {}
+    }
+    let m = Machine { nom: nom.clone(), hote: hote.clone(), port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None, systeme: if windows { "windows".into() } else { String::new() } };
 
     // déjà une ferme : rien à installer
-    let deja = etat.appel(&m, reqwest::Method::GET, "ferme", None).await.is_ok();
-    if !deja {
+    let mut deja = etat.appel(&m, reqwest::Method::GET, "ferme", None).await.is_ok();
+    if deja && windows {
+        // la ferme de l'app ouverte sur ce PC ne compte pas : elle s'arrête avec l'app
+        deja = serveur_windows::executer(&m, "if(Test-Path \"$env:USERPROFILE\\ios-ferme\\service\"){'oui'}", 20).await.is_ok_and(|t| t == "oui");
+    }
+    if !deja && windows {
+        let fait = serveur_windows::installer(&hote, |l| match l.strip_prefix("== ") {
+            Some(t) => s.commencer(&app, t),
+            None => s.detail(&app, l),
+        })
+        .await;
+        if let Err(e) = fait {
+            return Err(s.echec(&app, e));
+        }
+        s.finir_etape(&app);
+    } else if !deja {
         // 2. droits : sudo sans mot de passe le temps de l'installation (retiré à la fin)
         s.commencer(&app, "Droits d'installation");
         let sans_mdp = matches!(tokio::time::timeout(Duration::from_secs(15), ssh(&hote).arg("sudo -n true").output()).await, Ok(Ok(ref o)) if o.status.success());
@@ -676,7 +713,7 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
             if mdp.is_empty() {
                 return Err(s.echec(&app, "Il faut le mot de passe du serveur pour installer".into()));
             }
-            let mut c = Command::new("ssh");
+            let mut c = poste::cmd("ssh");
             c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", &hote]);
             c.arg(r#"command -v sudo >/dev/null || { echo SANS_SUDO; exit 3; }; U=$(id -un); sudo -S -p '' sh -c "echo '$U ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/scx-installation && chmod 440 /etc/sudoers.d/scx-installation""#);
             let (ok, sortie) = ssh_avec_entree(c, &format!("{mdp}\n"), 30).await.map_err(|e| s.echec(&app, e))?;
@@ -694,7 +731,7 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
 
         // 3. le script d'installation, lu ligne à ligne : chaque « == étape » devient une étape de l'app
         // déposé dans un fichier d'abord : lu sur l'entrée, apt et curl en mangeraient la suite
-        let mut c = Command::new("ssh");
+        let mut c = poste::cmd("ssh");
         c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", &hote, "cat > /tmp/scx-installation.sh"]);
         let (ok, sortie) = ssh_avec_entree(c, INSTALLEUR_LINUX, 30).await.map_err(|e| s.echec(&app, e))?;
         if !ok {
@@ -783,8 +820,10 @@ async fn installer_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, 
         }
         s.finir_etape(&app);
     }
-    // les droits d'installation sont retirés (l'installeur a posé les droits restreints de l'app)
-    let _ = tokio::time::timeout(Duration::from_secs(15), ssh(&self::machine(&nom).map(|x| x.hote).unwrap_or(hote.clone())).arg("sudo -n rm -f /etc/sudoers.d/scx-installation").output()).await;
+    // Linux : les droits d'installation sont retirés (l'installeur a posé les droits restreints de l'app)
+    if !windows {
+        let _ = tokio::time::timeout(Duration::from_secs(15), ssh(&self::machine(&nom).map(|x| x.hote).unwrap_or(hote.clone())).arg("sudo -n rm -f /etc/sudoers.d/scx-installation").output()).await;
+    }
     s.fini = true;
     s.envoyer(&app);
     Ok(serde_json::to_value(&s).unwrap_or_default())
@@ -801,13 +840,13 @@ async fn passer_tailscale(etat: tauri::State<'_, Etat>, machine: String) -> Resu
     if ts.is_empty() {
         return Err(format!("{} n'est pas encore connectée à Tailscale", m.nom));
     }
-    let o = tokio::time::timeout(Duration::from_secs(3), Command::new("ssh").args(["-G", &m.hote]).stdin(Stdio::null()).output()).await.map_err(|_| "ssh -G")?.map_err(|e| e.to_string())?;
+    let o = tokio::time::timeout(Duration::from_secs(3), poste::cmd("ssh").args(["-G", &m.hote]).stdin(Stdio::null()).output()).await.map_err(|_| "ssh -G")?.map_err(|e| e.to_string())?;
     let utilisateur = String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("user ").map(str::to_owned)).unwrap_or_default();
     let hote = if utilisateur.is_empty() { ts.clone() } else { format!("{utilisateur}@{ts}") };
     // même machine, jointe par le réseau Tailscale : sa clé d'hôte est acceptée à la première connexion
     let essai = tokio::time::timeout(
         Duration::from_secs(15),
-        Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", &hote, "true"]).stdin(Stdio::null()).output(),
+        poste::cmd("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", &hote, "exit"]).stdin(Stdio::null()).output(),
     )
     .await
     .map_err(|_| format!("{hote} ne répond pas en SSH"))?
@@ -875,13 +914,29 @@ fn version_app() -> Value {
 /// le binaire de son service scx-ferme (l'ancien gardé en .avant-maj). Chaque étape part en événement
 /// « maj_serveur ». La compilation prend quelques minutes (la première, plus longue).
 #[tauri::command]
-async fn mettre_a_jour_serveur(app: tauri::AppHandle, machine: String) -> Result<String, String> {
+async fn mettre_a_jour_serveur(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, machine: String) -> Result<String, String> {
     use tauri::Emitter;
     let m = self::machine(&machine)?;
     if m.hote.is_empty() {
         return Err("ce Mac se met à jour avec l'app".into());
     }
     let dire = |texte: &str, pct: u32| { let _ = app.emit("maj_serveur", json!({"machine": machine, "texte": texte, "pct": pct})); };
+    if m.windows() {
+        dire("connexion", 2);
+        let (mut pct, mut titre) = (2, String::new());
+        let fait = serveur_windows::installer(&m.hote, |l| {
+            if let Some(t) = l.strip_prefix("== ") {
+                pct = (pct + 18).min(95);
+                titre = t.to_lowercase();
+            }
+            dire(&titre, pct);
+        })
+        .await;
+        etat.liaisons.lock().await.remove(&m.nom);
+        fait?;
+        dire("à jour", 100);
+        return Ok(format!("{} est à jour", m.nom));
+    }
     let commit = env!("SCX_COMMIT");
     let script = format!(r#"set -e
 exec 2>&1
@@ -944,7 +999,7 @@ echo "FINI"
 "#);
     dire("téléchargement du code", 2);
     // le WDA non signé livré avec l'app (paquet-mac.sh), envoyé avant le script qui le signe sur place
-    if let Some(livre) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/wda.ipa")))
+    if let Some(livre) = poste::ressources().map(|r| r.join("wda.ipa"))
         && let Ok(f) = std::fs::File::open(&livre)
     {
         let mut c = ssh(&m.hote);
@@ -1117,6 +1172,9 @@ async fn reglages_video(etat: tauri::State<'_, Etat>, machine: String, reglages:
 const AGENT_LOCAL: &str = "com.nunosint.scx-ferme";
 
 fn plist_local() -> PathBuf {
+    if cfg!(windows) {
+        return maison().join("ios-ferme/active"); // Windows : simple marque « ferme activée » (poste::ferme)
+    }
     maison().join(format!("Library/LaunchAgents/{AGENT_LOCAL}.plist"))
 }
 
@@ -1128,7 +1186,7 @@ fn scx_local() -> Option<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent() {
-            essais.push(d.join("scx"));
+            essais.push(d.join(format!("scx{}", std::env::consts::EXE_SUFFIX)));
         }
     }
     essais.push(maison().join("ios-scrcpy/rust/target/release/scx"));
@@ -1137,7 +1195,7 @@ fn scx_local() -> Option<PathBuf> {
     let mut bons: Vec<(std::time::SystemTime, PathBuf)> = essais
         .into_iter()
         .filter(|p| p.is_file())
-        .filter(|p| std::process::Command::new(p).args(["ferme", "--help"]).output().is_ok_and(|o| o.status.success()))
+        .filter(|p| poste::cmd_sync(p).args(["ferme", "--help"]).output().is_ok_and(|o| o.status.success()))
         .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
         .collect();
     bons.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1158,7 +1216,7 @@ fn trace_ui(texte: String) {
 
 /// Le programme scx existe (sans le lancer : appelé à chaque lecture des outils).
 fn scx_local_rapide() -> bool {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("scx").is_file())).unwrap_or(false)
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(format!("scx{}", std::env::consts::EXE_SUFFIX)).is_file())).unwrap_or(false)
         || ["release", "essai"].iter().any(|p| maison().join(format!("ios-scrcpy/rust/target/{p}/scx")).is_file())
 }
 
@@ -1171,12 +1229,12 @@ async fn installer_python() -> Result<String, String> {
     }
     let venv = depot.join(".venv");
     if !venv.join("bin/python").is_file() {
-        let o = Command::new("python3").args(["-m", "venv"]).arg(&venv).output().await.map_err(|e| format!("python3 introuvable : {e}"))?;
+        let o = poste::cmd("python3").args(["-m", "venv"]).arg(&venv).output().await.map_err(|e| format!("python3 introuvable : {e}"))?;
         if !o.status.success() {
             return Err(format!("création de l'environnement : {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")));
         }
     }
-    let o = Command::new(venv.join("bin/python"))
+    let o = poste::cmd(venv.join("bin/python"))
         .args(["-m", "pip", "install", "--disable-pip-version-check", "-q", "-r"])
         .arg(depot.join("requirements.txt"))
         .output()
@@ -1196,7 +1254,7 @@ fn fin_journal_local() -> String {
 }
 
 fn uid() -> String {
-    std::process::Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+    poste::cmd_sync("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
 }
 
 /// À l'ouverture de l'app : la ferme de ce Mac, si elle est activée (plist présent), démarre avec elle.
@@ -1221,13 +1279,19 @@ fn demarrer_ferme_locale() {
 
 /// En quittant l'app : la ferme de ce Mac s'arrête avec elle (elle reste activée, et repart à la prochaine ouverture).
 fn arreter_ferme_locale() {
+    #[cfg(windows)]
+    return poste::ferme::arreter();
+    #[cfg(not(windows))]
     if plist_local().is_file() {
-        let _ = std::process::Command::new("launchctl").args(["bootout", &format!("gui/{}/{AGENT_LOCAL}", uid())]).output();
+        let _ = poste::cmd_sync("launchctl").args(["bootout", &format!("gui/{}/{AGENT_LOCAL}", uid())]).output();
     }
 }
 
 fn agent_local_actif() -> bool {
-    std::process::Command::new("launchctl")
+    #[cfg(windows)]
+    return poste::ferme::active();
+    #[cfg(not(windows))]
+    poste::cmd_sync("launchctl")
         .args(["print", &format!("gui/{}/{AGENT_LOCAL}", uid())])
         .output()
         .map(|o| o.status.success())
@@ -1239,7 +1303,11 @@ async fn ferme_locale_etat() -> Value {
     tokio::task::spawn_blocking(ferme_locale_etat_sync).await.unwrap_or_default()
 }
 fn ferme_locale_etat_sync() -> Value {
-    json!({"active": agent_local_actif(), "installee": plist_local().is_file(),
+    #[cfg(windows)]
+    let service = poste::ferme::service();
+    #[cfg(not(windows))]
+    let service = false;
+    json!({"active": agent_local_actif(), "service": service, "installee": plist_local().is_file() || (cfg!(windows) && agent_local_actif()),
            "config": maison().join("ios-ferme/ferme.json").is_file(), "journal": fin_journal_local()})
 }
 
@@ -1259,10 +1327,18 @@ fn plus_recent(source: &std::path::Path, cible: &std::path::Path) -> bool {
     }
 }
 fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
+    #[cfg(windows)]
+    if poste::ferme::service() {
+        return if activer { Ok(ferme_locale_etat_sync()) } else { Err("ce PC est un serveur : sa ferme se gère dans Paramètres › Serveurs, sur le poste qui l'a installée".into()) };
+    }
     let dossier = maison().join("ios-ferme");
     let plist = plist_local();
+    #[cfg(not(windows))]
     let domaine = format!("gui/{}", uid());
-    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{domaine}/{AGENT_LOCAL}")]).output();
+    #[cfg(not(windows))]
+    let _ = poste::cmd_sync("launchctl").args(["bootout", &format!("{domaine}/{AGENT_LOCAL}")]).output();
+    #[cfg(windows)]
+    poste::ferme::arreter();
     if !activer {
         let _ = std::fs::remove_file(&plist);
         return Ok(ferme_locale_etat_sync());
@@ -1274,12 +1350,13 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
         Ok(j) if !j.trim().is_empty() => j.trim().to_owned(),
         _ => {
             let mut octets = [0u8; 12];
-            std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut octets)).map_err(|e| e.to_string())?;
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut octets).map_err(|e| e.to_string())?;
             let j: String = octets.iter().map(|b| format!("{b:02x}")).collect();
             std::fs::write(&fichier_jeton, &j).map_err(|e| e.to_string())?;
             j
         }
     };
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&fichier_jeton, std::fs::Permissions::from_mode(0o600));
@@ -1296,8 +1373,9 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
         }
         std::fs::write(&config, serde_json::to_vec_pretty(&c).unwrap()).map_err(|e| e.to_string())?;
     }
-    let echapper = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let journal = dossier.join("ferme.log");
+    #[cfg(not(windows))]
+    let echapper = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     // WDA copié hors de Documents : macOS demande l'accès à Documents à chaque nouvelle compilation de scx,
     // et la ferme restait bloquée derrière cette question
     let ipa = maison().join(".local/share/scx/wda.ipa");
@@ -1308,7 +1386,7 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
             let _ = std::fs::copy(&source, &ipa);
         }
     } else if !ipa.is_file()
-        && let Some(livre) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/wda.ipa")))
+        && let Some(livre) = poste::ressources().map(|r| r.join("wda.ipa"))
         && livre.is_file()
     {
         // version téléchargée : le WDA livré sans signature, signé par la ferme une fois un compte Apple connecté
@@ -1317,6 +1395,20 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
         let _ = std::fs::copy(&livre, &ipa);
     }
     poser_image_dev();
+    #[cfg(windows)]
+    {
+        poste::ferme::demarrer(&scx, &config, &ipa, &jeton, &journal)?;
+        // elle doit tenir debout : sinon on dit pourquoi, et elle reste coupée
+        std::thread::sleep(Duration::from_millis(1500));
+        if !poste::ferme::active() {
+            let _ = std::fs::remove_file(&plist);
+            let fin = fin_journal_local();
+            return Err(format!("La ferme de ce Mac ne démarre pas{}", if fin.is_empty() { String::new() } else { format!(" : {fin}") }));
+        }
+        std::fs::write(&plist, "").map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
     let contenu = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1347,20 +1439,21 @@ fn ferme_locale_sync(activer: bool) -> Result<Value, String> {
     }
     // journal neuf : les erreurs affichées sont celles de ce démarrage
     let _ = std::fs::write(&journal, "");
-    let sortie = std::process::Command::new("launchctl").args(["bootstrap", &domaine, &plist.to_string_lossy()]).output().map_err(|e| e.to_string())?;
+    let sortie = poste::cmd_sync("launchctl").args(["bootstrap", &domaine, &plist.to_string_lossy()]).output().map_err(|e| e.to_string())?;
     if !sortie.status.success() {
         return Err(format!("launchctl : {}", String::from_utf8_lossy(&sortie.stderr).trim()));
     }
     // RunAtLoad coupé (pas de ferme à l'ouverture de session sans l'app) : on la lance nous-mêmes
-    let _ = std::process::Command::new("launchctl").args(["kickstart", &format!("{domaine}/{AGENT_LOCAL}")]).output();
+    let _ = poste::cmd_sync("launchctl").args(["kickstart", &format!("{domaine}/{AGENT_LOCAL}")]).output();
     // la ferme doit tenir debout : sinon on la coupe (pas de relance en boucle) et on dit pourquoi
     std::thread::sleep(Duration::from_millis(1500));
-    let info = std::process::Command::new("launchctl").args(["print", &format!("{domaine}/{AGENT_LOCAL}")]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let info = poste::cmd_sync("launchctl").args(["print", &format!("{domaine}/{AGENT_LOCAL}")]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     if !info.contains("state = running") {
-        let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{domaine}/{AGENT_LOCAL}")]).output();
+        let _ = poste::cmd_sync("launchctl").args(["bootout", &format!("{domaine}/{AGENT_LOCAL}")]).output();
         let _ = std::fs::remove_file(&plist);
         let fin = fin_journal_local();
         return Err(format!("La ferme de ce Mac ne démarre pas{}", if fin.is_empty() { String::new() } else { format!(" : {fin}") }));
+    }
     }
     Ok(ferme_locale_etat_sync())
 }
@@ -1371,6 +1464,9 @@ async fn serveur_action(machine: String, action: String) -> Result<String, Strin
     let m = self::machine(&machine)?;
     if m.hote.is_empty() {
         // Ce Mac : seulement la ferme (usbmuxd et le reste appartiennent à macOS)
+        if cfg!(windows) && matches!(action.as_str(), "ferme_relancer" | "usb_relancer") {
+            return ferme_locale(true).await.map(|_| "Ferme de ce Mac relancée".into());
+        }
         let domaine = format!("gui/{}/{AGENT_LOCAL}", uid());
         let args: Vec<&str> = match action.as_str() {
             "ferme_relancer" | "usb_relancer" => vec!["kickstart", "-k", &domaine],
@@ -1378,8 +1474,11 @@ async fn serveur_action(machine: String, action: String) -> Result<String, Strin
             "ferme_demarrer" => return ferme_locale(true).await.map(|_| "Ferme de ce Mac démarrée".into()),
             _ => return Err("pas disponible pour ce Mac".into()),
         };
-        let sortie = std::process::Command::new("launchctl").args(&args).output().map_err(|e| e.to_string())?;
+        let sortie = poste::cmd_sync("launchctl").args(&args).output().map_err(|e| e.to_string())?;
         return if sortie.status.success() { Ok("Ferme de ce Mac relancée".into()) } else { Err(String::from_utf8_lossy(&sortie.stderr).trim().to_owned()) };
+    }
+    if m.windows() {
+        return serveur_windows::action(&m, &action).await;
     }
     let (commande, fait) = match action.as_str() {
         "ferme_relancer" => ("sudo -n systemctl restart scx-ferme", "Ferme relancée : les iPhones redémarrent un par un"),
@@ -1421,14 +1520,14 @@ async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, o
             corps["op"] = json!("presse_lire");
             let v = etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await?;
             let texte = v["texte"].as_str().unwrap_or_default().to_owned();
-            ecrire_presse_mac(&texte)?;
+            poste::ecrire_presse(&texte)?;
             return Ok(json!({"ok": true, "message": if texte.is_empty() { "Presse-papiers de l'iPhone vide".to_owned() } else { format!("Copié sur le Mac ({} caractères)", texte.chars().count()) }}));
         }
         // presse-papiers du Mac → celui de l'iPhone
         "presse_vers_tel" => {
-            let sortie = std::process::Command::new("pbpaste").output().map_err(|e| e.to_string())?;
+            let presse = poste::lire_presse()?;
             corps["op"] = json!("presse_ecrire");
-            corps["texte"] = json!(String::from_utf8_lossy(&sortie.stdout));
+            corps["texte"] = json!(presse);
         }
         "apps" | "icones" | "journal" | "reseau" | "ouvrir_url" | "connectivite" | "raccourci" | "raccourci_installer" | "raccourci_etat" | "wifi_installer" | "wifi_etat" | "maj_wda" | "lancer" | "fermer_app" | "tourner" | "position" | "glisser" | "texte" => corps["op"] = json!(op),
         _ => return Err("outil inconnu".into()),
@@ -1436,27 +1535,20 @@ async fn outil_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String, o
     etat.appel(&m, reqwest::Method::POST, "outil", Some(corps)).await
 }
 
-fn ecrire_presse_mac(texte: &str) -> Result<(), String> {
-    use std::io::Write;
-    let mut p = std::process::Command::new("pbcopy").stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    p.stdin.take().unwrap().write_all(texte.as_bytes()).map_err(|e| e.to_string())?;
-    p.wait().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 /// Capture d'écran en pleine résolution, enregistrée sur le Bureau ; rend le chemin du fichier.
 #[tauri::command]
-async fn capture_tel(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<String, String> {
+async fn capture_tel(app: tauri::AppHandle, etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<String, String> {
     let (_, octets) = etat.octets(&self::machine(&machine)?, "capture", &tel).await?;
     let propre: String = tel.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let dossier = maison().join("Desktop");
+    // le vrai Bureau : sous Windows, OneDrive le déplace souvent
+    let dossier = tauri::Manager::path(&app).desktop_dir().unwrap_or_else(|_| maison().join("Desktop"));
     let chemin = dossier.join(format!("{propre} {}.png", chrono_local()));
     std::fs::write(&chemin, octets).map_err(|e| e.to_string())?;
     Ok(chemin.to_string_lossy().into_owned())
 }
 
 fn chrono_local() -> String {
-    std::process::Command::new("date").arg("+%Y-%m-%d à %H.%M.%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+    chrono::Local::now().format("%Y-%m-%d à %H.%M.%S").to_string()
 }
 
 /// Dernière version publiée sur GitHub (dépôt public) : rien si c'est la nôtre ou plus ancienne, si le dépôt
@@ -1480,13 +1572,16 @@ async fn verifier_maj() -> Result<Value, String> {
     if tag.is_empty() || nombres(&tag) <= nombres(env!("CARGO_PKG_VERSION")) {
         return Ok(json!({"disponible": false}));
     }
-    let ext = if cfg!(target_os = "macos") { "-mac.zip" } else { ".AppImage" };
+    let ext = if cfg!(target_os = "macos") { "-mac.zip" } else if cfg!(windows) { INSTALLATEUR_WINDOWS } else { ".AppImage" };
     let fichier = v.get("assets").and_then(|a| a.as_array()).and_then(|a| {
         a.iter().filter_map(|x| x.get("browser_download_url").and_then(|u| u.as_str())).find(|u| u.ends_with(ext)).map(str::to_owned)
     });
     let page = v.get("html_url").and_then(|u| u.as_str()).unwrap_or("https://github.com/nunosint/ios-scrcpy/releases/latest");
     Ok(json!({"disponible": true, "version": tag, "actuelle": env!("CARGO_PKG_VERSION"), "url": fichier.as_deref().unwrap_or(page), "page": page}))
 }
+
+/// Le fichier d'installation Windows d'une version publiée
+const INSTALLATEUR_WINDOWS: &str = "ios-scrcpy-windows-setup.exe";
 
 /// Où mettre la nouvelle app : à la place de celle-ci, sauf si macOS la fait tourner depuis une copie temporaire
 /// (« App Translocation » : app ouverte depuis Téléchargements sans être déplacée) ; alors dans /Applications.
@@ -1513,9 +1608,10 @@ fn somme_attendue(sommes: &str, nom: &str) -> Option<String> {
 #[tauri::command]
 async fn mettre_a_jour_app(app: tauri::AppHandle) -> Result<Value, String> {
     use tauri::Emitter;
-    if !cfg!(target_os = "macos") {
-        return Err("mise à jour dans l'app : seulement sur Mac".into());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("mise à jour dans l'app : seulement sur Mac et Windows".into());
     }
+    let paquet = if cfg!(windows) { INSTALLATEUR_WINDOWS } else { "ios-scrcpy-mac.zip" };
     let dire = |texte: &str, pct: u32| { let _ = app.emit("maj_app", json!({"texte": texte, "pct": pct})); };
     let client = reqwest::Client::new();
     let demander = |url: &str| client.get(url).header("User-Agent", "ios-scrcpy");
@@ -1527,16 +1623,16 @@ async fn mettre_a_jour_app(app: tauri::AppHandle) -> Result<Value, String> {
     let version = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or_default().trim_start_matches('v').to_owned();
     let lien = |nom: &str| v.get("assets").and_then(|a| a.as_array()).and_then(|a| a.iter().find(|x| x.get("name").and_then(|n| n.as_str()) == Some(nom)))
         .and_then(|x| x.get("browser_download_url")).and_then(|u| u.as_str()).map(str::to_owned);
-    let (Some(url_zip), Some(url_sommes)) = (lien("ios-scrcpy-mac.zip"), lien("SHA256SUMS.txt")) else {
-        return Err(format!("la version {version} n'a pas ios-scrcpy-mac.zip et SHA256SUMS.txt"));
+    let (Some(url_zip), Some(url_sommes)) = (lien(paquet), lien("SHA256SUMS.txt")) else {
+        return Err(format!("la version {version} n'a pas {paquet} et SHA256SUMS.txt"));
     };
-    let dossier = maison().join("Library/Caches/com.nunosint.scx/maj-app");
+    let dossier = if cfg!(windows) { std::env::temp_dir().join("ios-scrcpy-maj") } else { maison().join("Library/Caches/com.nunosint.scx/maj-app") };
     let _ = std::fs::remove_dir_all(&dossier);
     std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
     // téléchargement par morceaux, avec l'avancement
     let mut r = demander(&url_zip).timeout(Duration::from_secs(600)).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("téléchargement : {e}"))?;
     let total = r.content_length().unwrap_or(0);
-    let zip = dossier.join("ios-scrcpy-mac.zip");
+    let zip = dossier.join(paquet);
     let mut f = std::fs::File::create(&zip).map_err(|e| e.to_string())?;
     let (mut recu, mut dernier) = (0u64, u32::MAX);
     while let Some(morceau) = r.chunk().await.map_err(|e| format!("téléchargement : {e}"))? {
@@ -1552,15 +1648,25 @@ async fn mettre_a_jour_app(app: tauri::AppHandle) -> Result<Value, String> {
     dire("vérification", 88);
     let sommes = demander(&url_sommes).timeout(Duration::from_secs(30)).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?
         .text().await.map_err(|e| e.to_string())?;
-    let attendue = somme_attendue(&sommes, "ios-scrcpy-mac.zip").ok_or("SHA256SUMS.txt ne donne pas la somme de ios-scrcpy-mac.zip")?;
-    let calcul = std::process::Command::new("shasum").args(["-a", "256"]).arg(&zip).output().map_err(|e| e.to_string())?;
-    let obtenue = String::from_utf8_lossy(&calcul.stdout).split_whitespace().next().unwrap_or_default().to_lowercase();
+    let attendue = somme_attendue(&sommes, paquet).ok_or_else(|| format!("SHA256SUMS.txt ne donne pas la somme de {paquet}"))?;
+    let obtenue = poste::sha256(&zip).map_err(|e| e.to_string())?;
     if obtenue != attendue {
         return Err("le fichier téléchargé ne correspond pas à sa somme SHA-256 : rien n'a été changé".into());
     }
+    if cfg!(windows) {
+        // l'installateur silencieux attend la fin de l'app, remplace les fichiers et la rouvre
+        poste::cmd_sync(&zip).args(["/S", "/RELANCER"]).stdin(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        dire("redémarrage de l'app", 100);
+        let quitter = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            quitter.exit(0);
+        });
+        return Ok(json!({"version": version, "cible": "", "deplacee": false}));
+    }
     dire("décompression", 92);
     let extrait = dossier.join("extrait");
-    let sortie = std::process::Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(&extrait).output().map_err(|e| e.to_string())?;
+    let sortie = poste::cmd_sync("ditto").args(["-x", "-k"]).arg(&zip).arg(&extrait).output().map_err(|e| e.to_string())?;
     let neuve = extrait.join("ios-scrcpy.app");
     if !sortie.status.success() || !neuve.join("Contents/MacOS/ios-scrcpy").is_file() {
         return Err(format!("décompression ratée : {}", String::from_utf8_lossy(&sortie.stderr).trim()));
@@ -1570,7 +1676,7 @@ async fn mettre_a_jour_app(app: tauri::AppHandle) -> Result<Value, String> {
     if lue != version {
         return Err(format!("l'app téléchargée annonce la version « {lue} » au lieu de {version} : rien n'a été changé"));
     }
-    let _ = std::process::Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(&neuve).output();
+    let _ = poste::cmd_sync("xattr").args(["-dr", "com.apple.quarantine"]).arg(&neuve).output();
     let bundle = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.parent()?.to_path_buf())).ok_or("emplacement de l'app inconnu")?;
     let cible = cible_maj_app(&bundle);
     // droit d'écrire à côté de la cible (sinon le script échouerait une fois l'app quittée)
@@ -1590,7 +1696,7 @@ rm -rf "$CIBLE.ancienne"
 if mv "$NEUVE" "$CIBLE"; then rm -rf "$CIBLE.ancienne"; else mv "$CIBLE.ancienne" "$CIBLE"; fi
 open "$CIBLE"
 "#).map_err(|e| e.to_string())?;
-    std::process::Command::new("/bin/bash").arg(&script).arg(std::process::id().to_string()).arg(&neuve).arg(&cible)
+    poste::cmd_sync("/bin/bash").arg(&script).arg(std::process::id().to_string()).arg(&neuve).arg(&cible)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().map_err(|e| e.to_string())?;
     dire("redémarrage de l'app", 100);
@@ -1678,7 +1784,7 @@ fn montrer_fichier(chemin: String) -> Result<(), String> {
     if !chemin.starts_with(&*maison().to_string_lossy()) {
         return Err("chemin refusé".into());
     }
-    std::process::Command::new("open").args(["-R", &chemin]).spawn().map(|_| ()).map_err(|e| e.to_string())
+    poste::montrer(&chemin)
 }
 
 /// Relance USB automatique d'un iPhone branché qui se vide, sous un seuil de batterie.
@@ -1790,7 +1896,7 @@ async fn infos(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Re
 #[tauri::command]
 async fn outils() -> Value {
     async fn ok(c: &std::ffi::OsStr, a: &[&str]) -> bool {
-        Command::new(c).args(a).stdout(Stdio::null()).stderr(Stdio::null()).status().await.is_ok_and(|s| s.success())
+        poste::cmd(c).args(a).stdout(Stdio::null()).stderr(Stdio::null()).status().await.is_ok_and(|s| s.success())
     }
     // Pour les iPhones branchés sur ce poste : l'environnement Python d'ios_scrcpy.py (pymobiledevice3) et go-ios (WDA)
     let depot = maison().join("ios-scrcpy/archive/v1");
@@ -1810,11 +1916,26 @@ async fn outils() -> Value {
             "pymobiledevice3": pmd3,
             "goios": goios,
             "scx": scx_local_rapide(),
+            // Windows : sans le service d'Apple (usbmuxd, port 27015), aucun iPhone branché n'est vu
+            "pilote_apple": !cfg!(windows) || tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(("127.0.0.1", 27015))).await.is_ok_and(|r| r.is_ok()),
         },
         "apple": scx_apple::Config::lire().is_ok(),
         "signature": scx_apple::dossier_signature().join("cle.pem").exists(),
         "serveurs": lire_machines().len(),
     })
+}
+
+/// Windows : installe le service USB d'Apple s'il manque (Windows demande l'accord de l'utilisateur).
+#[tauri::command]
+async fn installer_pilote_apple() -> Result<String, String> {
+    let script = poste::ressources().map(|r| r.join("pilote-apple.ps1")).filter(|f| cfg!(windows) && f.is_file()).ok_or("seulement dans l'app Windows installée")?;
+    let o = tokio::time::timeout(Duration::from_secs(600), poste::cmd("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script).output())
+        .await
+        .map_err(|_| "installation trop longue")?
+        .map_err(|e| e.to_string())?;
+    let sortie = String::from_utf8_lossy(&o.stdout);
+    let fin = sortie.trim().lines().last().unwrap_or("échec").trim_start_matches("ERREUR ").to_owned();
+    if o.status.success() { Ok(fin) } else { Err(fin) }
 }
 
 /// Enregistre la clé d'API Apple déposée : copiée dans ~/.config/scx (lisible par toi seul), vérifiée chez Apple.
@@ -1860,7 +1981,9 @@ async fn definir_code(machine: String, fichier: String, code: String) -> Result<
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) || code.len() > 32 {
         return Err("code attendu : chiffres (ou lettres), 32 au plus".into());
     }
-    if !fichier.starts_with('/') || fichier.contains(['\'', '"', '$', '`', ';', '\n']) {
+    // C:\… : serveur Windows, ou ce PC
+    let absolu = fichier.starts_with('/') || (fichier.as_bytes().get(1) == Some(&b':') && fichier.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if !absolu || fichier.contains(['\'', '"', '$', '`', ';', '\n']) {
         return Err("chemin du fichier de code inattendu".into());
     }
     let m = self::machine(&machine)?;
@@ -1874,7 +1997,7 @@ async fn definir_code(machine: String, fichier: String, code: String) -> Result<
     }
     let mut enfant = ssh(&m.hote)
         // Le chemin vient de la ferme (absolu) ; les guillemets simples y sont refusés plus haut.
-        .arg(format!("umask 077; mkdir -p \"$(dirname '{fichier}')\" && cat > '{fichier}'"))
+        .arg(if m.windows() { serveur_windows::commande(&serveur_windows::ecrire_secret(&fichier)) } else { format!("umask 077; mkdir -p \"$(dirname '{fichier}')\" && cat > '{fichier}'") })
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -1904,7 +2027,8 @@ async fn ajouter_serveur(etat: tauri::State<'_, Etat>, nom: String, hote: String
     if machines.iter().any(|m| m.nom == nom) || nom == "Ce Mac" {
         return Err(format!("« {nom} » existe déjà"));
     }
-    let m = Machine { nom, hote, port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None };
+    let systeme = serveur_windows::systeme(&hote).await.filter(|s| *s == "windows").unwrap_or_default().to_owned();
+    let m = Machine { nom, hote, port_api: 8700, fichier_jeton: jeton_defaut(), reveil: None, systeme };
     let ferme = etat.appel(&m, reqwest::Method::GET, "ferme", None).await?;
     machines.push(m);
     ecrire_machines(&machines)?;
@@ -1957,15 +2081,26 @@ async fn apple_modifier(action: String, id: String) -> Result<(), String> {
 
 /// Tunnels du direct laissés par une app arrêtée sans passer par sa sortie (kill, plantage) : rattachés à
 /// launchd (parent 1), reconnus à leurs options. Fermés au démarrage (il y en avait des centaines).
+#[cfg(windows)]
 fn fermer_tunnels_orphelins() {
-    let Ok(o) = std::process::Command::new("ps").args(["-ax", "-o", "pid=,ppid=,args="]).output() else { return };
+    // à part : PowerShell met une à deux secondes
+    std::thread::spawn(|| {
+        let _ = poste::cmd_sync("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name='ssh.exe'\" | Where-Object { $_.CommandLine -match 'ServerAliveCountMax=2' -and $_.CommandLine -match '-N -o ExitOnForwardFailure=yes -L ' -and -not (Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
+            .stdin(Stdio::null()).output();
+    });
+}
+#[cfg(not(windows))]
+fn fermer_tunnels_orphelins() {
+    let Ok(o) = poste::cmd_sync("ps").args(["-ax", "-o", "pid=,ppid=,args="]).output() else { return };
     for l in String::from_utf8_lossy(&o.stdout).lines() {
         let mut it = l.split_whitespace();
         let (Some(pid), Some(ppid)) = (it.next(), it.next()) else { continue };
         let args: Vec<&str> = it.collect();
         let args = args.join(" ");
         if ppid == "1" && args.starts_with("ssh -o BatchMode=yes") && args.contains("-N -o ExitOnForwardFailure=yes -L ") {
-            let _ = std::process::Command::new("kill").arg(pid).status();
+            let _ = poste::cmd_sync("kill").arg(pid).status();
         }
     }
 }
@@ -2117,6 +2252,9 @@ async fn ecran_message(app: tauri::AppHandle, message: Value) -> Result<(), Stri
 }
 
 fn main() {
+    if poste::preparer() {
+        return;
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
     fermer_tunnels_orphelins();
     tauri::Builder::default()
@@ -2132,19 +2270,22 @@ fn main() {
             tauri::async_runtime::spawn(site_mac::servir(app.handle().clone()));
             // SCX_VUE=apple|traiter|serveurs|tutoriels : ouvre l'app sur cette page (essais, liens).
             let vue = std::env::var("SCX_VUE").unwrap_or_default();
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+            let fenetre = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("ios-scrcpy")
                 .inner_size(1200.0, 780.0)
                 .min_inner_size(900.0, 560.0)
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true)
-                .initialization_script(format!("window.SCX_VUE = {};", serde_json::to_string(&vue).unwrap()))
-                .build()?;
+                .initialization_script(format!("window.SCX_VUE = {}; window.SCX_OS = \"{}\";", serde_json::to_string(&vue).unwrap(), std::env::consts::OS));
+            #[cfg(target_os = "macos")]
+            let fenetre = fenetre.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+            // barre de titre de Windows : sombre, comme l'app
+            #[cfg(windows)]
+            let fenetre = fenetre.theme(Some(tauri::Theme::Dark));
+            fenetre.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message
@@ -2280,7 +2421,7 @@ fn shell_quote(t: &str) -> String {
 /// Image développeur livrée avec l'app, posée là où la ferme la lit (~/.local/share/scx/ddi) quand elle y manque :
 /// un Mac sans Xcode n'en a pas, et sans elle aucun iPhone ne démarre (ni doigt, ni WDA, ni vidéo CoreDevice).
 fn poser_image_dev() {
-    poser_image_dev_dans(&maison().join(".local/share/scx/ddi"), std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/ddi"))).as_deref());
+    poser_image_dev_dans(&maison().join(".local/share/scx/ddi"), poste::ressources().map(|r| r.join("ddi")).as_deref());
 }
 fn poser_image_dev_dans(dossier: &std::path::Path, livree: Option<&std::path::Path>) -> bool {
     const FICHIERS: [&str; 3] = ["Image.dmg", "Image.trustcache", "BuildManifest.plist"];
