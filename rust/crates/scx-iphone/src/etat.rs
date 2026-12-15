@@ -27,6 +27,26 @@ pub struct Pilotage {
     pub depuis: Option<u64>,
 }
 
+/// Une autorisation d'iOS (Réglages › ios-scrcpy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EtatAcces {
+    ADemander,
+    Autorise,
+    /// une partie seulement (photos choisies, par exemple)
+    Limite,
+    Refuse,
+    /// demandé, mais iOS ne dit pas la réponse (réseau local)
+    Demande,
+    /// pas sur cet iPhone
+    Absent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Acces {
+    pub nom: String,
+    pub etat: EtatAcces,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Etat {
     pub nom: String,
@@ -55,6 +75,10 @@ pub struct Etat {
     pub version: String,
     /// identifiant de l'app (celui du runner WDA)
     pub identifiant: String,
+    /// autorisations de l'app, lues seulement quand la page Réglages est ouverte
+    pub acces: Vec<Acces>,
+    /// les questions d'iOS sont en train d'être posées
+    pub acces_en_cours: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

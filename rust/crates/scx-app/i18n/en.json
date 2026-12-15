@@ -1401,5 +1401,22 @@
  "Rien sur {0}.": "Nothing on {0}.",
  "Voir {0} ailleurs": "Show {0} elsewhere",
  "{0} trouvé{1} sur {2}": "{0} of {2} found",
- "Ouvrir un iPhone": "Open an iPhone"
+ "Ouvrir un iPhone": "Open an iPhone",
+ "Accès de l'app": "App access",
+ "Tout autoriser": "Allow all",
+ "À demander": "Not asked yet",
+ "Demandé": "Asked",
+ "Autorisé": "Allowed",
+ "Refusé": "Denied",
+ "Limité": "Limited",
+ "Réponds aux questions de l'iPhone, l'une après l'autre.": "Answer the iPhone's questions one by one.",
+ "Un accès refusé se change dans les Réglages de l'iPhone.": "A denied access can be changed in the iPhone's Settings.",
+ "Micro": "Microphone",
+ "Calendriers": "Calendars",
+ "Rappels": "Reminders",
+ "Réseau local": "Local network",
+ "Mouvements et forme": "Motion & Fitness",
+ "Reconnaissance vocale": "Speech recognition",
+ "Médias et Apple Music": "Media & Apple Music",
+ "Suivi par les apps": "App tracking"
 }
