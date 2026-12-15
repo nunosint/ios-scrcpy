@@ -1452,6 +1452,7 @@ async function lancerOutil(t, k, extra = {}) {
       await invoke("geste", { machine: t.machine, action: k === "relancer_wda" ? "relancer" : k, tel: t.nom, nom: null });
       if (k !== "relancer_wda") { etat.sombre[cle] = k === "verrouiller"; relireApres(t.machine, t.nom); }
       if (k === "relancer_wda") toast("WDA relancé");
+      if (k === "deverrouiller") codeManquant(t.machine);
     } else {
       const op = { tourner_g: "tourner", tourner_d: "tourner", notifications: "glisser", controle: "glisser", recherche: "glisser" }[k] || k;
       const params = { tourner_g: { sens: "gauche" }, tourner_d: { sens: "droite" }, notifications: { nom: "notifications" }, controle: { nom: "controle", bas: aBoutonHome((t.mesures || {}).modele) }, recherche: { nom: "recherche" } }[k] || extra.params || {};
@@ -3073,6 +3074,7 @@ async function toutDeverrouiller(action = "deverrouiller") {
     relireApres(t.machine, t.nom); ok();
   }, i * 250))));
   etat.occupe[cle] = false; rendre();
+  if (action === "deverrouiller") new Set(prets.map((t) => t.machine)).forEach(codeManquant);
 }
 // iPhone pas signé (WDA impossible) : « Signer » à côté du choix de l'image. Pendant la signature : où elle en est,
 // en direct (étape et durée), et le détail au survol (état chez Apple, début, vérifications).
@@ -3560,6 +3562,11 @@ function poserEcran(machine, nom, sombre) {
   if (!sombre) etat.allumeA[cle] = Date.now(); else delete etat.allumeA[cle];
   setTimeout(() => lireVignette(machine, nom), 2500);
 }
+// « Déverrouiller » sans code enregistré s'arrête à l'écran de saisie de l'iPhone : le dire, et y mener
+function codeManquant(machine) {
+  if (etat.flotte.find((m) => m.machine === machine)?.ferme?.code !== false) return;
+  toast(`Pas de code enregistré sur ${machine} : l'iPhone reste sur sa saisie du code`, 9000, WEB ? null : { texte: "Enregistrer le code", faire: () => aller("codes") });
+}
 async function faireGeste(machine, nom, action, extra = {}) {
   const cle = machine + "/" + nom;
   etat.occupe[cle + action] = true; rendre();
@@ -3572,6 +3579,7 @@ async function faireGeste(machine, nom, action, extra = {}) {
     if (SUIVIS[action]) suivreAction(machine, nom, action, appel);
     const r = await appel;
     if (action === "deverrouiller" || action === "verrouiller") poserEcran(machine, nom, action === "verrouiller");
+    if (action === "deverrouiller") codeManquant(machine);
     if (action === "tester") {
       etat.tests[cle] = r;
       panneauTests(nom, r);

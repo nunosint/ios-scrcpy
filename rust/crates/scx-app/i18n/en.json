@@ -1397,5 +1397,7 @@
  "Elle démarre avec l'app et s'arrête quand tu la quittes.": "It starts with the app and stops when you quit it.",
  "Ce PC est un serveur : elle tourne même sans l'app.": "This PC is a server: it runs even without the app.",
  "téléchargé chez Apple, sous sa licence": "downloaded from Apple, under its license",
- "Pilote USB d'Apple installé": "Apple USB driver installed"
+ "Pilote USB d'Apple installé": "Apple USB driver installed",
+ "Pas de code enregistré sur {0} : l'iPhone reste sur sa saisie du code": "No passcode saved on {0}: the iPhone stays on its passcode screen",
+ "Enregistrer le code": "Save the passcode"
 }
