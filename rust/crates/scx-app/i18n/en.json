@@ -1400,5 +1400,6 @@
  "Aucun iPhone trouvé": "No iPhone found",
  "Rien sur {0}.": "Nothing on {0}.",
  "Voir {0} ailleurs": "Show {0} elsewhere",
- "{0} trouvé{1} sur {2}": "{0} of {2} found"
+ "{0} trouvé{1} sur {2}": "{0} of {2} found",
+ "Ouvrir un iPhone": "Open an iPhone"
 }

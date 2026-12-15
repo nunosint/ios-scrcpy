@@ -2185,6 +2185,12 @@ const PONT_ECRAN: &str = r#"(() => {
   if (window.top !== window) return;
   const pont = { postMessage: (m) => { try { window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'scx_ecran', payload: m }); } catch (e) {} } };
   try { Object.defineProperty(window, 'parent', { get: () => pont, configurable: true }); } catch (e) {}
+  // ⌘K : la recherche de l'app s'ouvre aussi quand c'est l'iPhone qui a le clavier
+  document.addEventListener('keydown', (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'k') return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (!e.repeat) pont.postMessage({ scx_palette: true });
+  }, true);
   window.__scx_recevoir = (data) => {
     // coins de l'écran arrondis comme la vitre de la fiche (la vue native est un rectangle)
     if (data && typeof data.scx_coin === 'number') {
@@ -2274,6 +2280,13 @@ async fn ecran_message(app: tauri::AppHandle, message: Value) -> Result<(), Stri
     v.eval(format!("window.__scx_recevoir && window.__scx_recevoir({message})")).map_err(|e| e.to_string())
 }
 
+/// Rend le clavier à l'app quand la vue de l'écran l'avait (⌘K tapé dans l'iPhone).
+#[tauri::command]
+async fn clavier_app(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    app.get_webview("main").ok_or("fenêtre principale absente")?.set_focus().map_err(|e| e.to_string())
+}
+
 fn main() {
     if poste::preparer() {
         return;
@@ -2315,7 +2328,7 @@ fn main() {
             configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
-            ecran_placer, ecran_fermer, ecran_message, menu_icone
+            ecran_placer, ecran_fermer, ecran_message, clavier_app, menu_icone
         ])
         .build(tauri::generate_context!())
         .expect("scx-app n'a pas pu démarrer")

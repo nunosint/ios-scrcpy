@@ -1026,6 +1026,12 @@ async function voirArbre() {
   } catch (e) { panneau.textContent = 'Éléments indisponibles : ' + e; }
 }
 document.getElementById('voir-arbre').addEventListener('click', voirArbre);
+// ⌘K / Ctrl+K dans l'app : sa recherche d'iPhone, même quand c'est cet écran qui a le clavier
+if (window.parent !== window) document.addEventListener('keydown', e => {
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'k') return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (!e.repeat) parent.postMessage({ scx_palette: true }, '*');
+}, true);
 document.addEventListener('keydown', e => {
   if (e.ctrlKey && e.key.toLowerCase() === 'e') { e.preventDefault(); voirArbre(); }
 });
