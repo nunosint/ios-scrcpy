@@ -24,6 +24,7 @@ pub mod preparer;
 pub mod presse;
 pub mod rtp;
 pub mod serveur;
+pub mod rouvrir;
 pub mod session;
 pub mod son;
 pub mod toucher;

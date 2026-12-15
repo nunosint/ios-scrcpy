@@ -3,6 +3,7 @@
 
 mod distant;
 mod enregistrement;
+mod plantages;
 mod supervision;
 mod usb;
 
@@ -226,6 +227,16 @@ enum Commande {
         cible: Cible,
         filtre: Option<String>,
     },
+    /// Rapports de plantage des apps et du système : liste, ou copie avec --vers (rien n'est effacé sur l'iPhone)
+    Plantages {
+        #[command(flatten)]
+        cible: Cible,
+        /// Garde les rapports dont le nom contient ce texte
+        filtre: Option<String>,
+        /// Dossier où copier les rapports
+        #[arg(long, value_name = "DOSSIER")]
+        vers: Option<PathBuf>,
+    },
     /// Apps : liste, installer, desinstaller, fermer
     Apps {
         #[command(flatten)]
@@ -332,6 +343,10 @@ async fn superviser(commande: Commande) -> Result<()> {
         Commande::Journal { cible, filtre } => {
             sans_session(&cible, "journal")?;
             supervision::journal(&*iphone(cible.udid.as_deref()).await?.provider(), filtre.as_deref()).await?;
+        }
+        Commande::Plantages { cible, filtre, vers } => {
+            sans_session(&cible, "plantages")?;
+            plantages::plantages(&*iphone(cible.udid.as_deref()).await?.provider(), filtre.as_deref(), vers.as_deref()).await?;
         }
         Commande::Apps { cible, json, action } => {
             let action = action.unwrap_or(ActionApps::Liste);
@@ -460,6 +475,7 @@ async fn main() -> Result<()> {
     match Options::parse().commande {
         c @ (Commande::Infos { .. }
         | Commande::Journal { .. }
+        | Commande::Plantages { .. }
         | Commande::Apps { .. }
         | Commande::Fichiers { .. }
         | Commande::Activite { .. }

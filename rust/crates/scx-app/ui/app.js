@@ -255,7 +255,7 @@ function rendreNav() {
     if (!m.ok && !m.hote && !etat.fermeLocale?.active) continue;
     if (m.ok && !m.hote && etat.fermeLocale) delete etat.fermeLocale.depuis;
     const liste = m.ok ? m.ferme.telephones || [] : [];
-    const demarre = !m.ok && redemarrage(m) !== null;
+    const demarre = !m.ok && (m.attente || redemarrage(m) !== null);
     const pt = demarre ? "info" : s_eteint(m) ? "off" : !m.ok ? "bad" : liste.some((t) => ton(t) === "bad") ? "warn" : "ok";
     const k = "m:" + m.machine;
     let ligne = lien(`data-vue="flotte" data-machine="${esc(m.machine)}"`, etat.vue === "flotte" && etat.machine === m.machine, `<span class="pt ${pt} ${demarre ? "pulse" : ""}"></span>`, m.machine, m.ok ? liste.length : demarre ? "…" : "—");
@@ -346,7 +346,7 @@ function tuiles(tels) {
 function bandeaux(machine, tout = false) {
   let h = "";
   for (const m of etat.flotte) {
-    if (!m.ok && m.hote && !s_eteint(m) && redemarrage(m) === null && (!machine || m.machine === machine)) h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : ${esc(m.erreur)}</span></div>`;
+    if (!m.ok && !m.attente && m.hote && !s_eteint(m) && redemarrage(m) === null && (!machine || m.machine === machine)) h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : ${esc(m.erreur)}</span></div>`;
     // sans image développeur sur la machine, aucun iPhone ne démarre (ni vidéo CoreDevice, ni doigt, ni WDA)
     if (m.ok && m.ferme?.image_dev === false && (!machine || m.machine === machine))
       h += `<div class="bandeau bad">${ic("alerte")}<span>${esc(m.machine)} : image développeur absente, ses iPhones ne peuvent pas démarrer. ${m.hote ? "Copie Image.dmg, Image.trustcache et BuildManifest.plist dans ~/.local/share/scx/ddi sur ce serveur" : "Mets à jour l'app ios-scrcpy : elle la pose toute seule"}.</span></div>`;
@@ -468,7 +468,7 @@ const enAttente = (t) => ["attend Apple", "en file", "démarrage", "débranché"
 // Une ferme injoignable qui redémarre : relancée depuis l'app, joignable il y a peu, ou ferme de ce Mac activée
 const s_eteint = (m) => !m.ok && (m.eteinte || Date.now() - (etat.extinctions[m.machine] || 0) < 300000);
 function redemarrage(m) {
-  if (m.ok) return null;
+  if (m.ok || m.attente) return null;
   if (Date.now() - (etat.extinctions[m.machine] || 0) < 300000 && !etat.allumages[m.machine]) return null;
   // éteinte : « redémarre » seulement si l'app vient de la redémarrer ou de l'allumer (4 min au plus)
   if (m.eteinte) {
@@ -503,6 +503,9 @@ function pageFlotte() {
   h += pucesMachines();
   h += bandeaux(machine);
   if (!etat.lu) return h + `<div class="vide">Connexion aux machines…</div>`;
+  // les machines pas encore lues : dites, sans retenir les autres
+  const attendues = etat.flotte.filter((m) => m.attente && (m.hote || etat.fermeLocale?.active) && (!machine || m.machine === machine)).map((m) => m.machine);
+  if (attendues.length) h += `<div class="vide">Connexion à ${esc(attendues.join(", "))}…</div>`;
   // fermes en redémarrage : un bloc animé au lieu d'un vide
   for (const m of etat.flotte) {
     if (m.ok || (machine && m.machine !== machine)) continue;
@@ -516,7 +519,7 @@ function pageFlotte() {
     const masquer = pref("masquerAttente"), caches = tous.filter(enAttente);
     const liste = masquer ? tous.filter((t) => !enAttente(t)) : tous;
     h += `<div class="groupe"><b>Tous les iPhones</b> · ${tous.length}${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
-    if (liste.length) h += `<div class="grille">${liste.map(carteTel).join("")}</div>`;
+    if (liste.length) h += `<div class="grille" data-grille="*">${liste.map(carteTel).join("")}</div>`;
     return h;
   }
   for (const m of machinesOk()) {
@@ -527,9 +530,9 @@ function pageFlotte() {
     const caches = tous.filter(enAttente), masquer = pref("masquerAttente");
     const liste = masquer ? tous.filter((t) => !enAttente(t)) : tous;
     h += `<div class="groupe"><b>${esc(m.machine)}</b> · ${tous.length} iPhone${tous.length > 1 ? "s" : ""}${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
-    h += liste.length ? `<div class="grille">${liste.map(carteTel).join("")}</div>` : `<div class="vide">Aucun iPhone sur cette machine : branches-en un, il entrera seul dans la ferme.</div>`;
+    h += liste.length ? `<div class="grille" data-grille="${esc(m.machine)}">${liste.map(carteTel).join("")}</div>` : `<div class="vide">Aucun iPhone sur cette machine : branches-en un, il entrera seul dans la ferme.</div>`;
   }
-  if (!machinesOk().length && !etat.flotte.some((m) => redemarrage(m) !== null || s_eteint(m))) h += `<div class="panneau"><div class="vide">Aucune machine joignable. Ajoute un serveur, ou suis la mise en route.</div></div>`;
+  if (!machinesOk().length && !etat.flotte.some((m) => m.attente || redemarrage(m) !== null || s_eteint(m))) h += `<div class="panneau"><div class="vide">Aucune machine joignable. Ajoute un serveur, ou suis la mise en route.</div></div>`;
   return h;
 }
 
@@ -1569,7 +1572,7 @@ function pageServeurs() {
     <button class="btn petit" data-reseau-plus-tard="1">Plus tard</button>${nouveau.reveil ? "" : `<button class="btn petit" data-reveil="${esc(nouveau.machine)}">Allumage à distance</button>`}${nouveau.par_tailscale ? "" : `<button class="btn petit bleu" data-tailscale="${esc(nouveau.machine)}">Installer Tailscale</button>`}</div>`;
   h += `<div class="panneau"><div class="t">${ic("plus")}Ajouter un serveur</div>${WEB ? formulaireServeur() : assistantServeur()}</div>`;
   h += `<div class="panneau"><div class="t">${ic("serveur")}Tes serveurs</div><div class="lignes">` +
-    (serveurs.length ? serveurs.map((m) => `<div><span class="pt ${m.ok ? "ok" : m.eteinte ? "off" : "bad"}"></span><b>${esc(m.machine)}</b><code>${pref("masquerIP") ? "••••••••••" : esc(m.hote)}</code>
+    (serveurs.length ? serveurs.map((m) => `<div><span class="pt ${m.ok ? "ok" : m.attente ? "info" : m.eteinte ? "off" : "bad"}"></span><b>${esc(m.machine)}</b><code>${pref("masquerIP") ? "••••••••••" : esc(m.hote)}</code>
       <span class="d">${m.ok ? `${(m.ferme.telephones || []).length} iPhones · CPU ${m.ferme.machine && m.ferme.machine.pourcent != null ? Math.round(m.ferme.machine.pourcent) + " %" : "—"}` : m.eteinte ? "éteinte" : `<span class="bad-t">${esc(m.erreur)}</span>`}</span>
       ${m.ok ? boutonDistance(m, "reveil", m.reveil, "Réveil", "Allumage à distance activé (Wake-on-LAN)", "Activer l'allumage à distance (Wake-on-LAN)") + boutonDistance(m, "tailscale", m.par_tailscale, "Tailscale", "Joint par Tailscale, de partout", "Installer Tailscale pour le joindre de partout") : ""}
       ${!m.ok && m.eteinte && m.allumable ? `<button class="btn petit bleu" data-allumer="${esc(m.machine)}">${ic("power")}Allumer</button>` : ""}
@@ -1981,10 +1984,43 @@ const PAGES = { flotte: pageFlotte, traiter: pageTraiter, arrivee: pageArrivee, 
 // déplacée se recharge et coupe le flux). Une carte qui part s'efface, les autres glissent à leur nouvelle
 // place (FLIP), une carte qui arrive apparaît. Rend false quand la structure a trop changé (rendu complet).
 const cleCarte = (c) => c.dataset.m + "/" + c.dataset.tel;
+// Une machine arrive, part ou s'avère éteinte : ses blocs sont posés ou retirés autour des grilles déjà là, qui ne
+// bougent pas (refaire la page couperait tous les écrans en direct). Rend les paires [ancien, nouveau] qui restent,
+// ou null : même structure, ou page trop différente (autre machine choisie, rangement changé) à refaire entière.
+function alignerFlotte(page, vieux, nouveaux) {
+  const cle = (x) => x.dataset.grille || "", titre = (l) => l.find((x) => x.classList.contains("entete"))?.querySelector("h1")?.textContent;
+  const grilles = (l) => l.filter(cle).map(cle);
+  if (titre(vieux) !== titre(nouveaux)) return null;
+  if (vieux.length === nouveaux.length && grilles(vieux).join("|") === grilles(nouveaux).join("|")) return null;
+  const restent = grilles(vieux).filter((k) => grilles(nouveaux).includes(k));
+  if (!restent.length || restent.join("|") !== grilles(nouveaux).filter((k) => restent.includes(k)).join("|")) return null;
+  const tranches = (l) => l.reduce((t, x) => { t.at(-1).push(x); if (restent.includes(cle(x))) t.push([]); return t; }, [[]]);
+  const a = tranches(vieux), b = tranches(nouveaux), paires = [];
+  a.forEach((ta, i) => {
+    const tb = b[i], pivot = restent.includes(cle(ta.at(-1) || page)) ? ta.at(-1) : null;
+    const avant = pivot ? ta.slice(0, -1) : ta, apres = pivot ? tb.slice(0, -1) : tb;
+    if (avant.length === apres.length && avant.every((v, j) => v.tagName === apres[j].tagName && cle(v) === cle(apres[j]))) avant.forEach((v, j) => paires.push([v, apres[j]]));
+    else {
+      // le haut de page reste en place ; le reste de la tranche est remplacé
+      const garde = avant[0]?.classList.contains("entete") && apres[0]?.classList.contains("entete") ? 1 : 0;
+      if (garde) paires.push([avant[0], apres[0]]);
+      avant.slice(garde).forEach((v) => v.remove());
+      for (const n of apres.slice(garde)) {
+        const c = n.cloneNode(true);
+        page.insertBefore(c, pivot);
+        if (pref("animations")) c.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" });
+      }
+    }
+    if (pivot) paires.push([pivot, tb.at(-1)]);
+  });
+  return paires;
+}
 function majFlotte(page) {
   const neuf = document.createElement("div");
   neuf.innerHTML = pageFlotte();
-  const vieux = [...page.children].filter((x) => !x.classList.contains("sortante")), nouveaux = [...neuf.children];
+  let vieux = [...page.children].filter((x) => !x.classList.contains("sortante")), nouveaux = [...neuf.children];
+  const paires = alignerFlotte(page, vieux, nouveaux);
+  if (paires) { vieux = paires.map((x) => x[0]); nouveaux = paires.map((x) => x[1]); }
   if (vieux.length !== nouveaux.length || vieux.some((v, i) => v.tagName !== nouveaux[i].tagName || (v.classList.contains("grille") !== nouveaux[i].classList.contains("grille")))) return false;
   // les cartes qui restent doivent garder leur ordre (sinon il faudrait déplacer des iframes)
   for (let i = 0; i < vieux.length; i++) {
@@ -1997,7 +2033,7 @@ function majFlotte(page) {
   const anime = pref("animations");
   vieux.forEach((v, i) => {
     const n = nouveaux[i];
-    if (v.classList.contains("grille")) return majGrille(v, n, anime);
+    if (v.classList.contains("grille")) { if (n.dataset.grille) v.dataset.grille = n.dataset.grille; return majGrille(v, n, anime); }
     if (v.outerHTML === n.outerHTML) return;
     if (v.classList.contains("entete")) {
       const titreAvant = v.querySelector("h1")?.textContent;
@@ -2346,9 +2382,19 @@ async function lireFlotte() {
       etat.verrouAvant[cle] = t.verrouille;
     }
     pousserRaccourci();
-    for (const m of etat.flotte) if (m.ok) { etat.vuOk[m.machine] = Date.now(); if (etat.redemarrages[m.machine] && Date.now() - etat.redemarrages[m.machine] > 3000) { delete etat.redemarrages[m.machine]; delete etat.allumages[m.machine]; } if (Date.now() - (etat.extinctions[m.machine] || 0) > 60000) delete etat.extinctions[m.machine]; } verifierNotifications(); if (etat.vue === "tel") ouvrirDirect(); if (etat.vue === "flotte" && etat.directCartes) telephones(etat.machine).filter((t) => t.etat === "prêt").slice(0, 12).forEach((t) => ouvrirDirect(t)); } catch (e) { toast(String(e)); }
+    for (const m of etat.flotte) if (m.ok && !m.retard) { etat.vuOk[m.machine] = Date.now(); if (etat.redemarrages[m.machine] && Date.now() - etat.redemarrages[m.machine] > 3000) { delete etat.redemarrages[m.machine]; delete etat.allumages[m.machine]; } if (Date.now() - (etat.extinctions[m.machine] || 0) > 60000) delete etat.extinctions[m.machine]; } verifierNotifications(); if (etat.vue === "tel") ouvrirDirect(); if (etat.vue === "flotte" && etat.directCartes) telephones(etat.machine).filter((t) => t.etat === "prêt").slice(0, 12).forEach((t) => ouvrirDirect(t)); } catch (e) { toast(String(e)); }
   lireFlotte.enCours = false; if (lireFlotte.n <= 2) trace("flotte reçue " + lireFlotte.n);
   rendre();
+  // une machine pas encore lue : redemandé vite, pour la montrer dès qu'elle répond
+  if (etat.flotte.some((m) => m.attente)) { clearTimeout(lireFlotte.suite); lireFlotte.suite = setTimeout(lireFlotte, 250); }
+}
+// Les pages qui dépendent de toutes les machines (mise en route, essais) : attend que chacune ait répondu
+async function lireFlotteEntiere() {
+  for (let i = 0; i < 40; i++) {
+    await lireFlotte();
+    if (etat.lu && !etat.flotte.some((m) => m.attente)) return;
+    await new Promise((r) => setTimeout(r, 300));
+  }
 }
 // ----- Connexion par identifiant Apple (comme Xcode) : équipes, abonnement, certificat, iPhones, profil
 etat.aid = { etat: null, equipes: null, certificats: null, occupe: "", erreur: "" };
@@ -2857,7 +2903,7 @@ function ouvrirMenuServeur(x, y, nom) {
   const tels = telephones(nom), prets = tels.filter((t) => t.etat === "prêt").length;
   const item = (action, icone, texte, actif = true, cls = "") => `<button data-serveur="${action}" class="${cls}" ${actif ? "" : "disabled"}>${ic(icone)}<span>${texte}</span></button>`;
   const eteint = s_eteint(m);
-  const etatTexte = m.ok ? `${tels.length} iPhone${tels.length > 1 ? "s" : ""} · ${prets} prêt${prets > 1 ? "s" : ""}` : eteint ? "éteinte" : "ferme injoignable";
+  const etatTexte = m.ok ? `${tels.length} iPhone${tels.length > 1 ? "s" : ""} · ${prets} prêt${prets > 1 ? "s" : ""}` : eteint ? "éteinte" : m.attente ? "connexion en cours…" : "ferme injoignable";
   let h = `<div class="menu-ctx" role="menu"><div class="tete">${esc(nom)}<small>${etatTexte}</small></div>`;
   if (eteint) {
     // éteinte : l'allumer, ou la retirer ; rien d'autre ne marche
@@ -3777,19 +3823,20 @@ if (tauri && tauri.event) {
   if (etapeDemandee && demandee === "assistant") etat.etape = +etapeDemandee;
   if (demandee === "essai2fa") setTimeout(() => fenetre2fa({ erreur: "-21669 - Code de validation incorrect", numeros: [[1, "+33 •• •• •• •• 00"]] }), 1500); // essai visuel
   if (etapeDemandee && demandee === "parametres") etat.onglet = etapeDemandee;
+  lireFlotte(); // tout de suite : les iPhones n'attendent pas la lecture des outils
   await Promise.all([lireOutils(), lireAid(false)]);
-  if (demandee === "assistant" && !etapeDemandee) { await lireFlotte(); const f = faitsAssistant(); aller("assistant", { etape: f.every(Boolean) ? -1 : f.findIndex((x) => !x) }); }
+  if (demandee === "assistant" && !etapeDemandee) { await lireFlotteEntiere(); const f = faitsAssistant(); aller("assistant", { etape: f.every(Boolean) ? -1 : f.findIndex((x) => !x) }); }
   else if (PAGES[demandee] && !["tel", "arrivee"].includes(demandee)) aller(demandee);
   else if (localStorage.getItem("vueAvantRecharge")) {
     // après ⌘R : la même page
     const v = JSON.parse(localStorage.getItem("vueAvantRecharge")); localStorage.removeItem("vueAvantRecharge");
     if (v.onglet) etat.onglet = v.onglet;
-    if (v.vue === "tel") { aller("flotte"); await lireFlotte(); if (trouverTel(v.machine, v.tel)) aller("tel", { machine: v.machine, tel: v.tel }); }
+    if (v.vue === "tel") { aller("flotte"); await lireFlotteEntiere(); if (trouverTel(v.machine, v.tel)) aller("tel", { machine: v.machine, tel: v.tel }); }
     else aller(PAGES[v.vue] ? v.vue : "flotte", v.machine ? { machine: v.machine } : {});
   }
   else if (etat.outils && !etat.outils.apple && !etat.outils.serveurs) aller("assistant", { etape: 0 });
   else aller("flotte");
-  await lireFlotte();
+  if (["tel", "arrivee"].includes(demandee)) await lireFlotteEntiere(); else await lireFlotte();
   // Essais : SCX_VUE=tel ouvre le premier iPhone prêt, SCX_VUE=arrivee la première arrivée
   const t = telephones().find((x) => x.etat === "prêt" && (demandee !== "tel" || !etapeDemandee || x.nom === etapeDemandee));
   if (demandee === "tel" && t) aller("tel", { machine: t.machine, tel: t.nom });
@@ -4214,7 +4261,7 @@ function suivreFerme(machine, action) {
     p.querySelector(".chrono").textContent = dt();
     let m;
     try { etat.flotte = await invoke("flotte"); m = etat.flotte.find((x) => x.machine === machine); } catch { return; }
-    if (!m || fini) return;
+    if (!m || fini || m.retard) return;
     if (!m.ok) { vuArret = true; lignes.innerHTML = ligne("Ferme", null, "redémarre…", "", "suivi-actif"); return; }
     const tels = (m.ferme.telephones || []).filter((t) => t.voulu !== false);
     if (!tels.length) { lignes.innerHTML = ligne("Ferme", true, "en marche", "aucun iPhone", "ok"); if (vuArret) terminer(true, "Ferme en marche"); return; }

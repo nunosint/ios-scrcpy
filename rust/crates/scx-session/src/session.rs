@@ -1671,7 +1671,11 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         // (avant le premier déverrouillage) seulement si le tunnel CoreDevice se refuse aussi ; sinon on continue.
         Err(e) if crate::developpeur::signe_bfu(&format!("{e:#} {e:?}")) => match crate::doigt::tunnel(&*provider).await {
             Ok(_) => journal("image développeur : vérification refusée (iPhone verrouillé), elle reste montée depuis la dernière fois"),
-            Err(t) if crate::developpeur::signe_bfu(&format!("{t:#} {t:?}")) => bail!(crate::developpeur::MESSAGE_BFU),
+            Err(t) if crate::developpeur::signe_bfu(&format!("{t:#} {t:?}")) => {
+                // WDA encore vivant : pas redémarré, iOS a seulement fermé l'USB d'un iPhone verrouillé
+                crate::rouvrir::par_wda(&provider, &o.udid).await?;
+                journal("iPhone déverrouillé par WDA : iOS refusait l'USB tant qu'il était verrouillé");
+            }
             Err(t) => journal(&format!("image développeur : {e:#} ; tunnel : {t:#}")),
         },
         // fichiers absents de la machine : rien ne marchera, on le dit au lieu d'échouer plus loin sans raison claire
