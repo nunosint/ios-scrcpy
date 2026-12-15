@@ -44,7 +44,7 @@ pub fn poser(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// La page est cachée aussi, pas seulement la fenêtre : les écrans en direct s'arrêtent tant qu'on ne la regarde pas.
-fn ranger(app: &AppHandle) {
+pub fn ranger(app: &AppHandle) {
     if let Some(v) = app.get_webview("main") {
         let _ = v.hide();
     }

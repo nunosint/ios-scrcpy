@@ -10,6 +10,8 @@ const WEB = !tauri && !!window.scxWeb;
 // Windows : une iframe suffit, WebView2 (Chromium) lui donne déjà son propre processus
 const WINDOWS = window.SCX_OS === "windows";
 document.documentElement.classList.toggle("windows", WINDOWS);
+// posée sur l'écran d'accueil d'un iPhone (« Sur l'écran d'accueil ») : plein écran, sans les barres de Safari
+document.documentElement.classList.toggle("posee", navigator.standalone === true);
 const VUE_SEPAREE = !!tauri && !WEB && !WINDOWS;
 // Écran étroit (téléphone, surtout la version web à distance) : barre d'onglets en bas, pages sur une colonne,
 // menus en feuille qui monte du bas

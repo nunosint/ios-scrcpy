@@ -81,6 +81,20 @@ try {
   Get-CimInstance Win32_Process -Filter "Name='scx.exe'" | Where-Object { $_.CommandLine -match '\sferme(-service)?\s' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   for ($i = 0; $i -lt 60 -and (Get-NetTCPConnection -LocalPort 8700 -State Listen -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
 
+  # écrans en direct en https sur le tailnet (comme les serveurs Linux) : sans eux, le site du PC n'a que les images
+  $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+  $c = Get-Content "$Ferme\ferme.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ((Test-Path $ts) -and $null -eq $c.https) {
+    $nom = try { "$((& $ts status --json 2>$null | Out-String | ConvertFrom-Json).Self.DNSName)".TrimEnd('.') } catch { '' }
+    if ($nom) {
+      Copy-Item "$Ferme\ferme.json" "$Ferme\ferme.json.avant-https"
+      $c | Add-Member https $true
+      if (-not $c.hote) { $c | Add-Member hote $nom -Force }
+      Utf8 "$Ferme\ferme.json" ($c | ConvertTo-Json -Depth 20)
+      Write-Output "écrans en direct sur https://$nom"
+    }
+  }
+
   # S4U : tourne dès l'allumage, sans session ouverte et sans mot de passe enregistré
   $action = New-ScheduledTaskAction -Execute $scx -Argument "ferme-service `"$Ferme\ferme.json`" --port 8700 --ecoute 127.0.0.1 --ipa-wda `"$ipa`"" -WorkingDirectory $Ferme
   $qui = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType S4U -RunLevel Limited
@@ -90,6 +104,14 @@ try {
   for ($i = 0; $i -lt 60 -and -not (Get-NetTCPConnection -LocalPort 8700 -State Listen -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
   if (-not (Get-NetTCPConnection -LocalPort 8700 -State Listen -ErrorAction SilentlyContinue)) { throw "la ferme ne démarre pas : $(Get-Content "$Ferme\ferme.log" -Encoding UTF8 -Tail 1 -ErrorAction SilentlyContinue)" }
   Write-Output 'ferme lancée, et à chaque démarrage du PC'
+
+  # l'app sert le site de toute la flotte (https://<ce-pc>:9790/app/) : rangée près de l'heure, à chaque ouverture de session
+  $app = New-ScheduledTaskAction -Execute "$Prog\ios-scrcpy.exe" -Argument '--fond'
+  $moi = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $reglages = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5 -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName 'ios-scrcpy app' -Description 'App ios-scrcpy et son site' -Action $app -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $moi) -Principal (New-ScheduledTaskPrincipal -UserId $moi -LogonType Interactive -RunLevel Limited) -Settings $reglages -Force | Out-Null
+  if (-not (Get-Process ios-scrcpy -ErrorAction SilentlyContinue)) { Start-ScheduledTask 'ios-scrcpy app' }
+  Write-Output 'app lancée, et à chaque ouverture de session'
 
   Etape 'Veille du PC'
   powercfg /change standby-timeout-ac 0

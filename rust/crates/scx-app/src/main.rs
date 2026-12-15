@@ -2318,9 +2318,17 @@ fn main() {
             // barre de titre de Windows : sombre, comme l'app
             #[cfg(windows)]
             let fenetre = fenetre.theme(Some(tauri::Theme::Dark)).skip_taskbar(true);
+            #[cfg(windows)]
+            let fenetre = fenetre.visible(!std::env::args().any(|a| a == "--fond"));
             fenetre.build()?;
             #[cfg(windows)]
-            icone::poser(app.handle())?;
+            {
+                icone::poser(app.handle())?;
+                // « --fond » : lancée à l'ouverture de session d'un PC serveur (installer/windows.ps1), pour son site
+                if std::env::args().any(|a| a == "--fond") {
+                    icone::ranger(app.handle());
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
