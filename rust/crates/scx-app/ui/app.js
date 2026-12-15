@@ -759,7 +759,7 @@ function pageParametres() {
   // version web : une seule ferme, sans SSH ni trousseau du Mac (serveurs, compte Apple et codes : app du Mac)
   let onglet = etat.onglet || "general";
   if (WEB && !["general", "image"].includes(onglet)) onglet = etat.onglet = "general";
-  const onglets = WEB ? [["general", "Général"], ["image", "Image"]] : [["general", "Général"], ["image", "Image"], ["serveurs", "Serveurs"], ["apple", "Compte Apple"], ["codes", "Codes"]];
+  const onglets = WEB ? [["general", "Général"], ["image", "Image"]] : [["general", "Général"], ["image", "Image"], ["serveurs", "Serveurs"], ["forfaits", "Forfaits"], ["apple", "Compte Apple"], ["codes", "Codes"]];
   // clic droit sur une machine › « Réglages de la machine… » : un onglet de plus, rien que pour elle
   const seule = etat.reglagesMachine && machinesOk().find((m) => m.machine === etat.reglagesMachine);
   if (seule) onglets.push(["machine", seule.machine]);
@@ -769,6 +769,7 @@ function pageParametres() {
   const sansTete = (html) => html.replace(/^<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>[^<]*<\/h1>(<p class="sous">[^<]*<\/p>)?<\/div><\/div>/, (_, sous) => sous ? `<p class="sous intro">${sous.replace(/<\/?p[^>]*>/g, "")}</p>` : "");
   if (onglet === "apple") return h + sansTete(pageApple()) + `</div>`;
   if (onglet === "codes") return h + sansTete(pageCodes()) + `</div>`;
+  if (onglet === "forfaits") return h + ongletForfaits() + `</div>`;
   if (onglet === "serveurs") return h + sansTete(pageServeurs()) + `</div>`;
   if (onglet === "image") return h + ongletImage() + `</div>`;
   if (onglet === "machine" && seule) return h + `<p class="sous intro">Réglages propres à ${esc(seule.machine)}. Les mêmes, pour toutes les machines, sont dans Général.</p>` + panneauNouveaux(seule.machine) + `</div>`;
@@ -1172,7 +1173,7 @@ function droiteTel(t) {
       ${tuile("Santé", m.sante != null ? m.sante + " %" : "—", m.sante != null && m.sante < 80 ? "warn" : "")}
       ${tuile("Stockage libre", inf.stockage_libre_go != null ? Math.round(inf.stockage_libre_go) + " Go" : "—")}
       ${tuileSignature(t)}
-    </div>
+    </div>${panneauForfait(t)}
     <div class="onglets-tel">${ONGLETS_TEL.map(([k, icone, texte]) => `<button class="${k === onglet ? "actif" : ""}" data-onglet-tel="${k}">${ic(icone)}${texte.replace(" installées", `<span class="sauf-mobile"> installées</span>`)}</button>`).join("")}</div>
     <div class="corps-tel ${["outils", "tests"].includes(onglet) ? "" : "panneau"}" data-onglet="${onglet}">${corps}</div>`;
 }
@@ -1928,6 +1929,129 @@ function pageApple() {
       ${x.etat === "ENABLED" ? bouton("desactiver", x.id, "Désactiver") : x.etat === "DISABLED" ? bouton("activer", x.id, "Réactiver") : ""}</div>`; }).join("") + `</div></div>`;
   return h;
 }
+
+// ---------------------------------------------------------------- forfaits
+// La consommation des lignes, lue chez l'opérateur (Free Mobile, Auchan Telecom) quand on le demande. L'app relie
+// chaque compte à son iPhone par sa puce (ICCID) ou son numéro ; sinon on le choisit dans la liste.
+const OPERATEURS = { free: "Free Mobile", auchan: "Auchan Telecom" };
+const forfaits = () => etat.forfaits || [];
+const goForfait = (v) => `${v.toLocaleString("fr-FR", { maximumFractionDigits: 2 })} Go`;
+function dateForfait(v) {
+  if (v == null || v === "") return "";
+  const d = new Date(v);
+  return isNaN(d) ? String(v) : d.toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
+}
+async function lireForfaits() {
+  if (WEB) return;
+  try { etat.forfaits = await invoke("forfaits"); } catch (e) { toast(String(e), 7000); }
+  rendre();
+}
+function garderForfait(f) {
+  const i = forfaits().findIndex((x) => x.id === f.id);
+  etat.forfaits = i < 0 ? [...forfaits(), f] : forfaits().map((x, j) => (j === i ? f : x));
+}
+// Puce et numéro de chaque iPhone prêt (lus par sa session, gardés tant que l'app est ouverte)
+async function pucesFlotte() {
+  const puces = await Promise.all(telephones().filter((t) => t.etat === "prêt").map(async (t) => {
+    const cle = t.machine + "/" + t.nom;
+    let i = etat.infos[cle]?.infos;
+    if (!i) try { i = (etat.infos[cle] = await invoke("infos", { machine: t.machine, tel: t.nom })).infos; } catch (e) { /* session occupée */ }
+    return i && (i.telephone || i.iccid) ? { udid: t.udid, numero: i.telephone || null, iccid: i.iccid || null } : null;
+  }));
+  return puces.filter(Boolean);
+}
+// Une demande à l'opérateur : lecture, ajout ou code reçu par SMS
+async function demanderForfait(cle, commande, params) {
+  if (etat.occupe["forfait:" + cle]) return null;
+  etat.occupe["forfait:" + cle] = true; rendre();
+  let f = null;
+  try {
+    f = await invoke(commande, { ...params, puces: await pucesFlotte() });
+    garderForfait(f);
+    if (f.code) toast("Free Mobile vient d'envoyer un code par SMS sur cette ligne", 6000);
+  } catch (e) { toast(String(e), 7000); }
+  delete etat.occupe["forfait:" + cle]; rendre();
+  return f;
+}
+const iphoneForfait = (f) => (f.udid ? telephones().find((t) => cleDe(t.udid) === cleDe(f.udid)) : null);
+function detailForfait(f) {
+  const c = f.conso;
+  if (!c) return "Pas encore lu";
+  const zero = dateForfait(c.remise_a_zero), prel = dateForfait(c.prelevement);
+  return [zero && `Remise à zéro : ${esc(zero)}`, c.facture != null && `Facture : ${c.facture.toLocaleString("fr-FR", { style: "currency", currency: "EUR" })}`,
+    prel && `Prélèvement : ${esc(prel)}`, `Lu le ${new Date(c.lu).toLocaleString("fr-FR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}`]
+    .filter(Boolean).map((x) => `<span>${x}</span>`).join(" · ");
+}
+function consoForfait(f) {
+  const c = f.conso;
+  if (c?.utilise_go == null) return `<b class="go-forfait">—</b>`;
+  const pct = c.total_go ? Math.min(100, Math.round((100 * c.utilise_go) / c.total_go)) : null;
+  return `<b class="go-forfait">${goForfait(c.utilise_go)}${c.total_go ? `<small> / ${goForfait(c.total_go)}</small>` : ""}</b>
+    ${pct === null ? "" : `<div class="jauge"><i style="width:${pct}%;${pct >= 90 ? "background:var(--bad)" : pct >= 75 ? "background:var(--warn)" : ""}"></i></div>`}`;
+}
+function boutonForfait(f) {
+  const occ = etat.occupe["forfait:" + f.id];
+  return `<button class="btn" data-forfait-lire="${esc(f.id)}" ${occ ? "disabled" : ""}>${ic("relance", occ ? "tourne" : "")}Actualiser</button>`;
+}
+const codeForfait = (f) => (f.code ? `<form class="ligne-code code-forfait" data-id="${esc(f.id)}"><input name="code" inputmode="numeric" autocomplete="off" placeholder="Code reçu par SMS"><button class="btn bleu" type="submit" ${etat.occupe["forfait:" + f.id] ? "disabled" : ""}>Valider</button></form>` : "");
+// Sur la fiche d'un iPhone relié
+function panneauForfait(t) {
+  return forfaits().filter((f) => f.udid && cleDe(f.udid) === cleDe(t.udid)).map((f) => `<div class="panneau forfait"><div class="tete-forfait"><div><small>${ic("antenne")}${OPERATEURS[f.operateur]}</small>${consoForfait(f)}</div>${boutonForfait(f)}</div>
+    <p class="detail-forfait">${detailForfait(f)}</p>${codeForfait(f)}</div>`).join("");
+}
+function ongletForfaits() {
+  if (!etat.forfaits) return `<div class="vide">Lecture des forfaits…</div>`;
+  const occ = etat.occupe["forfait:ajout"];
+  let h = `<p class="sous intro">La consommation de chaque ligne, lue chez l'opérateur quand tu le demandes.</p>`;
+  if (forfaits().length > 1) h += `<div class="actions-forfaits"><button class="btn" data-forfaits-tous ${etat.occupe.forfaitsTous ? "disabled" : ""}>${ic("relance", etat.occupe.forfaitsTous ? "tourne" : "")}Tout actualiser</button></div>`;
+  for (const f of forfaits()) {
+    const t = iphoneForfait(f);
+    h += `<div class="panneau forfait"><div class="tete-forfait"><div><small>${ic("antenne")}${OPERATEURS[f.operateur]} · <span data-brut>${esc(f.login)}</span></small>${consoForfait(f)}</div>
+      <button class="liste" data-deroulant="forfait" data-id="${esc(f.id)}">${ic("tel")}<span>${t ? esc(t.nom) : f.udid ? "iPhone débranché" : "Choisir l'iPhone"}</span>${ic("chevron")}</button>
+      ${boutonForfait(f)}<button class="btn retirer-forfait" data-forfait-retirer="${esc(f.id)}" title="Retirer" aria-label="Retirer">${ic("corbeille")}</button></div>
+      <p class="detail-forfait">${detailForfait(f)}</p>${codeForfait(f)}</div>`;
+  }
+  return h + `<div class="panneau"><div class="t">${ic("plus")}Ajouter une ligne</div><form id="forfait" class="form-serveur"><div class="champs champs-forfait">
+      <div class="champ"><label>Opérateur</label><select name="operateur">${Object.entries(OPERATEURS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></div>
+      <div class="champ"><label>Identifiant</label><input name="login" required autocomplete="off" spellcheck="false" autocapitalize="off"><small>Free : 8 chiffres. Auchan : adresse e-mail.</small></div>
+      <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" required autocomplete="off"></div>
+    </div><div class="pied-form"><span class="muet">${ic("cadenas")}Gardé sur cet ordinateur, dans un fichier lisible par ton seul compte.</span><button class="btn bleu" type="submit" ${occ ? "disabled" : ""}>${occ ? ic("relance", "tourne") : ""}Ajouter</button></div></form></div>`;
+}
+function choisirIphoneForfait(der) {
+  const f = forfaits().find((x) => x.id === der.dataset.id);
+  if (!f) return;
+  const choix = [["", "Automatique", "Par la puce ou le numéro", false], ...telephones().map((t) => [t.udid, t.nom, t.machine, false])];
+  return ouvrirDeroulant(der, choix, iphoneForfait(f)?.udid || "", async (udid) => {
+    try { garderForfait({ ...(await invoke("forfait_relier", { id: f.id, udid })), code: f.code }); } catch (e) { toast(String(e), 6000); }
+    rendre();
+  }, "tel");
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-forfait-lire],[data-forfait-retirer],[data-forfaits-tous]");
+  if (!b || b.disabled) return;
+  if (b.dataset.forfaitLire) return demanderForfait(b.dataset.forfaitLire, "forfait_lire", { id: b.dataset.forfaitLire });
+  if (b.dataset.forfaitRetirer) {
+    const id = b.dataset.forfaitRetirer, f = forfaits().find((x) => x.id === id);
+    if (!f || !(await confirmer({ titre: "Retirer cette ligne ?", texte: "L'identifiant et le mot de passe sont effacés de cet ordinateur. Rien ne change chez l'opérateur.", bouton: "Retirer", danger: true }))) return;
+    try { await invoke("forfait_retirer", { id }); etat.forfaits = forfaits().filter((x) => x.id !== id); } catch (err) { toast(String(err), 6000); }
+    return rendre();
+  }
+  etat.occupe.forfaitsTous = true; rendre();
+  for (const f of forfaits()) await demanderForfait(f.id, "forfait_lire", { id: f.id }); // une ligne à la fois
+  delete etat.occupe.forfaitsTous; rendre();
+});
+document.addEventListener("submit", async (e) => {
+  const code = e.target.closest(".code-forfait");
+  if (e.target.id !== "forfait" && !code) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const v = Object.fromEntries(new FormData(e.target));
+  if (code) return v.code.trim() && demanderForfait(code.dataset.id, "forfait_code", { id: code.dataset.id, code: v.code });
+  const f = await demanderForfait("ajout", "forfait_ajouter", v);
+  if (!f) return; // refusé : la saisie reste
+  document.getElementById("forfait")?.reset();
+  const t = iphoneForfait(f);
+  if (!f.code) toast(t ? `Ligne ajoutée et reliée à ${t.nom}` : "Ligne ajoutée : choisis son iPhone dans la liste", 6000);
+}, true);
 
 // ---------------------------------------------------------------- codes
 function blocCodes() {
@@ -3455,6 +3579,7 @@ document.addEventListener("click", async (e) => {
       const commun = tels.length && tels.every((t) => t.video === tels[0].video) ? tels[0].video : "";
       return ouvrirDeroulant(der, choixVideo(machines), commun, (v) => videoFlotte(v));
     }
+    if (der.dataset.deroulant === "forfait") return choisirIphoneForfait(der);
     const m = machinesOk().find((x) => x.machine === der.dataset.m);
     if (der.dataset.deroulant === "decharge") {
       const r = m.ferme.relance_decharge || {};
@@ -4023,6 +4148,7 @@ if (tauri && tauri.event) {
 }
 
 // ---------------------------------------------------------------- démarrage
+lireForfaits();
 if (WINDOWS) invoke("menu_icone", { ouvrir: tr("Ouvrir ios-scrcpy"), quitter: tr("Quitter") }).catch(() => {});
 (async () => {
   // après ⌘R, la page d'avant passe avant la page demandée au lancement
