@@ -1298,6 +1298,12 @@ main:has(> .arrivee-finie), main:has(> * > .arrivee-finie) { display: grid; padd
 .feuille-web { display: grid; gap: 10px; }
 .feuille-web input { height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--bg); color: inherit; font: inherit; }
 .erreur-web { min-height: 18px; margin: 0; color: #ff6b6b; font-size: 13px; font-weight: 600; }
+/* App posée sur l'écran d'accueil de l'iPhone : iOS lui donne une fenêtre trop courte de la hauteur de la barre
+   d'état (bande vide sous les onglets). Une page plus haute que cette fenêtre la lui fait prendre en entier. */
+@media (max-width: 760px) {
+  html.posee { height: auto; min-height: calc(100% + env(safe-area-inset-top)); }
+  html.posee body { height: 100vh; }
+}
 /* ⌘K : ouvrir un iPhone au clavier */
 .fond-palette { position: fixed; inset: 0; z-index: 70; display: grid; justify-items: center; align-items: start; padding: 14vh 16px 16px; background: rgb(0 0 0 / 50%); animation: fond-entre .12s ease-out; }
 html.sans-animations .fond-palette { animation: none; }

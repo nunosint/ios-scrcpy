@@ -1,4 +1,4 @@
-//! Site du Mac : l'app en version web, avec toutes les machines de l'app (pas une seule ferme comme le site d'un
+//! Site du poste (ce Mac, ou un PC serveur d'iPhones) : l'app en version web, avec toutes les machines de l'app (pas une seule ferme comme le site d'un
 //! serveur). Servi sur http://127.0.0.1:8790/app/ et publié par Tailscale Serve sur
 //! https://<ce-mac>.<tailnet>.ts.net:9790/app/ (tailnet seulement). Le navigateur ne parle qu'au Mac : la liste des
 //! machines (/api/flotte) et, pour chacune, son API relayée par la liaison de l'app (/api/m/<machine>/<route>), le
@@ -30,7 +30,10 @@ const FICHIERS: &[(&str, &str, &str)] = &[
 fn index() -> String {
     INDEX.replacen(
         "<script src=\"langue-en.js\">",
-        "<script>window.scxSite = \"mac\";</script>\n<script src=\"web.js\"></script>\n<script src=\"langue-en.js\">",
+        &format!(
+            "<script>window.scxSite = \"mac\"; window.scxPoste = \"{}\";</script>\n<script src=\"web.js\"></script>\n<script src=\"langue-en.js\">",
+            std::env::consts::OS
+        ),
         1,
     )
 }
@@ -40,8 +43,7 @@ pub async fn servir(app: tauri::AppHandle) {
         Ok(e) => e,
         Err(_) => return, // une autre app ios-scrcpy le sert déjà
     };
-    // publié par le Mac seulement : un PC de plus n'ouvre rien de lui-même sur le réseau
-    if cfg!(target_os = "macos") {
+    if publie() {
         tokio::spawn(publier());
     }
     loop {
@@ -53,6 +55,15 @@ pub async fn servir(app: tauri::AppHandle) {
     }
 }
 
+/// Publié par un Mac, ou par un PC serveur d'iPhones (il reste allumé : la flotte s'ouvre sans le Mac). Un PC de plus,
+/// lui, n'ouvre rien de lui-même sur le réseau.
+fn publie() -> bool {
+    #[cfg(windows)]
+    return crate::poste::ferme::service();
+    #[cfg(not(windows))]
+    return cfg!(target_os = "macos");
+}
+
 /// https sur le tailnet (comme les sites des serveurs). Sans Tailscale : le site reste sur ce Mac seulement.
 async fn publier() {
     let args = ["serve", "--bg", &format!("--https={PORT_PUBLIC}"), &format!("http://127.0.0.1:{PORT}")];
@@ -61,7 +72,7 @@ async fn publier() {
 
 /// Adresse du site sur le tailnet (https://<ce-mac>.<tailnet>.ts.net:9790/app/), si Tailscale tourne
 pub async fn adresse() -> Option<String> {
-    if !cfg!(target_os = "macos") {
+    if !publie() {
         return None;
     }
     let o = tokio::time::timeout(Duration::from_secs(3), crate::poste::cmd(tailscale_bin()).args(["status", "--json"]).output())

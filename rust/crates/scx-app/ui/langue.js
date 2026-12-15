@@ -43,7 +43,7 @@
     return avant + en + apres;
   }
   // App Windows : les mêmes textes, qui parlent de « ce PC » (les tutoriels, eux, décrivent vraiment un Mac)
-  const surPC = window.SCX_OS === "windows";
+  const surPC = (window.SCX_OS || window.scxPoste) === "windows";
   const pc = (s) => (surPC ? s.replace(/\b([Cc]e|le|du|[Tt]his|[Tt]he) Mac\b/g, "$1 PC").replace("le Finder", "l'Explorateur") : s);
   function rendre(texte, el) {
     const t = (langue === "en" ? traduire(texte) : null) ?? texte;
