@@ -1603,3 +1603,17 @@ html.windows nav::before { height: 14px; }
 html.windows .titre, html.windows .titre-haut { display: none; }
 /* Sans barres superposées comme sur Mac : sombres, sinon elles ressortent en blanc */
 html.windows { color-scheme: dark; scrollbar-color: rgb(255 255 255 / 18%) transparent; }
+
+/* ------------------------------------------------------------ forfaits */
+.forfait .tete-forfait { display: flex; align-items: center; gap: 10px; }
+.forfait .tete-forfait > div { flex: 1; min-width: 0; }
+.forfait .tete-forfait small { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+.forfait .tete-forfait small .ic, .forfait .tete-forfait small svg { width: 14px; height: 14px; flex: none; }
+.go-forfait { display: block; font-size: 22px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.forfait .go-forfait small { display: inline; font-size: 14px; font-weight: 600; }
+.forfait .jauge { max-width: 320px; }
+.detail-forfait { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
+.code-forfait { margin-top: 12px; }
+.actions-forfaits { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.champs-forfait { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 760px) { .forfait .tete-forfait { flex-wrap: wrap; } .forfait .tete-forfait > div { flex-basis: 100%; } }

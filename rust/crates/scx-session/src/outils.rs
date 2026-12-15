@@ -20,7 +20,7 @@ pub const ETIQUETTES: &[(&str, &str)] = &[
     ("sante_pct", "Capacité maximale (%)"), ("cycles", "Cycles de charge"), ("tension_mv", "Tension (mV)"),
     ("courant_ma", "Courant (mA)"), ("chargeur_w", "Chargeur (W)"), ("temperature", "Température"),
     ("wifi_bande", "Wi-Fi : bande"), ("wifi_canal", "Wi-Fi : canal"), ("wifi_largeur_mhz", "Wi-Fi : largeur (MHz)"),
-    ("wifi_reseau", "Wi-Fi : réseau"), ("wifi_mac", "Wi-Fi : adresse"), ("operateur", "Opérateur"), ("sim", "Carte SIM"),
+    ("wifi_reseau", "Wi-Fi : réseau"), ("wifi_mac", "Wi-Fi : adresse"), ("operateur", "Opérateur"), ("telephone", "Numéro"), ("iccid", "ICCID"), ("sim", "Carte SIM"),
 ];
 
 fn json_de(v: Option<&P>) -> Value {
@@ -86,6 +86,13 @@ pub async fn infos(provider: &dyn IdeviceProvider) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
+    // numéro de chaque puce, eSIM comprise : iOS ne donne pas toujours le numéro de téléphone d'une eSIM
+    let mut iccid: Vec<String> = v
+        .get("CarrierBundleInfoArray")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|c| c.as_dictionary()?.get("IntegratedCircuitCardIdentity")?.as_string().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    iccid.retain(|i| !i.is_empty());
     let maintenant = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
     let go = |cle: &str, arrondi: f64| nombre(disque.get(cle)).map(|n| ((n / 1e9) * arrondi).round() / arrondi);
     let s = |cle: &str| json_de(v.get(cle));
@@ -126,6 +133,7 @@ pub async fn infos(provider: &dyn IdeviceProvider) -> Result<Value> {
         "wifi_bande": json_de(wifi.get("IO80211Band")), "wifi_canal": json_de(wifi.get("IO80211Channel")),
         "wifi_largeur_mhz": json_de(wifi.get("IO80211ChannelBandwidth")), "wifi_reseau": "masqué par iOS", "wifi_mac": s("WiFiAddress"),
         "operateur": if operateurs.is_empty() { Value::Null } else { json!(operateurs.join(", ")) },
+        "telephone": s("PhoneNumber"), "iccid": if iccid.is_empty() { Value::Null } else { json!(iccid.join(", ")) },
         "sim": v.get("SIMStatus").and_then(|x| x.as_string()).unwrap_or("").replace("kCTSIMSupportSIMStatus", ""),
     });
     Ok(json!({"infos": infos, "etiquettes": ETIQUETTES.iter().map(|(k, e)| json!([k, e])).collect::<Vec<_>>()}))

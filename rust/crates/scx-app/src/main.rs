@@ -15,6 +15,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 mod acces_site;
+mod conso;
 #[cfg(windows)]
 mod icone;
 mod lectures;
@@ -2331,7 +2332,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![arrivee, redemander_confiance, icones_lire, icones_ecrire, 
+        .invoke_handler(tauri::generate_handler![conso::forfaits, conso::forfait_ajouter, conso::forfait_lire, conso::forfait_code, conso::forfait_relier, conso::forfait_retirer, arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
             configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
@@ -2362,7 +2363,7 @@ mod essais {
         let source = include_str!("main.rs");
         let debut = source.find(concat!("generate_", "handler![")).expect("liste des commandes");
         let liste = &source[debut..debut + source[debut..].find(']').unwrap()];
-        let inscrites: std::collections::HashSet<&str> = liste["generate_handler![".len()..].split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+        let inscrites: std::collections::HashSet<&str> = liste["generate_handler![".len()..].split(',').map(|x| x.trim().rsplit("::").next().unwrap_or_default()).filter(|x| !x.is_empty()).collect();
         let ui = include_str!("../ui/app.js");
         let mut manquantes = Vec::new();
         for morceau in ui.split("invoke(\"").skip(1) {
