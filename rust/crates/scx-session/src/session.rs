@@ -170,6 +170,34 @@ pub fn code_iphone() -> String {
     std::env::var("IPHONE_CODE_FICHIER").ok().and_then(|f| std::fs::read_to_string(f).ok()).map(|c| c.trim().to_owned()).unwrap_or_default()
 }
 
+/// Ce qu'une page ouverte a dit d'elle : affichée ou non, carte de la flotte ou page en grand, et quand.
+#[derive(Clone, Copy)]
+struct PageVue {
+    vue: bool,
+    carte: bool,
+    a: Instant,
+}
+
+/// Une page affichée le redit toutes les 20 s : sans nouvelles depuis ce délai, elle est partie sans prévenir
+/// (app tuée, Mac endormi) et ne garde plus l'iPhone ouvert.
+const PAGE_PERDUE: Duration = Duration::from_secs(70);
+
+/// (regardé en grand, cartes affichées) : une page connectée mais cachée, ou une carte hors de la fenêtre, ne
+/// regarde rien ; comptée comme un spectateur, elle gardait l'iPhone déverrouillé sans fin (2026-12-15).
+/// `flux` : (regardé en grand, cartes, connexions) d'après les seules connexions, pour les clients qui ne disent
+/// pas s'ils sont affichés.
+fn regards(pages: &HashMap<String, PageVue>, flux: (bool, usize, usize)) -> (bool, usize) {
+    let (grand, cartes, total) = flux;
+    if total == 0 {
+        return (false, 0);
+    }
+    if pages.is_empty() {
+        return (grand, cartes);
+    }
+    let vues = || pages.values().filter(|p| p.vue && p.a.elapsed() < PAGE_PERDUE);
+    (vues().any(|p| !p.carte) || (grand && total > pages.len()), vues().filter(|p| p.carte).count())
+}
+
 pub struct Session {
     pub o: Options,
     pub iphone: scx_device::Iphone,
@@ -187,7 +215,7 @@ pub struct Session {
     wda_vu: Mutex<(Option<Instant>, bool)>,
     pub derniere_activite: Mutex<Option<Instant>>,
     /// page → (vue, carte de la flotte)
-    pages_vues: Mutex<HashMap<String, (bool, bool)>>,
+    pages_vues: Mutex<HashMap<String, PageVue>>,
     pleine: AtomicBool,
     /// seules des cartes de la flotte regardent : cadence réduite (IPS_CARTE)
     cartes_seules: AtomicBool,
@@ -574,23 +602,38 @@ impl Session {
                     if self.ecran_eteint_coredevice().await == Some(true) {
                         return Ok(());
                     }
-                    return hid.bouton("verrouiller").await;
+                    for _ in 0..2 {
+                        hid.bouton("verrouiller").await?;
+                        tokio::time::sleep(Duration::from_millis(2000)).await;
+                        // pas de capture : rien ne dit que l'appui a raté
+                        if self.ecran_eteint_coredevice().await != Some(false) {
+                            return Ok(());
+                        }
+                    }
+                    bail!("l'écran reste allumé après deux appuis sur le bouton latéral");
                 }
                 // un appui sur le bouton latéral d'un iPhone déjà éteint le rallumerait
                 if self.wda.ecran_eteint().await {
                     return Ok(());
                 }
-                hid.bouton("verrouiller").await?;
-                for _ in 0..6 {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    if self.wda.ecran_eteint().await {
-                        return Ok(());
+                // appui HID, puis WDA, puis HID encore : seul l'écran éteint compte. /wda/lock répond 500 sur iOS 27
+                // même quand il a marché (il attend /wda/locked, toujours faux). Écran resté allumé : une erreur, pour
+                // que la ferme réessaie (Carla restée ouverte 87 min après un échec rendu « ok », 2026-12-15).
+                for essai in 0..3 {
+                    if essai == 1 {
+                        let _ = self.wda.bouton("verrouiller").await;
+                    } else {
+                        hid.bouton("verrouiller").await?;
+                    }
+                    for _ in 0..6 {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if self.wda.ecran_eteint().await {
+                            return Ok(());
+                        }
                     }
                 }
-                if let Err(e) = self.wda.bouton("verrouiller").await {
-                    journal(&format!("verrouillage : ni l'appui HID ni WDA ({})", e.to_string().lines().next().unwrap_or("")));
-                }
-                Ok(())
+                journal("verrouillage raté : l'écran reste allumé");
+                bail!("l'écran reste allumé : iPhone pas verrouillé")
             }
             "apps" => {
                 // le double appui sur Accueil ouvre le sélecteur d'apps
@@ -644,9 +687,9 @@ impl Session {
             if partie {
                 p.remove(&page);
             } else {
-                p.insert(page, (oui, carte));
+                p.insert(page, PageVue { vue: oui, carte, a: Instant::now() });
             }
-            let vues: Vec<bool> = p.values().filter(|(v, _)| *v).map(|(_, c)| *c).collect();
+            let vues: Vec<bool> = p.values().filter(|p| p.vue).map(|p| p.carte).collect();
             (p.is_empty() || !vues.is_empty(), !vues.is_empty() && vues.iter().all(|c| *c))
         };
         let avant_cartes = self.cartes_seules.swap(cartes, Ordering::Relaxed);
@@ -692,7 +735,9 @@ impl Session {
             }
             Some(ok)
         };
-        let (regardee, apercus, total) = self.diffuseur.spectateurs();
+        let flux = self.diffuseur.spectateurs();
+        let total = flux.2;
+        let (regardee, apercus) = regards(&self.pages_vues.lock().unwrap(), flux);
         // CoreDevice : un écran immobile n'envoie rien ; une image clef réclamée avant de conclure au flux mort
         let age = self.diffuseur.age_image();
         if !self.video_wda() && total > 0 {
@@ -710,6 +755,7 @@ impl Session {
         json!({"titre": self.titre, "etat": if raisons.is_empty() { "ok" } else { "attention" }, "raisons": raisons,
                "age_image": age, "doigt": doigt, "wda": ok, "regardee": regardee, "apercus": apercus,
                "suiveurs": self.maitre.suiveurs().len(), "inactif": inactif, "moteur": "rust",
+               "occupe": self.occupe.load(Ordering::Relaxed) > 0,
                "code_au_depart": self.code_au_depart.load(Ordering::Relaxed)})
     }
 
@@ -1839,5 +1885,27 @@ mod essais_bouton_home {
         for m in ["iPhone10,3", "iPhone13,1", "iPhone14,7", "iPhone11,8", "iPad7,5", ""] {
             assert!(!super::a_bouton_home(m), "{m}");
         }
+    }
+}
+
+#[cfg(test)]
+mod essais_regards {
+    use super::*;
+
+    #[test]
+    fn page_cachee_ou_perdue_ne_regarde_pas() {
+        let page = |vue, carte, age| PageVue { vue, carte, a: Instant::now().checked_sub(Duration::from_secs(age)).unwrap() };
+        let pages = |l: &[PageVue]| l.iter().enumerate().map(|(i, p)| (i.to_string(), *p)).collect::<HashMap<_, _>>();
+        // connectées mais cachées : personne ne regarde
+        assert_eq!(regards(&pages(&[page(false, true, 5), page(false, false, 5)]), (true, 1, 2)), (false, 0));
+        assert_eq!(regards(&pages(&[page(true, true, 5), page(false, false, 5)]), (true, 1, 2)), (false, 1));
+        assert_eq!(regards(&pages(&[page(true, false, 5)]), (true, 0, 1)), (true, 0));
+        // affichée, mais sans nouvelles : partie sans prévenir
+        assert_eq!(regards(&pages(&[page(true, false, 120), page(false, true, 5)]), (false, 1, 1)), (false, 0));
+        // plus aucune connexion : une page oubliée ne compte pas
+        assert_eq!(regards(&pages(&[page(true, false, 1)]), (false, 0, 0)), (false, 0));
+        // clients qui ne disent rien d'eux : les connexions, comme avant
+        assert_eq!(regards(&pages(&[]), (true, 2, 3)), (true, 2));
+        assert_eq!(regards(&pages(&[page(false, true, 5)]), (true, 1, 2)), (true, 0));
     }
 }

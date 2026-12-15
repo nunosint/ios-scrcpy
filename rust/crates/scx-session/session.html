@@ -971,6 +971,8 @@ addEventListener('message', (e) => {
   direVue();
 });
 document.addEventListener('visibilitychange', direVue);
+// redit tant qu'elle est affichée : sans nouvelles, la session la croit partie et laisse l'iPhone se verrouiller
+setInterval(() => { if (!document.hidden && carteVue) direVue(); }, 20000);
 addEventListener('pageshow', e => { if (e.persisted) direVue(); });
 direVue();
 addEventListener('pagehide', () => fetch('/visible', { method: 'POST', keepalive: true,
