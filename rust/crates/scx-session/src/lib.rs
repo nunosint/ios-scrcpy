@@ -16,6 +16,7 @@ pub mod hevc;
 pub mod installation;
 pub mod journal;
 pub mod maitre;
+pub mod mandataire;
 pub mod memoire;
 pub mod offre;
 pub mod outils;

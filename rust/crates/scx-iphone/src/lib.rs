@@ -8,6 +8,8 @@
 pub mod etat;
 pub mod machines;
 pub mod macho;
+#[cfg(target_vendor = "apple")]
+pub mod relais;
 pub mod vue;
 
 #[cfg(target_os = "ios")]
