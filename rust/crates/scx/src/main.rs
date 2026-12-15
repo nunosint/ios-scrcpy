@@ -221,6 +221,19 @@ enum Commande {
         udid: String,
         nom: String,
     },
+    /// Proxy 4G d'un iPhone (SOCKS5 et HTTP) : le trafic sort par sa puce cellulaire ; Ctrl+C pour finir
+    Proxy {
+        #[arg(short, long)]
+        udid: String,
+        #[arg(long, default_value_t = 9801)]
+        port: u16,
+        /// Adresse d'écoute ; hors de 127.0.0.1, un accès est exigé
+        #[arg(long, default_value = "127.0.0.1")]
+        ecoute: std::net::IpAddr,
+        /// Fichier « utilisateur:motdepasse » ; sans lui, pas de mot de passe
+        #[arg(long)]
+        acces: Option<std::path::PathBuf>,
+    },
     /// Fiche de l'iPhone : iOS, stockage, batterie, Wi-Fi, opérateur
     Infos {
         #[command(flatten)]
@@ -590,6 +603,23 @@ async fn executer() -> Result<()> {
             for t in taches {
                 let _ = t.await;
             }
+        }
+        Commande::Proxy { udid, port, ecoute, acces } => {
+            let Some(iphone) = scx_device::lister().await?.into_iter().find(|i| i.udid == udid) else {
+                bail!("{udid} n'est pas branché");
+            };
+            let acces = match acces {
+                Some(f) => {
+                    let t = std::fs::read_to_string(&f).with_context(|| f.display().to_string())?;
+                    let (u, m) = t.trim().split_once(':').context("le fichier d'accès doit contenir utilisateur:motdepasse")?;
+                    Some(scx_session::mandataire::Acces { utilisateur: u.into(), mdp: m.into() })
+                }
+                None if !ecoute.is_loopback() => bail!("--acces est obligatoire quand le proxy écoute hors de cette machine"),
+                None => None,
+            };
+            let prise = tokio::net::TcpListener::bind((ecoute, port)).await.with_context(|| format!("port {port}"))?;
+            println!("Proxy 4G sur {ecoute}:{port} (SOCKS5 et HTTP)");
+            scx_session::mandataire::servir(prise, iphone.provider(), acces, Default::default()).await;
         }
         Commande::Tuer { udid, nom } => {
             let Some(iphone) = scx_device::lister().await?.into_iter().find(|i| i.udid == udid) else {

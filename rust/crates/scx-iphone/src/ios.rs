@@ -1,6 +1,6 @@
 //! Côté iOS : la bibliothèque est chargée par le runner WDA (commande LC_LOAD_WEAK_DYLIB ajoutée par
 //! wda/greffer-ecran.sh). Son constructeur s'exécute avant le `main` d'Apple :
-//! - lancée par XCTest (la ferme) : on note la ferme, rien d'autre ne change au démarrage de WDA ;
+//! - lancée par XCTest (la ferme) : on note la ferme et on ouvre le proxy 4G (relais) ; WDA démarre comme avant ;
 //! - lancée depuis l'écran d'accueil : le runner chercherait ses tests et quitterait aussitôt
 //!   (`-[_XCTRunnerAppDelegate runTestsInBackground:]`) ; cette méthode devient sans effet, l'app reste ouverte.
 //!
@@ -91,6 +91,7 @@ extern "C" fn demarrer() {
         let _ = LANCEMENT.set(Lancement { test, debut: maintenant() });
         if test {
             noter_ferme();
+            crate::relais::demarrer();
         } else {
             neutraliser_tests();
         }
