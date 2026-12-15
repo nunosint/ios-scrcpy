@@ -42,6 +42,18 @@ try {
   Set-Service 'Apple Mobile Device Service' -StartupType Automatic
   Write-Output ($dit | Select-Object -Last 1)
 
+  # un iPhone branché dont le partage de connexion est permis donnerait son internet au PC : le pilote réseau d'Apple
+  # est désactivé, pour ceux déjà là et les prochains. La ferme n'en a pas besoin (elle passe par le service USB d'Apple).
+  # Retour : sc.exe config Netaapl start= demand, puis réactiver les cartes « Apple Mobile Device Ethernet »
+  if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Netaapl') {
+    & sc.exe config Netaapl start= disabled | Out-Null
+    $partage = if ($LASTEXITCODE -eq 0) { 'partage de connexion des iPhones coupé' } else { 'partage de connexion des iPhones : pilote non désactivé' }
+    Get-PnpDevice -Class Net -PresentOnly -ErrorAction SilentlyContinue |
+      Where-Object { $_.InstanceId -match '^USB\\VID_05AC' -and $_.Status -eq 'OK' } |
+      Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Output $partage
+  }
+
   Etape 'Ferme des iPhones'
   New-Item -ItemType Directory -Force $Ferme, "$Maison\.local\share\scx\ddi" | Out-Null
   if (-not (Test-Path "$Ferme\jeton-chef")) {
