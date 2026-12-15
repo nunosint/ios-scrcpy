@@ -563,6 +563,9 @@ async fn post(e: &Etat, chemin: &str, c: &Value, role: &str) -> Result<Response>
                 _ => "boutons",
             };
             s.noter(quoi, role, 1);
+            if chemin == "/bouton" && c["nom"].as_str() == Some("verrouiller") {
+                s.toucher.verrouille();
+            }
             if !volume {
                 s.maitre.pousser(chemin, c); // le son reste réglé iPhone par iPhone
             }

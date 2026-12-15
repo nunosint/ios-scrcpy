@@ -214,6 +214,7 @@ pub struct Session {
     bouton_home: AtomicBool,
     wda_vu: Mutex<(Option<Instant>, bool)>,
     pub derniere_activite: Mutex<Option<Instant>>,
+    pub toucher: Arc<crate::toucher::Toucher>,
     /// page → (vue, carte de la flotte)
     pages_vues: Mutex<HashMap<String, PageVue>>,
     pleine: AtomicBool,
@@ -476,6 +477,7 @@ impl Session {
         *c = json!(c.as_u64().unwrap_or(0) + n);
         if quoi != "secondes" {
             *self.derniere_activite.lock().unwrap() = Some(Instant::now());
+            self.toucher.utilise();
         }
     }
 
@@ -751,10 +753,11 @@ impl Session {
                 });
             }
         }
+        self.toucher.regarde(regardee || apercus > 0);
         let inactif = self.derniere_activite.lock().unwrap().map(|t| t.elapsed().as_secs());
         json!({"titre": self.titre, "etat": if raisons.is_empty() { "ok" } else { "attention" }, "raisons": raisons,
                "age_image": age, "doigt": doigt, "wda": ok, "regardee": regardee, "apercus": apercus,
-               "suiveurs": self.maitre.suiveurs().len(), "inactif": inactif, "moteur": "rust",
+               "suiveurs": self.maitre.suiveurs().len(), "inactif": inactif, "main": self.toucher.il_y_a(), "moteur": "rust",
                "occupe": self.occupe.load(Ordering::Relaxed) > 0,
                "code_au_depart": self.code_au_depart.load(Ordering::Relaxed)})
     }
@@ -1695,6 +1698,7 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         bouton_home: AtomicBool::new(false),
         wda_vu: Mutex::new((None, false)),
         derniere_activite: Mutex::new(None),
+        toucher: Default::default(),
         pages_vues: Mutex::new(HashMap::new()),
         pleine: AtomicBool::new(true),
         cartes_seules: AtomicBool::new(false),
@@ -1780,6 +1784,9 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         tokio::spawn(s.clone().fermer_wda_orphelin());
     }
     tokio::spawn(s.clone().surveiller());
+    // ouvert ou non, on ne le sait pas encore : la ferme le verrouillera au repos
+    s.toucher.utilise();
+    tokio::spawn(crate::toucher::suivre(s.provider.clone(), s.toucher.clone()));
     {
         let s = s.clone();
         tokio::spawn(async move {
