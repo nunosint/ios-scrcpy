@@ -110,7 +110,10 @@ try {
   $moi = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   $reglages = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5 -MultipleInstances IgnoreNew
   Register-ScheduledTask -TaskName 'ios-scrcpy app' -Description 'App ios-scrcpy et son site' -Action $app -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $moi) -Principal (New-ScheduledTaskPrincipal -UserId $moi -LogonType Interactive -RunLevel Limited) -Settings $reglages -Force | Out-Null
-  if (-not (Get-Process ios-scrcpy -ErrorAction SilentlyContinue)) { Start-ScheduledTask 'ios-scrcpy app' }
+  # relancée à chaque mise à jour : une app restée ouverte servirait l'ancienne page
+  Get-Process ios-scrcpy -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Prog\*" } | Stop-Process -Force
+  Start-Sleep 2
+  Start-ScheduledTask 'ios-scrcpy app'
   Write-Output 'app lancée, et à chaque ouverture de session'
 
   Etape 'Veille du PC'
