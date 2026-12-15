@@ -15,6 +15,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 mod acces_site;
+mod lectures;
 mod raccourci;
 mod site_mac;
 
@@ -88,6 +89,7 @@ struct Etat {
     /// Tunnels vers la page en direct des sessions : « machine:port » → (port local, ssh)
     directs: Mutex<HashMap<String, (u16, Child)>>,
     http: reqwest::Client,
+    lectures: lectures::Lectures,
     /// Connexion par identifiant Apple en cours : où envoyer la réponse de la personne au code à deux facteurs
     apple_2fa: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<scx_apple::identifiant::Reponse2fa>>>>,
 }
@@ -131,26 +133,31 @@ impl Etat {
         if let Some(l) = self.liaisons.lock().await.get(&m.nom) {
             return Ok(l.clone());
         }
-        let jeton = lire_jeton(m).await?;
         let liaison = if m.hote.is_empty() {
-            Liaison { port: m.port_api, jeton, _tunnel: None }
+            Liaison { port: m.port_api, jeton: lire_jeton(m).await?, _tunnel: None }
         } else {
             let port = port_libre()?;
-            let tunnel = ssh(&m.hote)
+            let mut tunnel = ssh(&m.hote)
                 .args(["-N", "-o", "ExitOnForwardFailure=yes", "-L", &format!("{port}:127.0.0.1:{}", m.port_api)])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("tunnel SSH impossible : {e}"))?;
-            // Le tunnel est prêt quand le port local répond.
-            let mut pret = false;
-            for _ in 0..40 {
-                if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-                    pret = true;
-                    break;
+            // Le tunnel s'ouvre pendant que le jeton est lu ; il est prêt quand le port local répond.
+            let ouverture = async {
+                for _ in 0..240 {
+                    if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                        return true;
+                    }
+                    if !matches!(tunnel.try_wait(), Ok(None)) {
+                        return false; // ssh a abandonné
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
+                false
+            };
+            let (jeton, pret) = tokio::join!(lire_jeton(m), ouverture);
+            let jeton = jeton?; // sa raison d'abord : « clé refusée », « pas de ferme »…
             if !pret {
                 return Err(format!("tunnel SSH vers {} pas ouvert", m.hote));
             }
@@ -236,30 +243,46 @@ fn toutes_machines() -> Vec<Machine> {
 
 /// État de toutes les fermes, lues en parallèle.
 #[tauri::command]
-async fn flotte(etat: tauri::State<'_, Etat>) -> Result<Value, String> {
-    Ok(flotte_valeur(&etat).await)
+async fn flotte(app: tauri::AppHandle) -> Result<Value, String> {
+    Ok(flotte_valeur(&app).await)
 }
 
-/// État de toutes les fermes (l'app, et le site du Mac)
-async fn flotte_valeur(etat: &Etat) -> Value {
-    let machines = toutes_machines();
-    let lectures = machines.iter().map(|m| etat.appel(m, reqwest::Method::GET, "ferme", None));
-    let resultats = futures::future::join_all(lectures).await;
-    // ferme injoignable : la machine est-elle éteinte (Tailscale hors ligne, SSH fermé) ?
-    let suites = machines.iter().zip(resultats).map(|(m, r)| async move {
-        match r {
-            Ok(f) => {
-                let par_tailscale = m.hote.rsplit('@').next().is_some_and(|h| h.starts_with("100.")) || adresse_ssh(&m.hote).await.starts_with("100.");
-                json!({"machine": m.nom, "hote": m.hote, "ok": true, "ferme": f, "reveil": m.reveil.is_some(), "par_tailscale": !m.hote.is_empty() && par_tailscale})
-            }
-            Err(e) => {
-                let (eteinte, adresse) = if m.hote.is_empty() { (false, String::new()) } else { machine_eteinte(m).await };
-                let allumable = eteinte && (m.reveil.is_some() || mac_arp(&adresse).await.is_some());
-                json!({"machine": m.nom, "hote": m.hote, "ok": false, "erreur": e, "eteinte": eteinte, "allumable": allumable, "reveil": m.reveil.is_some()})
+/// État de toutes les fermes (l'app, et le site du Mac), sans attendre celles qui tardent : `attente` (rien reçu
+/// d'elle encore) ou `retard` (son état d'avant).
+async fn flotte_valeur(app: &tauri::AppHandle) -> Value {
+    use tauri::Manager;
+    let lectures = app.state::<Etat>().lectures.clone();
+    let lues = toutes_machines().into_iter().map(|m| {
+        let (lectures, app) = (lectures.clone(), app.clone());
+        async move {
+            let (nom, hote) = (m.nom.clone(), m.hote.clone());
+            let cle = format!("{nom}\n{hote}\n{}", m.port_api);
+            match lectures.lire(cle, async move { lire_ferme(&app.state::<Etat>(), &m).await }).await {
+                lectures::Lu::Frais(v) => v,
+                lectures::Lu::Ancien(mut v) => {
+                    v["retard"] = true.into();
+                    v
+                }
+                lectures::Lu::Attente => json!({"machine": nom, "hote": hote, "ok": false, "attente": true, "erreur": "connexion en cours…"}),
             }
         }
     });
-    Value::Array(futures::future::join_all(suites).await)
+    Value::Array(futures::future::join_all(lues).await)
+}
+
+async fn lire_ferme(etat: &Etat, m: &Machine) -> Value {
+    match etat.appel(m, reqwest::Method::GET, "ferme", None).await {
+        Ok(f) => {
+            let par_tailscale = m.hote.rsplit('@').next().is_some_and(|h| h.starts_with("100.")) || adresse_ssh(&m.hote).await.starts_with("100.");
+            json!({"machine": m.nom, "hote": m.hote, "ok": true, "ferme": f, "reveil": m.reveil.is_some(), "par_tailscale": !m.hote.is_empty() && par_tailscale})
+        }
+        // ferme injoignable : la machine est-elle éteinte (Tailscale hors ligne, SSH fermé) ?
+        Err(e) => {
+            let (eteinte, adresse) = if m.hote.is_empty() { (false, String::new()) } else { machine_eteinte(m).await };
+            let allumable = eteinte && (m.reveil.is_some() || mac_arp(&adresse).await.is_some());
+            json!({"machine": m.nom, "hote": m.hote, "ok": false, "erreur": e, "eteinte": eteinte, "allumable": allumable, "reveil": m.reveil.is_some()})
+        }
+    }
 }
 
 /// Adresse réelle d'un hôte SSH (alias de ~/.ssh/config résolu), gardée 5 min
@@ -1769,17 +1792,21 @@ async fn outils() -> Value {
     async fn ok(c: &std::ffi::OsStr, a: &[&str]) -> bool {
         Command::new(c).args(a).stdout(Stdio::null()).stderr(Stdio::null()).status().await.is_ok_and(|s| s.success())
     }
-    let ssh = ok("ssh".as_ref(), &["-V"]).await;
     // Pour les iPhones branchés sur ce poste : l'environnement Python d'ios_scrcpy.py (pymobiledevice3) et go-ios (WDA)
     let depot = maison().join("ios-scrcpy/archive/v1");
     let python = depot.join(".venv/bin/python");
-    let pmd3 = python.is_file() && ok(python.as_os_str(), &["-c", "import pymobiledevice3"]).await;
-    let goios = ok("ios".as_ref(), &["version"]).await || ok(maison().join("bin/ios").as_os_str(), &["version"]).await;
+    let goios_maison = maison().join("bin/ios");
+    let (ssh, pmd3, goios, python3) = tokio::join!(
+        ok("ssh".as_ref(), &["-V"]),
+        async { python.is_file() && ok(python.as_os_str(), &["-c", "import pymobiledevice3"]).await },
+        async { ok("ios".as_ref(), &["version"]).await || ok(goios_maison.as_os_str(), &["version"]).await },
+        ok("python3".as_ref(), &["--version"]),
+    );
     json!({
         "ssh": ssh,
         "local": {
             "script": depot.join("ios_scrcpy.py").is_file(),
-            "python3": ok("python3".as_ref(), &["--version"]).await,
+            "python3": python3,
             "pymobiledevice3": pmd3,
             "goios": goios,
             "scx": scx_local_rapide(),

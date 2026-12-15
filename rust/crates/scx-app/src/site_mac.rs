@@ -245,7 +245,7 @@ async fn traiter(app: tauri::AppHandle, flux: TcpStream) {
     }
     let etat = app.state::<Etat>();
     if r.chemin == "/api/flotte" {
-        let v = flotte_valeur(&etat).await;
+        let v = flotte_valeur(&app).await;
         return repondre(&mut flux, "200 OK", "application/json", "", v.to_string().as_bytes()).await;
     }
     if r.chemin == "/api/adresse" {
