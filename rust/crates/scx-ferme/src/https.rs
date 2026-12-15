@@ -26,7 +26,15 @@ pub async fn servir(public: u16, local: u16) -> Result<()> {
         if essai > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(400 + 300 * essai)).await;
         }
-        sortie = tokio::process::Command::new("sudo").arg("-n").arg("tailscale").args(args).output().await.context("sudo")?;
+        // Windows : pas de sudo -n, et le compte de la ferme a déjà le droit
+        let mut commande = if cfg!(windows) {
+            tokio::process::Command::new("tailscale")
+        } else {
+            let mut c = tokio::process::Command::new("sudo");
+            c.args(["-n", "tailscale"]);
+            c
+        };
+        sortie = commande.args(args).output().await.context("tailscale serve")?;
         if !String::from_utf8_lossy(&sortie.stderr).contains("try again") {
             break;
         }
