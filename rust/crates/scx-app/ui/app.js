@@ -4099,9 +4099,14 @@ document.addEventListener("keydown", (e) => {
   toile.id = "fond-pixels";
   document.body.prepend(toile);
   const ctx = toile.getContext("2d");
+  // derrière l'heure du téléphone : les mêmes points, recopiés par-dessus la bande qui cache ce qui défile dessous
+  const haut = document.createElement("canvas"), ctxHaut = haut.getContext("2d");
+  haut.id = "fond-heure";
+  toile.after(haut);
   const PAS = 22, TAILLE = 2, RAYON = 170;
   let L = 0, H = 0, dpr = 1, sx = -1e4, sy = -1e4, cx = -1e4, cy = -1e4, actif = true;
-  const taille = () => { dpr = devicePixelRatio || 1; L = innerWidth; H = innerHeight; toile.width = L * dpr; toile.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+  const taille = () => { dpr = devicePixelRatio || 1; L = innerWidth; H = innerHeight; toile.width = L * dpr; toile.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    haut.width = L * dpr; haut.height = Math.round(haut.offsetHeight * dpr); };
   addEventListener("resize", taille); taille();
   addEventListener("pointermove", (e) => { sx = e.clientX; sy = e.clientY; });
   addEventListener("pointerleave", () => { sx = sy = -1e4; });
@@ -4112,7 +4117,7 @@ document.addEventListener("keydown", (e) => {
   function image(t) {
     requestAnimationFrame(image);
     const voulu = pref("fondPixels");
-    if (!voulu) { if (actif) { ctx.clearRect(0, 0, L, H); actif = false; } return; }
+    if (!voulu) { if (actif) { ctx.clearRect(0, 0, L, H); ctxHaut.clearRect(0, 0, haut.width, haut.height); actif = false; } return; }
     actif = true;
     if (document.hidden || t - avant < 15) return;
     avant = t;
@@ -4144,6 +4149,7 @@ document.addEventListener("keydown", (e) => {
         ctx.fillRect(x - s / 2, y - s / 2, s, s);
       }
     }
+    if (haut.height) { ctxHaut.clearRect(0, 0, haut.width, haut.height); ctxHaut.drawImage(toile, 0, 0); }
   }
   requestAnimationFrame(image);
 })();
