@@ -53,6 +53,16 @@ impl Toucher {
         self.contact.lock().unwrap().map(|t| t.elapsed().as_secs())
     }
 
+    /// Quelqu'un s'en sert à la main en ce moment (contact depuis moins d'une minute).
+    pub fn en_main(&self) -> bool {
+        self.il_y_a().is_some_and(|s| s < 60)
+    }
+
+    /// Un contact à la main depuis cet instant ?
+    pub fn touche_depuis(&self, debut: Instant) -> bool {
+        self.contact.lock().unwrap().is_some_and(|t| t >= debut)
+    }
+
     fn a_ecouter(&self) -> bool {
         let recent = |t: Option<Instant>| t.is_some_and(|t| t.elapsed() < ECOUTE_MAX);
         let usage = *self.usage.lock().unwrap();
@@ -119,13 +129,15 @@ mod tests {
     #[test]
     fn ecoute_seulement_entre_l_usage_et_le_verrouillage() {
         let t = Toucher::default();
-        assert!(!t.a_ecouter() && t.il_y_a().is_none());
+        assert!(!t.a_ecouter() && t.il_y_a().is_none() && !t.en_main());
+        let avant = Instant::now();
         t.regarde(true);
         assert!(!t.a_ecouter(), "regardé dans l'app : rien à écouter");
         t.regarde(false);
         assert!(t.a_ecouter());
         assert!(t.touche() && !t.touche(), "noté une fois par utilisation");
         assert_eq!(t.il_y_a(), Some(0));
+        assert!(t.en_main() && t.touche_depuis(avant) && !t.touche_depuis(Instant::now() + Duration::from_secs(1)));
         t.verrouille();
         assert!(!t.a_ecouter());
     }

@@ -336,8 +336,7 @@ impl Session {
             .await
             .unwrap_or_else(|_| Err(anyhow!("le raccourci n'a pas répondu en 45 s")));
         if dormait {
-            journal("raccourci : iPhone rendormi");
-            let _ = self.bouton("verrouiller").await;
+            let _ = self.rendormir().await;
         }
         r
     }
@@ -363,7 +362,7 @@ impl Session {
         }
         if tape && dormait {
             journal("WDA lancé à la demande avec le code : iPhone reverrouillé");
-            if let Err(e) = self.bouton("verrouiller").await {
+            if let Err(e) = self.rendormir().await {
                 journal(&format!("reverrouillage après WDA : {e:#}"));
             }
         }
@@ -598,13 +597,17 @@ impl Session {
             }
             "verrouiller" => {
                 *self.dernier_code.lock().unwrap() = None;
+                let debut = Instant::now();
                 if !self.wda_actif() {
                     // sans WDA : la capture CoreDevice (0,1 s) dit si l'écran est déjà éteint. Un appui à
                     // l'aveugle rallumait un écran éteint.
                     if self.ecran_eteint_coredevice().await == Some(true) {
                         return Ok(());
                     }
-                    for _ in 0..2 {
+                    for essai in 0..2 {
+                        if essai > 0 && self.toucher.touche_depuis(debut) {
+                            bail!("iPhone pris en main : laissé allumé");
+                        }
                         hid.bouton("verrouiller").await?;
                         tokio::time::sleep(Duration::from_millis(2000)).await;
                         // pas de capture : rien ne dit que l'appui a raté
@@ -622,6 +625,10 @@ impl Session {
                 // même quand il a marché (il attend /wda/locked, toujours faux). Écran resté allumé : une erreur, pour
                 // que la ferme réessaie (Carla restée ouverte 87 min après un échec rendu « ok », 2026-12-15).
                 for essai in 0..3 {
+                    // quelqu'un le tient : insister s'ajouterait à ses propres appuis (Siri)
+                    if essai > 0 && self.toucher.touche_depuis(debut) {
+                        bail!("iPhone pris en main : laissé allumé");
+                    }
                     if essai == 1 {
                         let _ = self.wda.bouton("verrouiller").await;
                     } else {
@@ -644,6 +651,16 @@ impl Session {
             }
             _ => hid.bouton(nom).await,
         }
+    }
+
+    /// Verrouille après un travail fini tout seul, sauf si quelqu'un a pris l'iPhone en main entre-temps : nos appuis
+    /// sur le bouton latéral s'ajoutaient aux siens et ouvraient Siri (17 Pro, 2026-12-15).
+    async fn rendormir(&self) -> Result<()> {
+        if self.toucher.en_main() {
+            journal("iPhone en main : laissé allumé");
+            return Ok(());
+        }
+        self.bouton("verrouiller").await
     }
 
     /// Tant que la garde vit, la surveillance laisse WDA travailler (il peut se taire longtemps).
@@ -982,9 +999,11 @@ impl Session {
                 .unwrap_or_else(|_| Err(anyhow!("plus de 2 min")));
             // rendu comme trouvé : verrouillé s'il l'était
             if WIFI_DEVERROUILLE.swap(false, Ordering::SeqCst) {
-                let _ = s.bouton("accueil").await;
-                tokio::time::sleep(Duration::from_millis(600)).await;
-                let _ = s.bouton("verrouiller").await;
+                if !s.toucher.en_main() {
+                    let _ = s.bouton("accueil").await;
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                }
+                let _ = s.rendormir().await;
             }
             drop(tour);
             let texte = match &r {
@@ -1342,7 +1361,7 @@ impl Session {
         }
         .await;
         if dormait {
-            let _ = self.bouton("verrouiller").await;
+            let _ = self.rendormir().await;
         }
         r
     }
@@ -1558,7 +1577,7 @@ impl Session {
     pub async fn fermer(&self) {
         self.ecrire_activite();
         if self.o.verrouiller_a_la_fin {
-            let _ = tokio::time::timeout(Duration::from_secs(10), self.bouton("verrouiller")).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), self.rendormir()).await;
         }
         // la recopie CoreDevice arrêtée : sinon l'iPhone reste « observé », pastille allumée, appareil photo bloqué
         if self.media_ouvert.load(Ordering::Relaxed) {

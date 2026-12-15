@@ -561,7 +561,13 @@ async fn bouton(s: &mut Services, hid: &mut UniversalHidServiceClient<Box<dyn Re
     }
     .await;
     if r.is_err() {
+        // relâché par une connexion neuve : un bouton latéral resté « appuyé » ouvre Siri, puis l'écran d'extinction
         s.boutons = None;
+        if let Ok(mut b) = connecter_boutons(&mut s.t).await {
+            if b.send_button(page, code, ButtonState::Up).await.is_ok() {
+                s.boutons = Some(b);
+            }
+        }
     }
     r
 }
