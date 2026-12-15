@@ -142,3 +142,11 @@ test("pages de la flotte : noms, messages et machines venus des iPhones toujours
     assert.ok(!h.includes("<img src=x"));
   }
 });
+
+test("recherche sur téléphone : sans accents ni casse, tous les mots, serveur, modèle, état et identifiant", async () => {
+  const { js } = await charger();
+  const t = { nom: "Mathéo", machine: "octogw2", etat: "débranché", udid: "00008101-0010ABCD42E2001E", mesures: { modele: "iPhone13,1", ios: "27.2.1" } };
+  const trouve = (q) => js("(t, q) => correspond(t, simple(q).split(/\\s+/).filter(Boolean))")(t, q);
+  for (const q of ["matheo", "MATH", "math octogw2", "octogw2 math", "12 mini", "debranche", "ios 27", "0010abcd", "00008101-0010"]) assert.ok(trouve(q), q);
+  for (const q of ["lucile", "math lucile", "octogw3", "iphone 15", "01e"]) assert.ok(!trouve(q), q);
+});

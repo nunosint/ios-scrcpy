@@ -332,6 +332,79 @@ function pucesMachines() {
   return `<div class="puces-flotte">${puce(null, "Toutes", telephones().length, !etat.machine)}${ms.map((m) => puce(m.machine, m.machine, m.ok ? (m.ferme.telephones || []).length : "…", etat.machine === m.machine)).join("")}</div>`;
 }
 
+// Téléphone : chercher un iPhone dans la flotte. Les cartes qui ne correspondent pas sont cachées, jamais retirées :
+// leurs écrans en direct restent branchés et tout revient d'un coup. La barre elle-même n'est jamais redessinée
+// pendant la frappe (le clavier se fermerait).
+const simple = (x) => String(x ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const motsRecherche = () => (mobile() ? simple(etat.recherche).split(/\s+/).filter(Boolean) : []);
+// Tous les mots, dans n'importe quel ordre : nom, serveur, modèle, iOS, état ; l'identifiant à partir de 4 caractères
+function correspond(t, mots) {
+  const m = t.mesures || {};
+  const texte = simple([t.nom, t.machine, m.nom_iphone, modele(m.modele), m.ios && `ios ${m.ios}`, t.etat].filter(Boolean).join(" "));
+  const id = simple(t.udid).replace(/-/g, "");
+  return mots.every((x) => texte.includes(x) || (x.length >= 4 && id.includes(x.replace(/-/g, ""))));
+}
+const barreRecherche = () => `<div class="recherche-flotte"><div class="champ-recherche" role="search">${ic("loupe")}<input id="recherche-flotte" type="search" placeholder="Chercher un iPhone" aria-label="Chercher un iPhone" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"><button type="button" data-effacer-recherche aria-label="Effacer la recherche">${ic("croix")}</button></div><p class="bilan-recherche" role="status" hidden></p></div>`;
+function appliquerRecherche() {
+  const page = document.getElementById("page"), barre = page.querySelector(".recherche-flotte");
+  if (etat.vue !== "flotte" || !barre) { delete page.dataset.cherche; return; }
+  const champ = barre.querySelector("input"), bilan = barre.querySelector(".bilan-recherche"), mots = motsRecherche();
+  if (champ.value !== (etat.recherche || "") && document.activeElement !== champ) champ.value = etat.recherche || "";
+  const cacher = (e, oui) => { if (e.hasAttribute("data-hors") !== oui) e.toggleAttribute("data-hors", oui); };
+  if (!mots.length) {
+    delete page.dataset.cherche;
+    page.querySelectorAll("[data-hors]").forEach((e) => cacher(e, false));
+    bilan.hidden = true;
+    return;
+  }
+  page.dataset.cherche = "";
+  const tels = telephones(etat.machine), trouves = new Set(tels.filter((t) => correspond(t, mots)).map((t) => t.machine + "/" + t.nom));
+  let groupe = null;
+  for (const e of page.children) {
+    if (e === barre || e.matches(".entete, .puces-flotte")) continue;
+    if (e.classList.contains("groupe")) { groupe = e; cacher(e, true); continue; }
+    if (!e.classList.contains("grille")) { cacher(e, true); continue; }
+    let n = 0;
+    for (const c of e.querySelectorAll(".tel[data-tel]")) { const oui = trouves.has(cleCarte(c)); cacher(c, !oui); if (oui) n++; }
+    cacher(e, !n);
+    if (groupe) cacher(groupe, !n);
+    groupe = null;
+  }
+  const n = trouves.size;
+  // rien ici, mais ailleurs dans la flotte : proposé d'un geste
+  const ailleurs = !n && etat.machine ? telephones().filter((t) => correspond(t, mots)).length : 0;
+  const texte = n ? `${n} trouvé${n > 1 ? "s" : ""} sur ${tels.length}` : ailleurs ? `Rien sur ${esc(etat.machine)}. <button type="button" data-chercher-partout>Voir ${ailleurs} ailleurs</button>` : "Aucun iPhone trouvé";
+  if (bilan._html !== texte) { bilan.innerHTML = texte; bilan._html = texte; }
+  bilan.hidden = false;
+}
+function chercher(texte) {
+  const avant = motsRecherche().length > 0;
+  etat.recherche = texte;
+  // les iPhones « en attente » masqués sont cherchés aussi : la flotte est refaite quand la recherche commence ou finit
+  if (avant !== motsRecherche().length > 0 && pref("masquerAttente")) rendre();
+  appliquerRecherche();
+  // les résultats commencent juste sous la barre, même si on avait défilé
+  const page = document.getElementById("page"), entete = page.querySelector(".entete");
+  if (entete) page.scrollTop = Math.min(page.scrollTop, entete.offsetHeight);
+}
+document.addEventListener("input", (e) => { if (e.target.id === "recherche-flotte") chercher(e.target.value); });
+document.addEventListener("keydown", (e) => {
+  if (e.target.id !== "recherche-flotte" || e.isComposing) return;
+  if (e.key === "Escape") { e.target.value = ""; chercher(""); e.target.blur(); }
+  if (e.key !== "Enter") return;
+  e.preventDefault(); e.target.blur();
+  // « Rechercher » sur le clavier : un seul résultat s'ouvre, sinon le clavier se range
+  const cartes = motsRecherche().length ? document.querySelectorAll("#page .grille:not([data-hors]) .tel[data-tel]:not([data-hors])") : [];
+  if (cartes.length === 1) aller("tel", { machine: cartes[0].dataset.m, tel: cartes[0].dataset.tel });
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-effacer-recherche]")) {
+    const champ = document.getElementById("recherche-flotte");
+    champ.value = ""; chercher(""); champ.focus();
+  } else if (e.target.closest("[data-chercher-partout]")) aller("flotte");
+});
+ETROIT.addEventListener?.("change", () => appliquerRecherche());
+
 // ---------------------------------------------------------------- flotte
 function tuiles(tels) {
   const n = (f) => tels.filter(f).length;
@@ -509,6 +582,7 @@ function pageFlotte() {
   let h = `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>${esc(machine || "Toute la flotte")}</h1></div><div class="actions-flotte">
     <div class="groupe-affichage"><button class="interrupteur ${etat.directCartes ? "on" : ""}" data-direct-cartes role="switch" aria-checked="${etat.directCartes}" title="L'écran en direct sur chaque carte (ne déverrouille rien)"><i></i>Direct</button><span class="sep"></span>${segmentsFlotte(tels)}${!machine && etat.flotte.filter((m) => m.ok).length > 1 ? `<span class="sep"></span><button class="tri-machines ${grouper() ? "on" : ""}" data-grouper title="${grouper() ? "Mélanger les machines (trié par nom)" : "Ranger par machine"}">${ic("serveur")}Par machine</button>` : ""}</div>
     <div class="duo-verrou"><button class="btn bleu" data-tout-deverrouiller ${prets.length ? "" : "disabled"}>${etat.occupe.tous ? ic("relance", "tourne") : ic("ouvert")}Tout déverrouiller</button><button class="btn bleu carre" data-tout-verrouiller title="Tout verrouiller" aria-label="Tout verrouiller" ${prets.length ? "" : "disabled"}>${etat.occupe.tousV ? ic("relance", "tourne") : ic("cadenas")}</button></div>${pastilleEnCours(machine)}</div></div>`;
+  if (etat.lu) h += barreRecherche();
   h += pucesMachines();
   h += bandeaux(machine);
   if (!etat.lu) return h + `<div class="vide">Connexion aux machines…</div>`;
@@ -525,9 +599,9 @@ function pageFlotte() {
   // toute la flotte sans tri par machine : une seule grille, la machine écrite sur chaque carte
   if (!machine && !grouper()) {
     const tous = [...tels].sort((a, b) => a.nom.localeCompare(b.nom, "fr", { numeric: true }));
-    const masquer = pref("masquerAttente"), caches = tous.filter(enAttente);
+    const masquer = pref("masquerAttente") && !motsRecherche().length, caches = tous.filter(enAttente);
     const liste = masquer ? tous.filter((t) => !enAttente(t)) : tous;
-    h += `<div class="groupe"><b>Tous les iPhones</b> · ${tous.length}${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
+    h += `<div class="groupe"><b>Tous les iPhones</b><span class="total"> · ${tous.length}</span>${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
     if (liste.length) h += `<div class="grille" data-grille="*">${liste.map(carteTel).join("")}</div>`;
     return h;
   }
@@ -536,9 +610,9 @@ function pageFlotte() {
     const tous = tels.filter((t) => t.machine === m.machine);
     if (!tous.length && !machine) continue;
     // l'œil masque les iPhones en attente (Apple, file, démarrage, débranchés) ; les pannes restent visibles
-    const caches = tous.filter(enAttente), masquer = pref("masquerAttente");
+    const caches = tous.filter(enAttente), masquer = pref("masquerAttente") && !motsRecherche().length;
     const liste = masquer ? tous.filter((t) => !enAttente(t)) : tous;
-    h += `<div class="groupe"><b>${esc(m.machine)}</b> · ${tous.length} iPhone${tous.length > 1 ? "s" : ""}${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
+    h += `<div class="groupe"><b>${esc(m.machine)}</b><span class="total"> · ${tous.length} iPhone${tous.length > 1 ? "s" : ""}</span>${caches.length ? `<button class="oeil-attente ${masquer ? "actif" : ""}" data-masquer-attente title="${masquer ? "Montrer" : "Masquer"} les iPhones en attente">${ic(masquer ? "oeil" : "oeil_ouvert")}${masquer ? `${caches.length} en attente masqué${caches.length > 1 ? "s" : ""}` : "Masquer l'attente"}</button>` : ""}</div>`;
     h += liste.length ? `<div class="grille" data-grille="${esc(m.machine)}">${liste.map(carteTel).join("")}</div>` : `<div class="vide">Aucun iPhone sur cette machine : branches-en un, il entrera seul dans la ferme.</div>`;
   }
   if (!machinesOk().length && !etat.flotte.some((m) => m.attente || redemarrage(m) !== null || s_eteint(m))) h += `<div class="panneau"><div class="vide">Aucune machine joignable. Ajoute un serveur, ou suis la mise en route.</div></div>`;
@@ -2058,6 +2132,7 @@ function majFlotte(page) {
   vieux.forEach((v, i) => {
     const n = nouveaux[i];
     if (v.classList.contains("grille")) { if (n.dataset.grille) v.dataset.grille = n.dataset.grille; return majGrille(v, n, anime); }
+    if (v.classList.contains("recherche-flotte") && n.classList.contains("recherche-flotte")) return; // saisie et clavier gardés
     if (v.outerHTML === n.outerHTML) return;
     if (v.classList.contains("entete")) {
       const titreAvant = v.querySelector("h1")?.textContent;
@@ -2165,7 +2240,8 @@ function rendre() {
   majReglagesMachine();
   const page = document.getElementById("page");
   const actif = document.activeElement;
-  if (actif && page.contains(actif) && (["INPUT", "SELECT"].includes(actif.tagName) || actif.isContentEditable)) return; // saisie en cours
+  const cherche = actif?.id === "recherche-flotte" && etat.vue === "flotte" && page.dataset.rendu === "flotte";
+  if (!cherche && actif && page.contains(actif) && (["INPUT", "SELECT"].includes(actif.tagName) || actif.isContentEditable)) return; // saisie en cours
   if (etat.vue === "tel") {
     const t = trouverTel(etat.machine, etat.tel);
     const cadre = page.querySelector(".cadre");
@@ -2181,7 +2257,8 @@ function rendre() {
     }
   }
   // même flotte déjà affichée : mise à jour sur place (flux gardés, cartes animées)
-  if (etat.vue === "flotte" && page.dataset.rendu === "flotte" && majFlotte(page)) return majComptes();
+  if (etat.vue === "flotte" && page.dataset.rendu === "flotte" && majFlotte(page)) { appliquerRecherche(); return majComptes(); }
+  if (cherche) return; // refaire toute la page fermerait le clavier : au prochain rendu
   const haut = page.scrollTop;
   // flotte refaite (rangement par machine changé…) : chaque carte part de son ancienne place
   const avant = etat.vue === "flotte" && page.dataset.rendu === "flotte" && pref("animations")
@@ -2194,7 +2271,7 @@ function rendre() {
     .map((i) => [i.id || i.name, i.value])) : null;
   const html = PAGES[etat.vue]();
   // rien n'a changé : on ne touche à rien (défilement, sélection et focus restent où ils sont)
-  if (memeVue && page._html === html) { placerAssistant(); return majComptes(); }
+  if (memeVue && page._html === html) { placerAssistant(); appliquerRecherche(); return majComptes(); }
   // zones qui défilent dans la page (contenu de la mise en route…) : remises au même endroit après le rendu
   const defiles = memeVue ? [...page.querySelectorAll("div")].filter((e) => e.scrollTop > 0 && e.className).map((e) => [e.className, e.scrollTop]) : [];
   page.innerHTML = html; page._html = html;
@@ -2211,6 +2288,7 @@ function rendre() {
     page.querySelectorAll(".groupe").forEach((g) => g.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" }));
   }
   page.dataset.rendu = etat.vue;
+  appliquerRecherche();
   page.scrollTop = haut;
   placerAssistant();
   eclatsAssistant();
@@ -2361,6 +2439,7 @@ function aller(vue, extra = {}) {
   // Compte Apple, Codes et Serveurs sont des onglets des Paramètres
   if (["apple", "codes", "serveurs"].includes(vue)) { etat.onglet = vue; vue = "parametres"; }
   const vueAvant = etat.vue, machineAvant = etat.machine;
+  if (document.activeElement?.id === "recherche-flotte") document.activeElement.blur();
   const quitte = etat.vue === "tel" ? [etat.machine, etat.tel] : null;
   Object.assign(etat, { vue, machine: null, tel: null, arrivee: null }, extra);
   if (quitte && vue !== "tel") lireVignette(quitte[0], quitte[1]);
@@ -2703,7 +2782,7 @@ const depuisCadre = new WeakMap();
 setInterval(() => {
   const tv = etat.vue === "tel" ? trouverTel(etat.machine, etat.tel) : null;
   const fiche = tv && !["coredevice", "quicktime"].includes(tv.video) ? [...document.querySelectorAll(".cadre iframe[data-url]:not([data-image])")] : [];
-  for (const f of [...document.querySelectorAll(".tel iframe[data-url]:not(.vu)"), ...fiche]) {
+  for (const f of [...document.querySelectorAll(".tel:not([data-hors]) iframe[data-url]:not(.vu)"), ...fiche]) {
     const d = depuisCadre.get(f);
     if (!d) { depuisCadre.set(f, { t: Date.now(), n: 0 }); continue; }
     // une première image arrive d'habitude en moins d'une demi-seconde : rechargé à 2,5 s, puis 5 s, puis 10 s
