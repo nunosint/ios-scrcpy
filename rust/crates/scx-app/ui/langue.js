@@ -83,6 +83,8 @@
       }
     }
   }
+  // pour un rendu comparé à ce qui est affiché (app.js, traduire) : les mêmes textes des deux côtés
+  window.traduireDom = (e) => { for (const n of [...e.childNodes]) noeud(n); };
   const obs = new MutationObserver((liste) => {
     for (const m of liste) {
       if (m.type === "characterData") noeud(m.target);

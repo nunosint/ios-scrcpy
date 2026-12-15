@@ -222,9 +222,15 @@ function placeNav(a) {
   const nav = document.getElementById("nav"), r = a.getBoundingClientRect(), n = nav.getBoundingClientRect();
   return { top: r.top - n.top + nav.scrollTop, height: r.height, left: r.left - n.left, width: r.width };
 }
+const traduire = (e) => { if (window.traduireDom) window.traduireDom(e); return e; };
 // Met « vieux » à l'image de « neuf » en gardant les éléments qui restent (survol, transitions, focus) :
 // remplacer tout le HTML faisait perdre le survol à WebKit, la flèche disparaissait jusqu'au prochain mouvement.
 function morph(vieux, neuf) {
+  // ce qui est affiché est déjà dans la langue de l'app : « neuf » aussi, sinon tout paraît changé à chaque rendu
+  traduire(neuf);
+  fondre(vieux, neuf);
+}
+function fondre(vieux, neuf) {
   const a = [...vieux.childNodes], b = [...neuf.childNodes];
   for (let i = 0; i < b.length; i++) {
     const x = a[i], y = b[i];
@@ -238,7 +244,7 @@ function morph(vieux, neuf) {
     for (const at of [...x.attributes]) if (!y.hasAttribute(at.name)) x.removeAttribute(at.name);
     for (const at of [...y.attributes]) if (x.getAttribute(at.name) !== at.value) x.setAttribute(at.name, at.value);
     if (x.tagName === "svg") { if (x.innerHTML !== y.innerHTML) x.innerHTML = y.innerHTML; continue; }
-    morph(x, y);
+    fondre(x, y);
   }
   for (let i = a.length - 1; i >= b.length; i--) a[i].remove();
 }
@@ -316,7 +322,7 @@ function rendreOngletsMobile(aTraiter, alerte) {
     + o(`data-vue="traiter"`, ["traiter", "arrivee"].includes(etat.vue), "suivi", "Suivi", aTraiter)
     + o(`data-vue="tutoriels"`, etat.vue === "tutoriels", "livre", "Tutoriels")
     + o(`data-vue="parametres" data-onglet-vise="general"`, ["parametres", "assistant"].includes(etat.vue), "reglages", "Réglages");
-  if (barre.innerHTML !== h) barre.innerHTML = h;
+  if (barre._html !== h) { barre.innerHTML = h; barre._html = h; }
 }
 // Plusieurs machines : la flotte d'une seule, en puces défilantes sous le titre (la barre de gauche n'est pas là)
 function pucesMachines() {
@@ -2041,6 +2047,7 @@ function alignerFlotte(page, vieux, nouveaux) {
 function majFlotte(page) {
   const neuf = document.createElement("div");
   neuf.innerHTML = pageFlotte();
+  traduire(neuf);
   let vieux = [...page.children].filter((x) => !x.classList.contains("sortante")), nouveaux = [...neuf.children];
   const paires = alignerFlotte(page, vieux, nouveaux);
   if (paires) { vieux = paires.map((x) => x[0]); nouveaux = paires.map((x) => x[1]); }
@@ -2092,27 +2099,33 @@ function majFlotte(page) {
   return true;
 }
 function majCarte(carte, n) {
-  carte.className = n.className; carte.title = n.title;
+  if (carte.className !== n.className) carte.className = n.className;
+  if (carte.title !== n.title) carte.title = n.title;
   const garde = carte.querySelector(".ecran"), ecranNeuf = n.querySelector(".ecran");
   const url = (e) => e?.querySelector("iframe")?.dataset.url || "";
   // l'écran change de nature (iframe ↔ image ↔ attente) ou de flux : seul cet écran est refait
   if (!garde || url(garde) !== url(ecranNeuf) || (!url(garde) && garde.innerHTML !== ecranNeuf.innerHTML)) {
     if (garde) garde.replaceWith(ecranNeuf.cloneNode(true)); else carte.innerHTML = n.innerHTML;
     if (garde) [...carte.children].forEach((x) => { if (!x.classList.contains("ecran")) x.remove(); });
-  } else {
-    [...carte.children].forEach((x) => { if (x !== garde) x.remove(); });
   }
   const ecran = carte.querySelector(".ecran");
-  let avant = true;
-  [...n.children].forEach((enfant) => {
-    if (enfant.classList.contains("ecran")) { avant = false; return; }
-    if (avant) ecran.before(enfant.cloneNode(true)); else carte.appendChild(enfant.cloneNode(true));
-  });
+  // le reste de la carte n'est refait que s'il a changé : refait à chaque rendu, il clignotait
+  const reste = (c) => [...c.children].map((x) => (x.classList.contains("ecran") ? "|" : x.outerHTML)).join("");
+  if (reste(carte) !== reste(n)) {
+    [...carte.children].forEach((x) => { if (x !== ecran) x.remove(); });
+    let avant = true;
+    [...n.children].forEach((enfant) => {
+      if (enfant.classList.contains("ecran")) { avant = false; return; }
+      if (avant) ecran.before(enfant.cloneNode(true)); else carte.appendChild(enfant.cloneNode(true));
+    });
+  }
   // le voile « écran éteint » suit l'état, l'iframe reste
   if (url(ecran)) {
-    const voile = ecranNeuf.querySelector(".eteint");
-    ecran.querySelector(".eteint")?.remove();
-    if (voile) ecran.appendChild(voile.cloneNode(true));
+    const voile = ecranNeuf.querySelector(".eteint"), pose = ecran.querySelector(".eteint");
+    if (voile?.outerHTML !== pose?.outerHTML) {
+      pose?.remove();
+      if (voile) ecran.appendChild(voile.cloneNode(true));
+    }
   }
 }
 function majGrille(grille, neuve, anime) {
