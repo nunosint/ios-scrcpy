@@ -7,6 +7,7 @@
 //! [`MODES_RUST`], sinon ios_scrcpy.py (moteur « python », la V1). Le chef, lui, est un seul processus avec une
 //! tâche par iPhone ; Python, ios_scrcpy.py et go-ios ne sont demandés que si au moins une session Python tourne.
 
+mod processus;
 mod adoption;
 mod site;
 mod https;
@@ -239,18 +240,14 @@ impl Etat {
 
 /// Charge de la machine : moyenne sur 1 min rapportée au nombre de cœurs.
 fn charge_machine() -> Value {
-    let mut moyennes = [0f64; 3];
-    let lu = unsafe { libc::getloadavg(moyennes.as_mut_ptr(), 3) };
     let coeurs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    if lu < 1 {
-        return json!({"coeurs": coeurs});
-    }
-    let charge = ((moyennes[0] / coeurs as f64) * 100.0).round().min(999.0);
+    let Some(moyenne) = processus::charge_moyenne(coeurs) else { return json!({"coeurs": coeurs}) };
+    let charge = ((moyenne / coeurs as f64) * 100.0).round().min(999.0);
     // Linux : occupation réelle du processeur entre deux lectures de /proc/stat (l'app lit toutes les 3 s),
     // et la mémoire vive d'après /proc/meminfo. Ailleurs : la charge moyenne sur 1 min.
     let cpu = cpu_instantane().or_else(|| cpu_mac(coeurs)).unwrap_or(charge);
-    let mut r = json!({"charge": moyennes[0], "coeurs": coeurs, "pourcent": cpu});
-    if let Some((total, dispo)) = memoire() {
+    let mut r = json!({"charge": moyenne, "coeurs": coeurs, "pourcent": cpu});
+    if let Some((total, dispo)) = processus::memoire_windows().or_else(memoire) {
         r["ram_total_go"] = json!((total as f64 / 1048576.0 * 10.0).round() / 10.0);
         r["ram_utilisee_go"] = json!(((total - dispo) as f64 / 1048576.0 * 10.0).round() / 10.0);
         r["ram_pourcent"] = json!(((total - dispo) as f64 / total as f64 * 100.0).round());
@@ -438,6 +435,7 @@ impl Chef {
         let dossier_journaux = texte(&config, "journaux").map(|j| chemin_maison(&j)).unwrap_or(base.join("journaux"));
         std::fs::create_dir_all(&dossier_journaux)?;
         // Les journaux des sessions contiennent leurs jetons.
+        #[cfg(unix)]
         std::fs::set_permissions(&dossier_journaux, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         let fichier_jetons = dossier_journaux.join("jetons.json");
         let jetons: HashMap<String, String> = std::fs::read(&fichier_jetons)
@@ -621,6 +619,7 @@ impl Chef {
     fn enregistrer_jetons(&self) {
         let donnees = serde_json::to_vec(&*self.jetons.lock().unwrap()).unwrap_or_default();
         let _ = std::fs::write(&self.fichier_jetons, donnees);
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(&self.fichier_jetons, std::os::unix::fs::PermissionsExt::from_mode(0o600));
     }
 
@@ -1200,6 +1199,10 @@ impl Chef {
     /// Sessions d'une ferme d'avant encore en vie (arrêt plus long que le délai de systemd, plantage : avec
     /// KillMode=process, systemd ne les tue plus) : fermées poliment avant tout démarrage, sinon la nouvelle session
     /// trouve son port pris. Les gardiens de WDA restent : la nouvelle session se rebranche sur leur WDA.
+    /// Windows : rien à faire, une session s'y arrête d'elle-même quand la ferme disparaît (son entrée se ferme).
+    #[cfg(not(unix))]
+    async fn fermer_sessions_orphelines(&self) {}
+    #[cfg(unix)]
     async fn fermer_sessions_orphelines(&self) {
         let Ok(ps) = tokio::process::Command::new("ps").args(["-A", "-o", "pid=,pgid=,args="]).output().await else { return };
         let jetons: Vec<(String, String)> = self.telephones.lock().unwrap().iter().map(|t| (t.nom(), t.jeton.clone())).collect();
@@ -1262,11 +1265,7 @@ impl Chef {
                 }
             })
         };
-        let mut terme = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = terme.recv() => {}
-        }
+        scx_device::systeme::arret_demande().await?;
         // Plus de déverrouillage de tous les iPhones prêts à l'arrêt (fait jusqu'en 2.1.11 pour la reprise) : tous
         // allumés en même temps, des iPhones ouvraient Wallet. Les sessions relancées reprennent des iPhones
         // verrouillés tant que leur WDA tourne encore : la session suivante s'y rebranche. Les gardiens de WDA doivent
@@ -2215,11 +2214,10 @@ impl Telephone {
         *self.video_lancee.lock().unwrap() = Some(self.video_effective(chef));
         commande
             .args(self.arguments(chef))
-            .stdin(std::process::Stdio::null())
             .stdout(sortie.try_clone()?)
-            .stderr(sortie)
-            // Groupe à part : la relance à froid tue tout ce que la session a lancé (redirections, runwda…).
-            .process_group(0);
+            .stderr(sortie);
+        // Unix, groupe à part : la relance à froid tue tout ce que la session a lancé (redirections, runwda…).
+        processus::a_part(&mut commande);
         let code = chef.code(self.config.get("fichier_code").and_then(|f| f.as_str()));
         if !code.is_empty() {
             commande.env("IPHONE_CODE", code);
@@ -2242,8 +2240,8 @@ impl Telephone {
 
     /// Pourquoi la session s'est arrêtée : tuée par un signal, sinon sa dernière ligne qui dit quelque chose.
     fn derniere_ligne(&self, statut: Option<std::process::ExitStatus>) -> String {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = statut.and_then(|s| s.signal()) {
+        #[cfg(unix)]
+        if let Some(signal) = statut.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)) {
             return format!("tuée (signal {signal})");
         }
         let code = statut.and_then(|s| s.code()).map_or("?".into(), |c| c.to_string());
@@ -2291,25 +2289,9 @@ impl Telephone {
     }
 
     async fn tuer(&self, enfant: &mut Child, poli: bool) {
-        if let Some(pid) = enfant.id() {
-            let pid = pid as i32;
-            // poli : arrêt demandé à la session (elle ferme WDA, verrouille si demandé), le groupe ensuite.
-            if poli {
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-                if tokio::time::timeout(ARRET_MAX, enfant.wait()).await.is_ok() {
-                    self.etat.lock().unwrap().pid = None;
-                    return;
-                }
-            } else {
-                unsafe { libc::killpg(pid, libc::SIGTERM) };
-                if tokio::time::timeout(Duration::from_secs(2), enfant.wait()).await.is_ok() {
-                    self.etat.lock().unwrap().pid = None;
-                    return;
-                }
-            }
-            unsafe { libc::killpg(pid, libc::SIGKILL) };
-            let _ = tokio::time::timeout(Duration::from_secs(5), enfant.wait()).await;
-        }
+        // poli : arrêt demandé à la session (elle ferme WDA, verrouille si demandé), le groupe ensuite.
+        let delai = if poli { ARRET_MAX } else { Duration::from_secs(2) };
+        processus::arreter(enfant, !poli, delai).await;
         self.etat.lock().unwrap().pid = None;
     }
 
@@ -2613,6 +2595,7 @@ const VERROUS_RATES_MAX: u32 = 5;
 
 /// Dans la sortie de `ps -A -o pid=,pgid=,args=` : les sessions lancées avec le jeton d'un de nos iPhones (son nom,
 /// pid, groupe). Ni la ferme elle-même, ni les gardiens de WDA (`scx wda-garde`, sans jeton).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn sessions_orphelines(ps: &str, jetons: &[(String, String)], moi: u32) -> Vec<(String, i32, i32)> {
     let mut restes = Vec::new();
     for ligne in ps.lines() {

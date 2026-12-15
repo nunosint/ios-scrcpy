@@ -1825,22 +1825,10 @@ pub async fn lancer(mut o: Options) -> Result<()> {
             s.wifi_auto().await;
         });
     }
-    // arrêt propre : SIGTERM (la ferme) ou Ctrl+C
-    #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-            r = serveur => { if let Ok(Err(e)) = r { journal(&format!("serveur arrêté : {e:#}")); } }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            r = serveur => { if let Ok(Err(e)) = r { journal(&format!("serveur arrêté : {e:#}")); } }
-        }
+    // arrêt propre : demandé par la ferme, ou Ctrl+C
+    tokio::select! {
+        r = scx_device::systeme::arret_demande() => r?,
+        r = serveur => { if let Ok(Err(e)) = r { journal(&format!("serveur arrêté : {e:#}")); } }
     }
     s.fermer().await;
     journal("Fermé.");

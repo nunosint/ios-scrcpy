@@ -6,13 +6,13 @@
 
 use std::collections::HashMap;
 
-struct Lecteur<'a> {
-    d: &'a [u8],
-    p: usize,
+pub(crate) struct Lecteur<'a> {
+    pub(crate) d: &'a [u8],
+    pub(crate) p: usize,
 }
 
 impl Lecteur<'_> {
-    fn u(&mut self, n: usize) -> Option<u64> {
+    pub(crate) fn u(&mut self, n: usize) -> Option<u64> {
         let mut v = 0u64;
         for _ in 0..n {
             let octet = *self.d.get(self.p >> 3)?;
@@ -21,7 +21,7 @@ impl Lecteur<'_> {
         }
         Some(v)
     }
-    fn ue(&mut self) -> Option<u64> {
+    pub(crate) fn ue(&mut self) -> Option<u64> {
         let mut z = 0;
         while self.u(1)? == 0 {
             z += 1;
@@ -102,15 +102,15 @@ fn hrd(l: &mut Lecteur) -> Option<()> {
     Some(())
 }
 
-/// SPS (en-tête NAL compris) → le même, annonçant 0 image réordonnée et une réserve d'une image.
-pub fn sps_sans_reordre(nal: &[u8]) -> Option<Vec<u8>> {
-    let d = rbsp(nal.get(1..)?);
-    let mut l = Lecteur { d: &d, p: 0 };
+/// Le début d'un SPS, jusqu'au nombre d'images de référence ; rend chroma_format_idc (1 s'il n'est pas écrit).
+fn debut_sps(l: &mut Lecteur) -> Option<u64> {
+    let mut format = 1;
     let profil = l.u(8)?;
     l.u(16)?;
     l.ue()?;
     if [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].contains(&profil) {
         let chroma = l.ue()?;
+        format = chroma;
         if chroma == 3 {
             l.u(1)?;
         }
@@ -144,6 +144,44 @@ pub fn sps_sans_reordre(nal: &[u8]) -> Option<Vec<u8>> {
             l.se()?;
         }
     }
+    Some(format)
+}
+
+/// Taille de l'image décrite par un SPS (en-tête NAL compris), bords retirés.
+pub fn taille(nal: &[u8]) -> Option<(u64, u64)> {
+    let d = rbsp(nal.get(1..)?);
+    let mut l = Lecteur { d: &d, p: 0 };
+    let chroma = debut_sps(&mut l)?;
+    l.ue()?;
+    l.u(1)?;
+    let (largeur, unites) = ((l.ue()? + 1) * 16, l.ue()? + 1);
+    let trames = l.u(1)?; // frame_mbs_only_flag
+    let hauteur = unites * 16 * (2 - trames);
+    if trames == 0 {
+        l.u(1)?;
+    }
+    l.u(1)?;
+    let (mut h, mut v) = (0, 0);
+    if l.u(1)? == 1 {
+        h = l.ue()? + l.ue()?;
+        v = l.ue()? + l.ue()?;
+    }
+    let (ux, uy) = (if matches!(chroma, 1 | 2) { 2 } else { 1 }, if chroma == 1 { 2 } else { 1 });
+    Some((largeur.checked_sub(h * ux)?, hauteur.checked_sub(v * uy * (2 - trames))?))
+}
+
+/// Taille annoncée par le SPS d'une image Annex B.
+pub fn taille_annexb(image: &[u8]) -> Option<(u64, u64)> {
+    let debuts: Vec<usize> = image.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i + 3).collect();
+    let i = debuts.iter().position(|&d| image.get(d).is_some_and(|o| o & 0x1f == 7))?;
+    taille(&image[debuts[i]..debuts.get(i + 1).map_or(image.len(), |f| f - 3)])
+}
+
+/// SPS (en-tête NAL compris) → le même, annonçant 0 image réordonnée et une réserve d'une image.
+pub fn sps_sans_reordre(nal: &[u8]) -> Option<Vec<u8>> {
+    let d = rbsp(nal.get(1..)?);
+    let mut l = Lecteur { d: &d, p: 0 };
+    debut_sps(&mut l)?;
     let refs = l.ue()?;
     l.u(1)?;
     l.ue()?;
@@ -275,6 +313,8 @@ mod tests {
         let mut cache = HashMap::new();
         let sortie = annexb_sans_reordre(&image, &mut cache);
         assert!(sortie.ends_with(&[0, 0, 0, 1, 0x65, 1, 2, 3]));
+        // la réécriture ne change pas la taille
+        assert_eq!((taille_annexb(&image), taille_annexb(&sortie)), (Some((528, 16)), taille(SPS)));
         assert_eq!(cache.len(), 1);
     }
 }

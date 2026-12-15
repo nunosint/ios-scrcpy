@@ -3,7 +3,7 @@
 //! Branché seulement quand quelqu'un regarde ; « K » demande une image clef, « R » une capture tout de suite.
 
 use crate::diffusion::{Demande, Diffuseur};
-use crate::h264::annexb_sans_reordre;
+use crate::h264::{annexb_sans_reordre, taille_annexb};
 use crate::wda::PORT_VIDEO;
 use idevice::provider::IdeviceProvider;
 use std::collections::HashMap;
@@ -83,6 +83,7 @@ pub async fn source_h264(
             let mut tampon: Vec<u8> = Vec::with_capacity(1 << 20);
             let mut bloc = vec![0u8; 262144];
             let mut entete = false;
+            let mut reglage: Option<Vec<u8>> = None;
             let mut seul_depuis: Option<Instant> = None;
             loop {
                 tokio::select! {
@@ -135,6 +136,15 @@ pub async fn source_h264(
                     }
                     let type_ = tampon[debut + 4];
                     let corps = &tampon[debut + 5..debut + 4 + n];
+                    // les réglages partent avec la première image : sa taille, lue dedans, y est ajoutée
+                    if type_ == 16 {
+                        reglage = Some(corps.to_vec());
+                        debut += 4 + n;
+                        continue;
+                    }
+                    if let Some(c) = reglage.take() {
+                        diffuseur.publier(16, &avec_taille(&c, corps));
+                    }
                     if type_ == 0 {
                         diffuseur.publier(0, &annexb_sans_reordre(corps, &mut sps));
                     } else {
@@ -167,6 +177,17 @@ pub async fn source_h264(
             attente = (attente * 2).min(Duration::from_secs(3));
         }
         tokio::time::sleep(attente).await;
+    }
+}
+
+/// Les réglages de WDA, avec la taille de l'image si celle-ci la donne.
+fn avec_taille(reglage: &[u8], image: &[u8]) -> Vec<u8> {
+    match (serde_json::from_slice::<serde_json::Value>(reglage), taille_annexb(image)) {
+        (Ok(mut c), Some(t)) if c.is_object() => {
+            c["taille"] = serde_json::json!(t);
+            c.to_string().into_bytes()
+        }
+        _ => reglage.to_vec(),
     }
 }
 

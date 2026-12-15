@@ -7,7 +7,10 @@ document.documentElement.classList.toggle("sans-animations", localStorage.getIte
 // Version web (la ferme sert l'app sous /app/, web.js) : mêmes pages, commandes passées à l'API de la ferme
 const WEB = !tauri && !!window.scxWeb;
 // écran de la fiche dans une vue séparée (plus bas : placerVueEcran)
-const VUE_SEPAREE = !!tauri && !WEB;
+// Windows : une iframe suffit, WebView2 (Chromium) lui donne déjà son propre processus
+const WINDOWS = window.SCX_OS === "windows";
+document.documentElement.classList.toggle("windows", WINDOWS);
+const VUE_SEPAREE = !!tauri && !WEB && !WINDOWS;
 // Écran étroit (téléphone, surtout la version web à distance) : barre d'onglets en bas, pages sur une colonne,
 // menus en feuille qui monte du bas
 const ETROIT = matchMedia("(max-width: 760px)");
@@ -1554,7 +1557,7 @@ function blocFermeLocale() {
   const fl = etat.fermeLocale || {}, mac = etat.flotte.find((m) => !m.hote);
   if (!etat.fermeLocale) invoke("ferme_locale_etat").then((e) => { etat.fermeLocale = e; rendre(); }).catch(() => {});
   return `<div class="panneau prefs"><div class="pref"><div><b>${ic("tel")} iPhones branchés sur ce Mac</b>
-    <p>${fl.active ? (mac && mac.ok ? `Ferme de ce Mac active · ${(mac.ferme.telephones || []).length} iPhone${(mac.ferme.telephones || []).length > 1 ? "s" : ""} (« Ce Mac » dans le menu). Elle démarre avec l'app et s'arrête quand tu la quittes.` : `<span class="pt info pulse"></span> Démarrage de la ferme de ce Mac…${fl.journal ? `<br><small class="muet">${esc(fl.journal)}</small>` : ""}`)
+    <p>${fl.active ? (mac && mac.ok ? `Ferme de ce Mac active · ${(mac.ferme.telephones || []).length} iPhone${(mac.ferme.telephones || []).length > 1 ? "s" : ""} (« Ce Mac » dans le menu). ${fl.service ? "Ce PC est un serveur : elle tourne même sans l'app." : "Elle démarre avec l'app et s'arrête quand tu la quittes."}` : `<span class="pt info pulse"></span> Démarrage de la ferme de ce Mac…${fl.journal ? `<br><small class="muet">${esc(fl.journal)}</small>` : ""}`)
       : "Le Mac devient une machine comme les serveurs. Un iPhone branché ici est seulement montré : il n'entre dans la ferme que si tu l'ajoutes."}</p></div>
     <button class="interrupteur ${fl.active ? "on" : ""}" data-ferme-locale role="switch" aria-checked="${!!fl.active}" ${etat.occupe.fermeLocale ? "disabled" : ""}><i></i></button></div></div>`;
 }
@@ -1819,14 +1822,21 @@ function etapeOutils(o) {
     <div class="sous-t-assistant">Tes serveurs</div><div class="encadre">
     ${l(o.ssh, "SSH, pour joindre tes serveurs", "installe OpenSSH")}</div>
     <div class="sous-t-assistant">iPhones branchés sur ce poste <span class="facultatif-t">facultatif</span></div><div class="encadre">
-    ${l(loc.scx, "Le programme scx", "cargo build --release -p scx")}</div>
-    <div class="sous-t-assistant">V1 (Python) <span class="facultatif-t">facultatif</span></div><p class="aide-v1">Seulement pour les images QuickTime, CoreDevice et Captures : le mode WDA passe par scx, sans Python ni go-ios.</p><div class="encadre">
+    ${l(loc.scx, "Le programme scx", "cargo build --release -p scx")}
+    ${WINDOWS ? l(loc.pilote_apple, "Le pilote USB d'Apple", "téléchargé chez Apple, sous sa licence", `<button class="btn petit bleu" data-pilote-apple ${etat.occupe.pilote ? "disabled" : ""}>${etat.occupe.pilote ? ic("relance", "tourne") + "Installation…" : "Installer"}</button>`) : ""}</div>
+    ${WINDOWS ? "" : `<div class="sous-t-assistant">V1 (Python) <span class="facultatif-t">facultatif</span></div><p class="aide-v1">Seulement pour les images QuickTime, CoreDevice et Captures : le mode WDA passe par scx, sans Python ni go-ios.</p><div class="encadre">
     ${l(loc.script, "Le projet ios-scrcpy", "clone le dépôt dans ton dossier personnel")}
     ${l(loc.pymobiledevice3, "pymobiledevice3, pour l'image et le toucher", loc.python3 ? "environnement Python à installer" : "installe Python 3 d'abord", loc.python3 && loc.script ? installer : "")}
-    ${l(loc.goios, "go-ios, pour lancer WDA", "seulement avec un compte développeur")}</div>
+    ${l(loc.goios, "go-ios, pour lancer WDA", "seulement avec un compte développeur")}</div>`}
 `;
 }
 document.addEventListener("click", async (e) => {
+  if (e.target.closest("[data-pilote-apple]")) {
+    etat.occupe.pilote = true; rendre();
+    try { await invoke("installer_pilote_apple"); toast("Pilote USB d'Apple installé"); }
+    catch (err) { toast(String(err), 9000); }
+    delete etat.occupe.pilote; return lireOutils();
+  }
   if (!e.target.closest("[data-installer-python]")) return;
   etat.occupe.python = true; rendre();
   try { await invoke("installer_python"); toast("pymobiledevice3 installé"); }
@@ -1862,9 +1872,12 @@ function etapeApple(o) {
 const srv = () => (etat.srv ||= { choix: null, suivi: null });
 const CHOIX_SERVEUR = [
   ["linux", "serveur", "Oui, un PC sous Linux", "L'app installe tout dessus"],
+  ["windows", "ecran", "Oui, un PC sous Windows", "Windows 10 ou 11 : l'app installe tout dessus"],
   ["pret", "coche", "Oui, ios-scrcpy y tourne déjà", "Il suffit de l'ajouter"],
   ["rien", "plus", "Non, pas encore", "On en prépare un ensemble"],
 ];
+// Le serveur SSH de Windows, à activer une fois sur le PC : la seule chose que l'app ne peut pas faire de loin
+const COMMANDE_SSH_WINDOWS = "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd";
 function assistantServeur() {
   const s = srv(), suivi = s.suivi;
   if (suivi) return suiviInstallation(suivi);
@@ -1873,18 +1886,26 @@ function assistantServeur() {
   if (s.choix === "pret") return retour + formulaireServeur();
   if (s.choix === "rien") {
     const carte = (n, titre, texte, bouton = "") => `<div class="carte-prep"><span class="num">${n}</span><b>${titre}</b><p>${texte}</p>${bouton}</div>`;
-    return `${retour}<div class="prep-srv">
+    const os = s.os === "windows" ? "windows" : "linux";
+    const bascule = `<div class="os-srv"><b>Quel système sur ce PC ?</b><div class="bascule-apple"><button data-os-srv="linux" class="${os === "linux" ? "actif" : ""}">Linux (conseillé)</button><button data-os-srv="windows" class="${os === "windows" ? "actif" : ""}">Windows</button></div></div>`;
+    if (os === "windows") return `${retour}${bascule}<div class="prep-srv">
+      ${carte(1, "Un PC en Ethernet", "Windows 10 ou 11, 64 bits. Câble réseau vers ta box, hub USB alimenté pour les iPhones.")}
+      ${carte(2, "Ouvrir l'accès à l'app", "Sur ce PC : clic droit sur Démarrer › Terminal (administrateur), puis colle cette commande. Elle active le serveur SSH de Windows.", `<div class="liens-prep"><button class="btn petit" data-copier="${esc(COMMANDE_SSH_WINDOWS)}">${ic("copier")}Copier la commande</button></div>`)}
+      ${carte(3, "Son adresse et ton nom", "Au même endroit : <code>ipconfig</code> donne l'adresse IPv4, <code>whoami</code> ton nom d'utilisateur (après la barre).")}
+      </div><div class="pied-prep"><button class="btn bleu" data-choix-srv="windows">C'est prêt, on installe</button></div>`;
+    return `${retour}${bascule}<div class="prep-srv">
       ${carte(1, "Un PC en Ethernet", "N'importe lequel, même ancien. Câble réseau vers ta box, hub USB alimenté pour les iPhones.")}
       ${carte(2, "Debian sur une clé USB", "Démarre le PC sur la clé. Garde tout par défaut, coche juste « serveur SSH ».", `<div class="liens-prep"><button class="btn petit" data-lien="https://www.debian.org/download">Debian</button><button class="btn petit" data-lien="https://etcher.balena.io">balenaEtcher</button></div>`)}
       ${carte(3, "Son adresse", "Sur le PC, tape <code>hostname -I</code> : le premier nombre.")}
       </div><div class="pied-prep"><button class="btn bleu" data-choix-srv="linux">C'est prêt, on installe</button></div>`;
   }
-  return `${retour}<form id="installation" class="form-serveur"><div class="champs">
+  const win = s.choix === "windows";
+  return `${retour}<form id="installation" class="form-serveur" data-systeme="${s.choix}"><div class="champs">
     <div class="champ"><label>Adresse</label><input name="adresse" placeholder="192.168.1.20" required autocomplete="off" spellcheck="false"></div>
-    <div class="champ"><label>Utilisateur</label><input name="utilisateur" placeholder="celui créé avec Debian" required autocomplete="off" spellcheck="false"></div>
-    <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" placeholder="pour l'autoriser une fois" autocomplete="off"><small>Jamais gardé : il sert à autoriser ce Mac</small></div>
+    <div class="champ"><label>Utilisateur</label><input name="utilisateur" placeholder="${win ? "ton nom d'utilisateur Windows" : "celui créé avec Debian"}" required autocomplete="off" spellcheck="false"></div>
+    <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" placeholder="pour l'autoriser une fois" autocomplete="off"><small>${win ? "Celui de Windows, pas le code PIN. Jamais gardé" : "Jamais gardé : il sert à autoriser ce Mac"}</small></div>
     <div class="champ"><label>Nom affiché</label><input name="nom" placeholder="serveur-1" required autocomplete="off"></div>
-  </div><div class="pied-form"><span class="muet">${ic("cadenas")}Ferme, allumage à distance, Tailscale : tout est installé et réglé.</span><button class="btn bleu" type="submit">Tout installer</button></div></form>`;
+  </div><div class="pied-form"><span class="muet">${ic("cadenas")}${win ? "Installe ios-scrcpy et le pilote USB d'Apple (sa licence est acceptée pour toi), puis lance la ferme à chaque démarrage." : "Ferme, allumage à distance, Tailscale : tout est installé et réglé."}</span><button class="btn bleu" type="submit">Tout installer</button></div></form>`;
 }
 function suiviInstallation(x) {
   const fini = x.fini, rate = !!x.erreur;
@@ -1898,8 +1919,9 @@ function suiviInstallation(x) {
 }
 tauri?.event?.listen("installation_serveur", (ev) => { srv().suivi = ev.payload; if (ev.payload?.fini) lireFlotte(); rendre(); });
 document.addEventListener("click", (e) => {
-  const c = e.target.closest("[data-choix-srv],[data-fin-install]");
+  const c = e.target.closest("[data-choix-srv],[data-fin-install],[data-os-srv]");
   if (!c) return;
+  if (c.dataset.osSrv) { srv().os = c.dataset.osSrv; return rendre(); }
   if (c.dataset.finInstall !== undefined) { const rate = !!srv().suivi?.erreur; srv().suivi = null; if (!rate) srv().choix = null; }
   else srv().choix = c.dataset.choixSrv || null;
   rendre();
@@ -1911,7 +1933,7 @@ document.addEventListener("submit", async (e) => {
   const u = String(f.get("utilisateur")).trim(), a = String(f.get("adresse")).trim(), nom = String(f.get("nom")).trim();
   srv().suivi = { nom, etapes: [{ titre: "Connexion au serveur", etat: "encours", detail: "" }] };
   rendre();
-  try { await invoke("installer_serveur", { nom, hote: `${u}@${a}`, mdp: String(f.get("mdp") || "") }); lireFlotte(); lireOutils(); }
+  try { await invoke("installer_serveur", { nom, hote: `${u}@${a}`, mdp: String(f.get("mdp") || ""), systeme: e.target.dataset.systeme }); lireFlotte(); lireOutils(); }
   catch (err) { const s = srv(); if (s.suivi && !s.suivi.erreur) s.suivi.erreur = String(err); rendre(); }
 }, true);
 function etapeServeurs() {
@@ -2980,7 +3002,7 @@ async function configurerTailscale(nom) {
     }
     if (!r.connecte) throw new Error(`${nom} n'est pas connectée à Tailscale`);
     toast(await invoke("passer_tailscale", { machine: nom }), 7000);
-    if (!r.mac_tailscale) setTimeout(() => toast("Installe aussi Tailscale sur ce Mac pour joindre tes serveurs de partout", 12000, { texte: "Télécharger", faire: () => ouvrirLien("https://tailscale.com/download/mac") }), 7200);
+    if (!r.mac_tailscale) setTimeout(() => toast("Installe aussi Tailscale sur ce Mac pour joindre tes serveurs de partout", 12000, { texte: "Télécharger", faire: () => ouvrirLien(`https://tailscale.com/download/${WINDOWS ? "windows" : "mac"}`) }), 7200);
   } catch (e) { toast(String(e.message || e), 9000); }
   delete etat.occupe["tailscale:" + nom]; await lireFlotte(); rendre();
 }
@@ -3426,7 +3448,7 @@ async function basculerNotification(cle) {
   else {
     const n = tauri && tauri.notification;
     if (n && !(await n.isPermissionGranted()) && (await n.requestPermission()) !== "granted") {
-      toast("macOS refuse les notifications de l'app : Réglages Système › Notifications", 7000);
+      toast(WINDOWS ? "Windows refuse les notifications de l'app : Paramètres › Système › Notifications" : "macOS refuse les notifications de l'app : Réglages Système › Notifications", 7000);
     }
     etat.notifier.push(cle);
   }
@@ -4002,6 +4024,7 @@ document.addEventListener("click", (e) => {
 // Barre de titre : toute la bande du haut (hauteur des boutons de macOS) déplace la fenêtre, comme une fenêtre
 // classique ; un double-clic l'agrandit. Les boutons, liens, champs et écrans gardent leurs clics.
 (() => {
+  if (WINDOWS) return; // la fenêtre y a sa vraie barre de titre
   const HAUT = 40;
   const libre = (e) => e.button === 0 && e.clientY <= HAUT && !e.target.closest("button, a, input, select, textarea, iframe, label, [data-deroulant], .interrupteur, .menu-ctx, .modale, [contenteditable='true'], [contenteditable='plaintext-only']");
   const fenetre = () => window.__TAURI__?.window?.getCurrentWindow?.();

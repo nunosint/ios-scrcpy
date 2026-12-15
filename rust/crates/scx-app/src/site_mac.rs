@@ -40,7 +40,10 @@ pub async fn servir(app: tauri::AppHandle) {
         Ok(e) => e,
         Err(_) => return, // une autre app ios-scrcpy le sert déjà
     };
-    tokio::spawn(publier());
+    // publié par le Mac seulement : un PC de plus n'ouvre rien de lui-même sur le réseau
+    if cfg!(target_os = "macos") {
+        tokio::spawn(publier());
+    }
     loop {
         let Ok((flux, _)) = ecoute.accept().await else { continue };
         let app = app.clone();
@@ -53,12 +56,15 @@ pub async fn servir(app: tauri::AppHandle) {
 /// https sur le tailnet (comme les sites des serveurs). Sans Tailscale : le site reste sur ce Mac seulement.
 async fn publier() {
     let args = ["serve", "--bg", &format!("--https={PORT_PUBLIC}"), &format!("http://127.0.0.1:{PORT}")];
-    let _ = tokio::time::timeout(Duration::from_secs(15), tokio::process::Command::new(tailscale_bin()).args(args).output()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(15), crate::poste::cmd(tailscale_bin()).args(args).output()).await;
 }
 
 /// Adresse du site sur le tailnet (https://<ce-mac>.<tailnet>.ts.net:9790/app/), si Tailscale tourne
 pub async fn adresse() -> Option<String> {
-    let o = tokio::time::timeout(Duration::from_secs(3), tokio::process::Command::new(tailscale_bin()).args(["status", "--json"]).output())
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let o = tokio::time::timeout(Duration::from_secs(3), crate::poste::cmd(tailscale_bin()).args(["status", "--json"]).output())
         .await
         .ok()?
         .ok()?;

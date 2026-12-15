@@ -544,6 +544,8 @@ function rognageMesure(frame, utileL, utileH) {
     }
     reglage = { codec, optimizeForLatency: true };
     if (c.description) reglage.description = Uint8Array.from(atob(c.description), x => x.charCodeAt(0));
+    // Chromium sous Windows ne lit pas la taille dans le flux : sans elle, il coupe l'image à 1280×720
+    if (c.taille && /Windows/.test(navigator.userAgent)) [reglage.codedWidth, reglage.codedHeight] = c.taille;
     // Les paramètres du flux sont donnés à part (hvcC/avcC) : c'est la forme « hvc1 », la seule que
     // Chrome accepte. L'iPhone annonce « hev1 », que Chrome refuse sans même regarder.
     const formes = c.description ? [codec.replace(/^hev1/, 'hvc1'), codec] : [codec];

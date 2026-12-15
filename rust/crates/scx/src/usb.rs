@@ -43,7 +43,7 @@ pub fn plan_linux(appareil: &Path) -> Vec<(PathBuf, &'static str)> {
 /// Comment devenir root : rien (déjà root), sudo (terminal : il demande le mot de passe), sudo -n (sans mot de
 /// passe), ou None (impossible hors terminal).
 fn sudo() -> Option<Vec<&'static str>> {
-    // SAFETY: geteuid n'a pas d'effet de bord.
+    #[cfg(unix)] // SAFETY: geteuid n'a pas d'effet de bord.
     if unsafe { libc::geteuid() } == 0 {
         return Some(vec![]);
     }
@@ -149,7 +149,7 @@ pub fn relancer(udid: &str, a_sec: bool) -> Result<String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

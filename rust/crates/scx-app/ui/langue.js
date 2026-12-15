@@ -42,8 +42,16 @@
     const avant = texte.match(/^\s*/)[0], apres = texte.match(/\s*$/)[0];
     return avant + en + apres;
   }
-  window.tr = (texte) => (langue === "en" ? traduire(String(texte)) ?? texte : texte);
-  if (langue !== "en" || !exacts.size) return;
+  // App Windows : les mêmes textes, qui parlent de « ce PC » (les tutoriels, eux, décrivent vraiment un Mac)
+  const surPC = window.SCX_OS === "windows";
+  const pc = (s) => (surPC ? s.replace(/\b([Cc]e|le|du|[Tt]his|[Tt]he) Mac\b/g, "$1 PC").replace("le Finder", "l'Explorateur") : s);
+  function rendre(texte, el) {
+    const t = (langue === "en" ? traduire(texte) : null) ?? texte;
+    const r = el && el.closest && el.closest(".tuto") ? t : pc(t);
+    return r === texte ? null : r;
+  }
+  window.tr = (texte) => rendre(String(texte)) ?? texte;
+  if (!surPC && (langue !== "en" || !exacts.size)) return;
   const ATTRS = ["title", "placeholder", "aria-label", "data-tip"];
   // Zones jamais traduites. Un champ garde ce qui y est tapé (contenu d'un textarea compris), mais son texte
   // d'aide (placeholder), ses infobulles et le libellé d'un bouton <input> se traduisent.
@@ -54,14 +62,14 @@
     if (ignorer(e)) return;
     for (const a of ATTRS) {
       const v = e.getAttribute(a);
-      if (v) { const t = traduire(v); if (t !== null) e.setAttribute(a, t); }
+      if (v) { const t = rendre(v, e); if (t !== null) e.setAttribute(a, t); }
     }
-    if (e.tagName === "INPUT" && (e.type === "submit" || e.type === "button") && e.value) { const t = traduire(e.value); if (t !== null) e.value = t; }
+    if (e.tagName === "INPUT" && (e.type === "submit" || e.type === "button") && e.value) { const t = rendre(e.value, e); if (t !== null) e.value = t; }
   }
   function noeud(n) {
     if (n.nodeType === 3) {
       if (ignorerTexte(n.parentElement)) return;
-      const t = traduire(n.nodeValue);
+      const t = rendre(n.nodeValue, n.parentElement);
       if (t !== null) n.nodeValue = t;
     } else if (n.nodeType === 1) {
       if (ignorer(n)) return;
@@ -78,11 +86,11 @@
   const obs = new MutationObserver((liste) => {
     for (const m of liste) {
       if (m.type === "characterData") noeud(m.target);
-      else if (m.type === "attributes") { const v = m.target.getAttribute(m.attributeName); const t = v && traduire(v); if (t) m.target.setAttribute(m.attributeName, t); }
+      else if (m.type === "attributes") { const v = m.target.getAttribute(m.attributeName); const t = v && rendre(v, m.target); if (t) m.target.setAttribute(m.attributeName, t); }
       else m.addedNodes.forEach(noeud);
     }
   });
   const demarrer = () => { noeud(document.body); obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS }); };
   if (document.body) demarrer(); else document.addEventListener("DOMContentLoaded", demarrer);
-  const titre = traduire(document.title); if (titre) document.title = titre;
+  const titre = rendre(document.title); if (titre) document.title = titre;
 })();

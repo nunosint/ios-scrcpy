@@ -1,5 +1,5 @@
 //! Le presse-papiers de l'ordinateur (`presse_papiers_ordinateur` de la V1) : pbpaste/pbcopy sur macOS,
-//! wl-paste/wl-copy sous Wayland, xclip sous X11, PowerShell/clip sous Windows.
+//! wl-paste/wl-copy sous Wayland, xclip sous X11, PowerShell sous Windows.
 
 use anyhow::{Context, Result, bail};
 use std::io::Write;
@@ -9,7 +9,11 @@ use std::process::{Command, Stdio};
 pub fn commandes(systeme: &str, wayland: bool) -> (Vec<&'static str>, Vec<&'static str>) {
     match systeme {
         "macos" => (vec!["pbpaste"], vec!["pbcopy"]),
-        "windows" => (vec!["powershell", "-NoProfile", "-Command", "Get-Clipboard"], vec!["clip"]),
+        // UTF-8 des deux côtés : sinon PowerShell et clip abîment les accents
+        "windows" => (
+            vec!["powershell", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::Out.Write((Get-Clipboard -Raw))"],
+            vec!["powershell", "-NoProfile", "-Command", "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+        ),
         _ if wayland => (vec!["wl-paste", "-n"], vec!["wl-copy"]),
         _ => (vec!["xclip", "-o", "-selection", "clipboard"], vec!["xclip", "-selection", "clipboard"]),
     }
@@ -52,6 +56,7 @@ mod tests {
         assert_eq!(super::commandes("macos", false), (vec!["pbpaste"], vec!["pbcopy"]));
         assert_eq!(super::commandes("linux", true).1, ["wl-copy"]);
         assert_eq!(super::commandes("linux", false).0, ["xclip", "-o", "-selection", "clipboard"]);
-        assert_eq!(super::commandes("windows", false).1, ["clip"]);
+        // pas « clip » : il abîme les accents
+        assert!(super::commandes("windows", false).1.iter().any(|a| a.contains("UTF8") && a.contains("Set-Clipboard")));
     }
 }

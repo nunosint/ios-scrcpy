@@ -21,6 +21,8 @@ use idevice::services::rsd::RsdHandshake;
 use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdConnection};
 use serde::Serialize;
 
+pub mod systeme;
+
 /// Un iPhone vu par usbmuxd.
 #[derive(Clone)]
 pub struct Iphone {
@@ -639,14 +641,7 @@ mod essais_wifi {
 
 /// Nom de cette machine (celui du réseau, sans « .local »), donné au runner WDA.
 pub fn nom_machine() -> String {
-    let mut tampon = [0u8; 256];
-    // SAFETY : gethostname écrit au plus la taille donnée dans le tampon.
-    let n = unsafe { libc::gethostname(tampon.as_mut_ptr().cast(), tampon.len()) };
-    if n != 0 {
-        return String::new();
-    }
-    let fin = tampon.iter().position(|&c| c == 0).unwrap_or(tampon.len());
-    let nom = String::from_utf8_lossy(&tampon[..fin]).trim().to_string();
+    let nom = systeme::nom_reseau();
     nom.strip_suffix(".local").map(str::to_string).unwrap_or(nom)
 }
 

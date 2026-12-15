@@ -7,6 +7,7 @@ Un iPhone branché sur ton Mac, ou toute une ferme d'iPhones répartis sur plusi
 farm. The app has an English interface; this documentation is in French.*
 
 **[⬇ Télécharger pour Mac](https://github.com/nunosint/ios-scrcpy/releases/latest/download/ios-scrcpy-mac.zip)**
+· [Pour Windows (essai)](https://github.com/nunosint/ios-scrcpy/releases/latest/download/ios-scrcpy-windows-setup.exe)
 · [Toutes les versions](https://github.com/nunosint/ios-scrcpy/releases)
 
 ---
@@ -26,8 +27,7 @@ farm. The app has an English interface; this documentation is in French.*
 - **La flotte en direct** : chaque iPhone, son état et sa batterie sur une seule page. Plusieurs serveurs dans la
   même app.
 - **Ajouter un iPhone** : branche-le, clique sur « Ajouter à la ferme ». La suite est automatique.
-- **Ajouter un serveur Linux** : un vieux PC suffit. L'app y installe tout par SSH : la ferme, l'allumage à
-  distance et Tailscale.
+- **Ajouter un serveur** : un vieux PC suffit, sous Linux ou Windows. L'app y installe tout par SSH.
 - **Elle se répare seule** : sessions relancées, redémarrages suivis, un seul iPhone démarré à la fois.
 - **Accessible partout** : le site de la ferme marche aussi sur téléphone, et de n'importe où avec Tailscale.
 
@@ -72,18 +72,36 @@ C'est prêt : l'écran s'affiche. Clique et tape comme sur l'iPhone.
 
 ---
 
-## Ajouter un serveur Linux
+## Installer sur Windows (essai)
+
+Windows 10 ou 11, 64 bits. Cette version est nouvelle : signale ce qui coince.
+
+1. Télécharge et ouvre
+   [ios-scrcpy-windows-setup.exe](https://github.com/nunosint/ios-scrcpy/releases/latest/download/ios-scrcpy-windows-setup.exe).
+   Si Windows affiche « Windows a protégé votre ordinateur », clique sur **Informations complémentaires ›
+   Exécuter quand même**.
+2. L'installateur pose aussi le pilote USB d'Apple, téléchargé chez Apple sous sa licence : accepte la demande de
+   Windows. Sans lui, l'app marche, mais ne voit pas les iPhones branchés sur ce PC.
+
+---
+
+## Ajouter un serveur
 
 Pour brancher beaucoup d'iPhones sur un PC qui reste allumé :
 
-1. Installe **Debian 13** sur le PC, en cochant « serveur SSH ».
-2. Dans l'app, clique sur **Ajouter un serveur** et saisis l'adresse du PC, l'utilisateur et son mot de passe.
+1. Prépare le PC :
+   - **Linux (conseillé)** : installe **Debian 13**, en cochant « serveur SSH ».
+   - **Windows 10 ou 11 (essai)** : dans un Terminal ouvert en administrateur, active le serveur SSH :
+     ```powershell
+     Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd
+     ```
+2. Dans l'app, clique sur **Ajouter un serveur**, choisis Linux ou Windows, et saisis l'adresse du PC, l'utilisateur et son mot de passe.
 3. Clique sur **Tout installer**. Le mot de passe ne sert qu'une fois et n'est jamais gardé.
 
 Les iPhones branchés sur ce serveur apparaissent dans l'app comme les autres.
 
 <details>
-<summary>À la main, sans l'app</summary>
+<summary>À la main, sans l'app (Linux)</summary>
 
 Sur Debian 13 ou Ubuntu 24.04 (ou plus récent), avec un utilisateur qui a sudo :
 
@@ -106,6 +124,7 @@ Tout est en Rust, dans [`rust/`](rust). Il te faut [Rust](https://rustup.rs) (st
 cd rust
 cargo build --profile essai -p scx -p scx-app   # le programme et l'app
 crates/scx-app/paquet-mac.sh                    # fabrique target/essai/ios-scrcpy.app
+crates/scx-app/paquet-windows.sh DOSSIER         # l'installateur Windows, depuis un Mac (cargo-xwin, llvm, nsis)
 ./tests.sh                                      # tous les essais, sans iPhone
 ```
 
