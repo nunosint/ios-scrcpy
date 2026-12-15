@@ -646,6 +646,8 @@ async fn file_un_demarrage_a_la_fois_dans_l_ordre() {
         assert_eq!(args, t.arguments(&chef));
         assert_eq!(video_retenue(&args), ["wda", "captures", "wda"][i]);
         assert_eq!(banc.lire(&format!("code-{}", t.port())).unwrap(), ["135790", "135790", "246810"][i]);
+        // le WDA signé par la ferme, jamais celui qu'un ancien outil a laissé dans ~/.config/ios-scrcpy
+        assert_eq!(banc.lire(&format!("wda-{}", t.port())).unwrap(), banc.dossier.join("wda.ipa").display().to_string());
         assert!(s[i].jetons.lock().unwrap().contains(&t.jeton), "la ferme parle à la session avec son jeton");
     }
     assert!(s.iter().all(|s| s.boutons().is_empty()), "ni verrouillage ni déverrouillage demandés");
