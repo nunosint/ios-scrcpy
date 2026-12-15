@@ -118,7 +118,19 @@ fn role_pour(jeton: Option<&str>, equipe: Option<&str>, recu: &str) -> Option<&'
 fn meme_origine(e: &Etat, h: &HeaderMap) -> bool {
     let origine = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("");
     let hote = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-    origine == format!("http://{hote}") || (!local(e) && origine == format!("https://{hote}"))
+    origine == format!("http://{hote}") || ((!local(e) || hote_public(hote)) && origine == format!("https://{hote}"))
+}
+
+/// Le nom que la ferme publie en https (Tailscale Serve, SCX_HOTE_PUBLIC) : la session n'écoute que 127.0.0.1, mais
+/// le navigateur arrive sous ce nom (serveur Windows). Tout autre nom reste refusé.
+fn hote_public(hote: &str) -> bool {
+    static NOM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("SCX_HOTE_PUBLIC").unwrap_or_default());
+    est_hote_public(hote, &NOM)
+}
+
+fn est_hote_public(hote: &str, public: &str) -> bool {
+    let (nom, port) = hote.split_once(':').unwrap_or((hote, "443"));
+    !public.is_empty() && nom.eq_ignore_ascii_case(public) && port.parse::<u16>().is_ok()
 }
 
 /// Une adresse de cette machine, quel que soit le port : l'app d'une autre machine arrive par un tunnel SSH, dont
@@ -128,12 +140,13 @@ fn hote_local(hote: &str) -> bool {
     matches!(nom, "127.0.0.1" | "localhost") && port.parse::<u16>().is_ok()
 }
 
-/// En local, seulement 127.0.0.1/localhost (DNS rebinding).
+/// En local, seulement 127.0.0.1/localhost et le nom publié par la ferme (DNS rebinding).
 fn hote_permis(e: &Etat, h: &HeaderMap) -> bool {
     if !local(e) {
         return true;
     }
-    hote_local(h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or(""))
+    let hote = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    hote_local(hote) || hote_public(hote)
 }
 
 fn json_rep(code: StatusCode, v: Value) -> Response {
@@ -781,6 +794,17 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nom_publie_par_la_ferme() {
+        use super::est_hote_public;
+        assert!(est_hote_public("pc.x.ts.net:9702", "pc.x.ts.net"));
+        assert!(est_hote_public("PC.x.ts.net", "pc.x.ts.net"));
+        for faux in ["mal.example:9702", "pc.x.ts.net.mal.example:9702", "pc.x.ts.net:x", ""] {
+            assert!(!est_hote_public(faux, "pc.x.ts.net"), "{faux}");
+        }
+        assert!(!est_hote_public("", "") && !est_hote_public("mal.example", ""));
+    }
+
     #[test]
     fn decodage_de_l_adresse() {
         assert_eq!(super::decoder("a%20b+c%C3%A9"), "a b cé");
