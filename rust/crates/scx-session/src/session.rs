@@ -1448,7 +1448,14 @@ impl Session {
             tokio::time::sleep(Duration::from_millis(2500)).await;
             // premier lancement : iOS demande l'accès au presse-papiers, « Toujours autoriser » (le dernier bouton)
             tokio::select! {
-                r = crate::raccourci::executer(&self.iphone, &d, "etat") => r.map(|_| ()),
+                // juste après l'ajout, le premier lancement se perd parfois : un second suffit (5 iPhones, 2026-12-16)
+                r = async {
+                    if let Err(e) = crate::raccourci::executer(&self.iphone, &d, "etat").await {
+                        journal(&format!("raccourci : {e:#} ; second essai"));
+                        crate::raccourci::executer(&self.iphone, &d, "etat").await?;
+                    }
+                    Ok(())
+                } => r,
                 _ = async {
                     loop {
                         tokio::time::sleep(Duration::from_millis(800)).await;
