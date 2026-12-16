@@ -1,8 +1,11 @@
 //! Côté iOS : la bibliothèque est chargée par le runner WDA (commande LC_LOAD_WEAK_DYLIB ajoutée par
 //! wda/greffer-ecran.sh). Son constructeur s'exécute avant le `main` d'Apple :
-//! - lancée par XCTest (la ferme) : on note la ferme et on ouvre le proxy 4G (relais) ; WDA démarre comme avant ;
+//! - lancée par XCTest (la ferme) : on note la ferme, WDA démarre comme avant ;
 //! - lancée depuis l'écran d'accueil : le runner chercherait ses tests et quitterait aussitôt
 //!   (`-[_XCTRunnerAppDelegate runTestsInBackground:]`) ; cette méthode devient sans effet, l'app reste ouverte.
+//!
+//! Dans les deux cas l'app ouvre son proxy 4G (relais) : il ne dépend pas de WDA. La ferme peut aussi l'ouvrir en
+//! arrière-plan, sans XCTest (scx-device, ouvrir_app_mere) ; eveil.rs l'empêche alors de s'endormir.
 //!
 //! Dans les deux cas, quand la scène de l'app passe au premier plan (l'utilisateur la touche), une fenêtre avec
 //! une WKWebView montre l'interface (ui/), et l'état de l'iPhone est relu toutes les 2 s. Elle est retirée quand
@@ -92,10 +95,16 @@ extern "C" fn demarrer() {
         let _ = LANCEMENT.set(Lancement { test, debut: maintenant() });
         if test {
             noter_ferme();
-            crate::relais::demarrer();
         } else {
             neutraliser_tests();
+            crate::eveil::preparer();
+            // ouverte en arrière-plan par la ferme, sans WDA
+            if env("SCX_MACHINE").is_some() {
+                noter_ferme();
+            }
         }
+        // l'app elle-même porte le proxy 4G : avec ou sans WDA
+        crate::relais::demarrer();
         if let Some(mtm) = MainThreadMarker::new() {
             observer_scenes(mtm);
         }

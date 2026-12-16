@@ -6108,6 +6108,7 @@ name = "scx-device"
 version = "2.1.38"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "cc",
  "idevice",
  "libc",

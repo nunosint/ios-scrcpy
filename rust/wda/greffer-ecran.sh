@@ -62,6 +62,12 @@ rm -rf "$IC"
 # sans écran de lancement déclaré, iOS ouvre l'app en mode compatibilité (petit cadre au milieu de l'écran)
 /usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$APP/Info.plist" >/dev/null 2>&1 || /usr/libexec/PlistBuddy -c 'Add :UILaunchScreen dict' "$APP/Info.plist"
 
+# sans WDA, l'app se tient éveillée par un son muet (crates/scx-iphone/src/eveil.rs)
+plutil -extract UIBackgroundModes json -o - "$APP/Info.plist" 2>/dev/null | grep -q '"audio"' || {
+  plutil -extract UIBackgroundModes json -o - "$APP/Info.plist" >/dev/null 2>&1 || plutil -insert UIBackgroundModes -array "$APP/Info.plist"
+  plutil -insert UIBackgroundModes -string audio -append "$APP/Info.plist"
+}
+
 # les questions d'autorisation d'iOS, en clair (Xcode y met un texte anglais sur les tests) ; les deux « FullAccess »
 # manquent au runner, et sans elles iOS 17+ refuse l'accès complet aux calendriers et aux rappels
 for cle in NSAppleMusic NSBluetoothAlways NSCalendars NSCalendarsFullAccess NSCamera NSContacts NSLocalNetwork \

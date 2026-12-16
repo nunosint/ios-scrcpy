@@ -1,4 +1,4 @@
-//! Proxy 4G : un serveur SOCKS5 dans le processus de WDA, qui sort uniquement par la puce cellulaire de l'iPhone,
+//! Proxy 4G : un serveur SOCKS5 dans l'app ios-scrcpy (avec ou sans WDA), qui sort uniquement par la puce cellulaire de l'iPhone,
 //! même quand le Wi-Fi est connecté. Il n'écoute que sur la boucle locale (port 9200) : la ferme le joint par le câble
 //! (usbmux), rien d'autre sur le réseau ne peut s'en servir. Pas de partage de connexion, pas de pilote réseau.
 //!
@@ -35,11 +35,18 @@ pub enum Cible {
 /// Écoute sur la boucle locale ; `interface` donne la carte de sortie à chaque connexion.
 pub fn servir(ecoute: TcpListener, interface: fn() -> Option<u32>) {
     static EN_COURS: AtomicUsize = AtomicUsize::new(0);
+    let mut echecs = 0;
     for client in ecoute.incoming() {
         let Ok(client) = client else {
+            // iOS ferme l'écoute d'une app qu'il endort : au réveil, demarrer() la rouvre
+            echecs += 1;
+            if echecs > 5 {
+                return;
+            }
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
+        echecs = 0;
         if EN_COURS.load(Ordering::Relaxed) >= CONNEXIONS_MAX {
             continue;
         }
@@ -54,11 +61,15 @@ pub fn servir(ecoute: TcpListener, interface: fn() -> Option<u32>) {
     }
 }
 
-/// Démarre le proxy 4G dans son fil ; sans effet si le port est déjà pris.
+/// Démarre le proxy 4G dans son fil.
 pub fn demarrer() {
     let _ = std::thread::Builder::new().name("scx-4g-ecoute".into()).spawn(|| {
-        if let Ok(e) = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
-            servir(e, cellulaire);
+        // l'ancien processus de l'app peut encore tenir le port quelques instants (relance par la ferme)
+        loop {
+            if let Ok(e) = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
+                servir(e, cellulaire);
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
     });
 }

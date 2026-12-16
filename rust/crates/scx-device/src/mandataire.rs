@@ -1,19 +1,22 @@
 //! Proxy 4G, côté ferme : un port par iPhone, en SOCKS5 et en HTTP (CONNECT et http://), avec mot de passe. Chaque
 //! connexion part par le câble (usbmux) vers le petit serveur SOCKS5 de l'app de l'iPhone (crates/scx-iphone,
-//! relais.rs), qui sort par la puce cellulaire et jamais par le Wi-Fi.
+//! relais.rs), qui sort par la puce cellulaire et jamais par le Wi-Fi. Ni WDA ni session nécessaires : si l'app est
+//! fermée, elle est rouverte en arrière-plan.
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use idevice::IdeviceSocket;
-use idevice::provider::IdeviceProvider;
+use crate::Iphone;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// Port du relais dans l'iPhone (scx-iphone : relais::PORT).
 pub const PORT_IPHONE: u16 = 9200;
+/// Entre deux réveils de l'app (elle peut être en train de redémarrer avec WDA).
+const REVEIL: Duration = Duration::from_secs(20);
 const TETE_MAX: usize = 64 * 1024;
 
 #[derive(Default, Debug)]
@@ -23,6 +26,8 @@ pub struct Compteurs {
     pub recus: AtomicU64,
     pub ouvertes: AtomicU64,
     pub total: AtomicU64,
+    /// la dernière connexion refusée, et pourquoi
+    pub erreur: std::sync::Mutex<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -39,8 +44,55 @@ impl Acces {
     }
 }
 
+/// L'iPhone derrière un proxy, et le dernier réveil de son app.
+pub struct Relais {
+    iphone: Iphone,
+    bundle: String,
+    reveil: tokio::sync::Mutex<Option<Instant>>,
+}
+
+impl Relais {
+    pub fn nouveau(iphone: Iphone, bundle: impl Into<String>) -> Self {
+        Self { iphone, bundle: bundle.into(), reveil: Default::default() }
+    }
+
+    async fn essai(&self) -> Result<IdeviceSocket> {
+        let c = self.iphone.provider().connect(PORT_IPHONE).await?;
+        c.get_socket().ok_or_else(|| anyhow!("connexion sans socket"))
+    }
+
+    /// Une connexion au relais de l'app ; l'app est rouverte si elle ne répond pas.
+    async fn connecter(&self) -> Result<IdeviceSocket> {
+        for i in 0..3 {
+            match self.essai().await {
+                Ok(s) => return Ok(s),
+                Err(_) if i < 2 => tokio::time::sleep(Duration::from_millis(400)).await,
+                Err(_) => {}
+            }
+        }
+        let mut r = self.reveil.lock().await;
+        if r.is_none_or(|t| t.elapsed() > REVEIL) {
+            // ouverte mais endormie ou bloquée : relancée, sauf si c'est WDA qui la tient
+            for relancer in [false, true] {
+                if relancer && self.iphone.wda_vivant().await {
+                    break;
+                }
+                self.iphone.ouvrir_app_mere(&self.bundle, relancer).await.context("app ios-scrcpy fermée sur l'iPhone, et pas rouverte")?;
+                for _ in 0..10 {
+                    if let Ok(s) = self.essai().await {
+                        return Ok(s);
+                    }
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+            }
+            *r = Some(Instant::now());
+        }
+        bail!("l'app ios-scrcpy de l'iPhone ne répond pas (trop ancienne : mets-la à jour)")
+    }
+}
+
 /// Sert le proxy de cet iPhone jusqu'à l'abandon de la tâche.
-pub async fn servir(ecoute: TcpListener, iphone: Arc<dyn IdeviceProvider>, acces: Option<Acces>, compteurs: Arc<Compteurs>) {
+pub async fn servir(ecoute: TcpListener, iphone: Arc<Relais>, acces: Option<Acces>, compteurs: Arc<Compteurs>) {
     let acces = Arc::new(acces);
     let mut taches = tokio::task::JoinSet::new();
     loop {
@@ -51,7 +103,9 @@ pub async fn servir(ecoute: TcpListener, iphone: Arc<dyn IdeviceProvider>, acces
                 taches.spawn(async move {
                     compteurs.total.fetch_add(1, Ordering::Relaxed);
                     compteurs.ouvertes.fetch_add(1, Ordering::Relaxed);
-                    let _ = traiter(client, &*iphone, acces.as_ref().as_ref(), &compteurs).await;
+                    if let Err(e) = traiter(client, &iphone, acces.as_ref().as_ref(), &compteurs).await {
+                        *compteurs.erreur.lock().unwrap() = format!("{e:#}");
+                    }
                     compteurs.ouvertes.fetch_sub(1, Ordering::Relaxed);
                 });
             }
@@ -60,7 +114,7 @@ pub async fn servir(ecoute: TcpListener, iphone: Arc<dyn IdeviceProvider>, acces
     }
 }
 
-async fn traiter(mut client: TcpStream, iphone: &dyn IdeviceProvider, acces: Option<&Acces>, compteurs: &Compteurs) -> Result<()> {
+async fn traiter(mut client: TcpStream, iphone: &Relais, acces: Option<&Acces>, compteurs: &Compteurs) -> Result<()> {
     client.set_nodelay(true)?;
     let mut premier = [0u8; 1];
     let delai = Duration::from_secs(20);
@@ -135,10 +189,9 @@ fn demande(hote: &str, port: u16) -> Result<Vec<u8>> {
 }
 
 /// Ouvre le relais de l'iPhone et lui passe la demande : (connexion, réponse SOCKS5).
-async fn joindre(iphone: &dyn IdeviceProvider, demande: &[u8]) -> Result<(IdeviceSocket, Vec<u8>)> {
+async fn joindre(iphone: &Relais, demande: &[u8]) -> Result<(IdeviceSocket, Vec<u8>)> {
     let travail = async {
-        let c = iphone.connect(PORT_IPHONE).await.context("l'app de l'iPhone n'a pas de proxy 4G (WDA arrêté, ou trop ancien)")?;
-        let mut s = c.get_socket().ok_or_else(|| anyhow!("connexion sans socket"))?;
+        let mut s = iphone.connecter().await?;
         s.write_all(&[5, 1, 0]).await?;
         s.flush().await?;
         let mut t = [0u8; 2];
@@ -209,7 +262,7 @@ fn lire_tete(tete: &[u8]) -> Option<Requete> {
     Some(Requete { hote, port, a_envoyer: Some(r.into_bytes()), acces })
 }
 
-async fn http(mut client: TcpStream, premier: u8, iphone: &dyn IdeviceProvider, acces: Option<&Acces>, compteurs: &Compteurs) -> Result<()> {
+async fn http(mut client: TcpStream, premier: u8, iphone: &Relais, acces: Option<&Acces>, compteurs: &Compteurs) -> Result<()> {
     let mut lu = vec![premier];
     let lecture = async {
         loop {

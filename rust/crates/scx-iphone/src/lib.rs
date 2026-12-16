@@ -15,4 +15,6 @@ pub mod vue;
 #[cfg(target_os = "ios")]
 mod acces;
 #[cfg(target_os = "ios")]
+mod eveil;
+#[cfg(target_os = "ios")]
 mod ios;
