@@ -1823,6 +1823,13 @@ async fn video_tous(etat: tauri::State<'_, Etat>, machine: String, mode: String)
     etat.appel(&m, reqwest::Method::POST, "video_tous", Some(json!({"mode": mode}))).await
 }
 
+/// Proxy 4G d'un iPhone : ouvert ou fermé (actif), ou son adresse IP relue (verifier) ; rend de quoi s'y connecter.
+#[tauri::command]
+async fn proxy_4g(etat: tauri::State<'_, Etat>, machine: String, tel: String, actif: Option<bool>, verifier: Option<bool>) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    etat.appel(&m, reqwest::Method::POST, "proxy_4g", Some(json!({"tel": tel, "actif": actif, "verifier": verifier}))).await
+}
+
 /// Nouveau nom d'un iPhone (ferme.json de sa machine).
 #[tauri::command]
 async fn renommer(etat: tauri::State<'_, Etat>, machine: String, tel: String, nom: String) -> Result<Value, String> {
@@ -2334,7 +2341,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![conso::forfaits, conso::forfait_ajouter, conso::forfait_lire, conso::forfait_code, conso::forfait_relier, conso::forfait_retirer, arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, proxy_4g, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message, clavier_app, menu_icone

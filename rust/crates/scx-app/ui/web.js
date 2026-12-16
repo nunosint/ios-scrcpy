@@ -374,6 +374,7 @@
     reglages_video: (a) => json("reglages_video", { reglages: a.reglages, appliquer: a.appliquer }, undefined, a.machine),
     repos: (a) => json("repos", { secondes: a.secondes }, undefined, a.machine),
     relance_decharge: (a) => json("relance_decharge", { active: a.active, seuil: a.seuil }, undefined, a.machine),
+    proxy_4g: (a) => json("proxy_4g", { tel: a.tel, actif: a.actif, verifier: a.verifier }, undefined, a.machine),
     renommer: (a) => json("renommer", { tel: a.tel, nom: a.nom }, undefined, a.machine),
     infos: (a) => json("infos", undefined, { tel: a.tel }, a.machine),
     vignette: async (a) => lireBlob(await octets("vignette", a.tel, a.machine)),

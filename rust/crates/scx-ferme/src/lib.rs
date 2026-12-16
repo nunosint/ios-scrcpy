@@ -8,6 +8,7 @@
 //! tâche par iPhone ; Python, ios_scrcpy.py et go-ios ne sont demandés que si au moins une session Python tourne.
 
 mod processus;
+mod proxy4g;
 mod adoption;
 mod site;
 mod https;
@@ -183,6 +184,8 @@ pub struct Telephone {
     /// Vu sur l'USB depuis le démarrage de la ferme : sinon, absent, il est « débranché » tout de suite
     /// (pas « recherche » à chaque ouverture de l'app pour un iPhone rangé)
     vu_usb: std::sync::atomic::AtomicBool,
+    /// Proxy 4G ouvert (proxy4g.rs)
+    proxy: Mutex<Option<Arc<proxy4g::Proxy>>>,
 }
 
 struct Etat {
@@ -604,6 +607,7 @@ impl Chef {
             sans_flux_coredevice: std::sync::atomic::AtomicBool::new(false),
             video_lancee: Mutex::new(None),
             vu_usb: std::sync::atomic::AtomicBool::new(false),
+            proxy: Mutex::new(None),
             nom: Mutex::new(nom),
             udid,
             port_voulu: port,
@@ -801,6 +805,7 @@ impl Chef {
             std::fs::rename(&provisoire, &self.reglages.config)?;
         }
         self.telephones.lock().unwrap().retain(|x| !Arc::ptr_eq(x, t));
+        *t.proxy.lock().unwrap() = None;
         self.acceptes.lock().unwrap().remove(&t.cle);
         self.adoptions.lock().unwrap().remove(&t.cle);
         self.attente_apple.lock().unwrap().remove(&t.cle);
@@ -1234,6 +1239,7 @@ impl Chef {
         tokio::spawn(signature::boucle(self.clone()));
         let tels: Vec<_> = self.telephones.lock().unwrap().clone();
         for t in tels {
+            t.reprendre_proxy();
             tokio::spawn(t.boucle(self.clone()));
         }
         tokio::spawn(mesures::boucle(self.clone()));
@@ -1713,6 +1719,16 @@ impl Chef {
                     Err(e) => http::repondre(flux, 500, &json!({"erreur": format!("{e:#}")})).await,
                 }
             }
+            ("POST", "/api/proxy_4g") => {
+                let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
+                let Some(t) = self.trouver(tel) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
+                };
+                match self.proxy_4g(&t, &requete.corps).await {
+                    Ok(r) => http::repondre(flux, 200, &r).await,
+                    Err(e) => http::repondre(flux, 502, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
             ("POST", "/api/renommer") => {
                 let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
                 let nom = requete.corps.get("nom").and_then(|t| t.as_str()).unwrap_or_default();
@@ -1899,6 +1915,8 @@ impl Telephone {
             "signature": chef.attente_apple.lock().unwrap().get(&self.cle).cloned(),
             // CoreDevice essayé sur cet iPhone, sans flux vidéo (iOS 26) : l'app le grise
             "sans_flux_coredevice": self.sans_flux_coredevice.load(std::sync::atomic::Ordering::Relaxed),
+            // proxy 4G ouvert (null : fermé), sans son mot de passe (/api/proxy_4g)
+            "proxy_4g": self.proxy_resume(),
         })
     }
 

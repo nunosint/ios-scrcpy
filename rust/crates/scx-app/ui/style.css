@@ -1615,6 +1615,10 @@ html.windows { color-scheme: dark; scrollbar-color: rgb(255 255 255 / 18%) trans
 .forfait .jauge { max-width: 320px; }
 .detail-forfait { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
 .code-forfait { margin-top: 12px; }
+.actions-proxy { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .actions-forfaits { display: flex; justify-content: flex-end; margin-bottom: 12px; }
 .champs-forfait { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @media (max-width: 760px) { .forfait .tete-forfait { flex-wrap: wrap; } .forfait .tete-forfait > div { flex-basis: 100%; } }
+/* l'interrupteur reste à droite, même sur téléphone */
+.proxy4g .tete-forfait { flex-wrap: nowrap !important; }
+.proxy4g .tete-forfait > div { flex-basis: 0 !important; }
