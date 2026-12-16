@@ -899,7 +899,12 @@ impl Session {
             match self.lancer_wda_une_fois().await {
                 // iOS refuse de lancer le WDA installé (NSError 2) : souvent un ancien WDA signé par un certificat
                 // révoqué depuis, qui tournait encore. On le remplace par le WDA signé de la ferme, une fois.
-                Err(e) if format!("{e:#}").contains("NSError 2") && crate::installation::ipa_wda(self.o.ipa_wda.as_deref()).is_some() => {
+                // Déjà le sien : iOS attend seulement l'accord d'Apple, une réinstallation le ferait repartir de zéro.
+                Err(e)
+                    if format!("{e:#}").contains("NSError 2")
+                        && crate::installation::ipa_wda(self.o.ipa_wda.as_deref()).is_some()
+                        && !crate::installation::deja_celui_de_la_ferme(&self.o.udid, self.o.ipa_wda.as_deref()) =>
+                {
                     journal(&format!("{e:#}"));
                     journal("WDA refusé par iOS : réinstallation du WDA signé de la ferme, puis nouvel essai");
                     self.diffuseur.annoncer("WDA refusé par iOS : réinstallation…", 0);
@@ -1378,6 +1383,9 @@ impl Session {
         tokio::spawn(async move {
             let r = async {
                 let actif = s.wda_actif();
+                if s.iphone.sur_wifi().await == Some(false) {
+                    bail!("connecte d'abord l'iPhone à un Wi-Fi (iOS doit joindre Apple pour ouvrir la nouvelle app)");
+                }
                 {
                     let _r = s.relance.lock().await;
                     if let Some(h) = s.runner.lock().await.take() {
@@ -1405,7 +1413,7 @@ impl Session {
             journal(&texte);
             s.diffuseur.annoncer(&texte, 0);
             // refusé alors que WDA tournait : l'ancien est relancé
-            if r.is_err() && s.wda_actif() {
+            if r.is_err() && s.wda_actif() && !s.wda.pret(Duration::from_secs(3)).await {
                 let _ = s.relancer_wda().await;
             }
             EN_COURS.store(false, Ordering::SeqCst);
