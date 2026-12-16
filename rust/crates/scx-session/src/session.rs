@@ -309,7 +309,7 @@ impl Session {
                 if !self.son.attendre_ouverture(Duration::from_secs(8)).await {
                     journal("son CoreDevice pas ouvert : la vidéo part seule");
                 }
-                tokio::spawn(coredevice::source(provider, diffuseur, demandes, self.son.session, |t| journal(&t)))
+                tokio::spawn(coredevice::source(self.clone(), provider, diffuseur, demandes, self.son.session, |t| journal(&t)))
             }
             _ => {
                 // une capture prend ~1 s : la cadence par défaut (60) n'a pas de sens ici
@@ -684,6 +684,39 @@ impl Session {
         let png = tokio::time::timeout(Duration::from_secs(3), self.ecran.png()).await.ok()?.ok()?;
         let i = image::load_from_memory(&png).ok()?;
         Some(i.to_luma8().pixels().map(|p| p.0[0]).max().unwrap_or(0) < 12)
+    }
+
+    /// L'iPhone dort-il ? Sans capture (liaison coupée), d'après notre dernier verrouillage.
+    pub async fn dort(&self) -> bool {
+        self.ecran_eteint_coredevice().await.unwrap_or_else(|| self.toucher.endormi())
+    }
+
+    /// iOS allume l'écran quand une vidéo CoreDevice s'ouvre, et la recopie l'empêche ensuite de s'éteindre. Une
+    /// relance seule (liaison muette 5 s) laissait donc l'iPhone allumé alors que la ferme le croyait verrouillé
+    /// (Louka, 23 min, 2026-12-16). Appelé quand il dormait avant l'ouverture : il est rendormi, sauf si quelqu'un
+    /// s'en sert entre-temps.
+    pub fn rendormir_apres_ouverture(self: Arc<Self>) {
+        tokio::spawn(async move {
+            let debut = Instant::now();
+            self.toucher.utilise(); // les contacts à la main sont écoutés pendant ce temps
+            // deux fois : le son se rouvre de son côté, parfois après la vidéo
+            for pause in [3, 10] {
+                tokio::time::sleep(Duration::from_secs(pause)).await;
+                let depuis = |t: &Mutex<Option<Instant>>| t.lock().unwrap().is_some_and(|t| t >= debut);
+                let (regardee, _) = regards(&self.pages_vues.lock().unwrap(), self.diffuseur.spectateurs());
+                if regardee || depuis(&self.derniere_activite) || depuis(&self.dernier_code) || self.toucher.touche_depuis(debut) {
+                    return;
+                }
+                if self.ecran_eteint_coredevice().await != Some(false) {
+                    continue;
+                }
+                match self.bouton("verrouiller").await {
+                    Ok(()) => journal("écran rallumé par l'ouverture de la vidéo : iPhone rendormi"),
+                    Err(e) => journal(&format!("écran rallumé par l'ouverture de la vidéo, pas rendormi : {e:#}")),
+                }
+            }
+            self.toucher.verrouille();
+        });
     }
 
     pub async fn verrouille(&self) -> bool {
