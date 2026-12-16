@@ -699,15 +699,17 @@ impl Session {
         tokio::spawn(async move {
             let debut = Instant::now();
             self.toucher.utilise(); // les contacts à la main sont écoutés pendant ce temps
-            // deux fois : le son se rouvre de son côté, parfois après la vidéo
-            for pause in [3, 10] {
+            // plusieurs fois : le son se rouvre de son côté, parfois après la vidéo
+            for pause in [3, 6, 10] {
                 tokio::time::sleep(Duration::from_secs(pause)).await;
                 let depuis = |t: &Mutex<Option<Instant>>| t.lock().unwrap().is_some_and(|t| t >= debut);
                 let (regardee, _) = regards(&self.pages_vues.lock().unwrap(), self.diffuseur.spectateurs());
                 if regardee || depuis(&self.derniere_activite) || depuis(&self.dernier_code) || self.toucher.touche_depuis(debut) {
                     return;
                 }
-                if self.ecran_eteint_coredevice().await != Some(false) {
+                // éteint, la capture revient en 0,1 s ; allumé avec la vidéo ouverte, elle dépasse souvent nos 3 s
+                // (Louka : 3 à 10 s) : sans réponse, il est tenu pour allumé
+                if self.ecran_eteint_coredevice().await == Some(true) {
                     continue;
                 }
                 match self.bouton("verrouiller").await {
