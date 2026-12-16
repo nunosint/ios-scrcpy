@@ -1023,6 +1023,75 @@ impl Session {
         Ok("Pose du profil Wi-Fi lancée : l'iPhone affiche Réglages")
     }
 
+    /// « Faire confiance à cet ordinateur ? » par-dessus l'écran : « Oui », puis le code de l'iPhone. L'alerte est
+    /// reconnue à son texte, lu par WDA ; sans WDA, rien n'est touché. Rend vrai si elle a été acceptée.
+    pub async fn accepter_confiance(&self) -> Result<bool> {
+        if !self.wda_actif() || !self.wda.texte_alerte().await.is_some_and(|t| crate::wifi::demande_confiance(&t)) {
+            return Ok(false);
+        }
+        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+        let img = image::load_from_memory(&self.ecran.png().await?)?.to_rgb8();
+        let (x, y) = crate::wifi::bouton_oui(&img).ok_or_else(|| anyhow!("« Oui » pas trouvé sur la demande de confiance"))?;
+        let code = code_iphone();
+        if code.is_empty() {
+            bail!("l'iPhone demande de faire confiance à l'ordinateur, et la ferme n'a pas son code : accepte sur l'iPhone");
+        }
+        journal("demande de confiance : « Oui »");
+        d.envoyer(Ordre::Poser(x, y))?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        d.envoyer(Ordre::Lever(None))?;
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        // pas deux codes en 10 s : des codes répétés finiraient par bloquer l'iPhone
+        let reste = self.dernier_code.lock().unwrap().map(|t| Duration::from_secs(10).saturating_sub(t.elapsed()));
+        if let Some(r) = reste.filter(|r| !r.is_zero()) {
+            tokio::time::sleep(r + Duration::from_millis(200)).await;
+        }
+        *self.dernier_code.lock().unwrap() = Some(Instant::now());
+        d.envoyer(Ordre::Code(code))?;
+        journal("demande de confiance : code de l'iPhone tapé");
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        Ok(true)
+    }
+
+    /// Les apps ouvertes sont fermées avant de changer de réseau : aucune ne passe de la 4G au Wi-Fi en marche.
+    async fn fermer_les_apps(&self, d: &Doigt) -> Result<usize> {
+        let mut n = 0;
+        for p in crate::outils::paquets_a_fermer(&*self.provider).await? {
+            n += (d.fermer_app(&p).await? > 0) as usize;
+        }
+        Ok(n)
+    }
+
+    /// Profil posé mais réseau pas rejoint (Wi-Fi coupé au Centre de contrôle : iOS attend qu'on le choisisse) :
+    /// la page Wi-Fi de Réglages, puis le réseau, trouvé par WDA à son nom.
+    async fn rejoindre_wifi(&self, d: &Doigt, nom: &str) -> Result<bool> {
+        for _ in 0..4 {
+            if self.iphone.sur_wifi().await == Some(true) {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        if !self.wda_actif() {
+            return Ok(false);
+        }
+        etape_wifi("réseau pas rejoint : choisi dans Réglages › Wi-Fi");
+        d.url("com.apple.Preferences", "prefs:root=WIFI").await?;
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        let Some((l, h)) = self.wda.taille() else { return Ok(false) };
+        let arbre = self.wda.arbre(40).await?;
+        let Some((x, y)) = crate::wifi::trouver(&arbre, &[nom], &["StaticText"]) else { return Ok(false) };
+        d.envoyer(Ordre::Poser(x / l, y / h))?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        d.envoyer(Ordre::Lever(None))?;
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if self.iphone.sur_wifi().await == Some(true) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Dépose le profil Wi-Fi. iOS le refuse tant que l'iPhone est verrouillé (« L'appareil est verrouillé ») :
     /// la session le déverrouille alors avec son code, au doigt HID (sans WDA), et redépose.
     async fn deposer_profil_wifi(&self, r: &crate::wifi::Reglage, deverrouiller: bool) -> Result<()> {
@@ -1174,15 +1243,25 @@ impl Session {
             return Ok(format!("Wi-Fi {nom} : profil déjà installé"));
         }
         let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+        etape_wifi("fermeture des apps ouvertes");
+        self.fermer_les_apps(&d).await.context("apps pas fermées, Wi-Fi laissé tel quel")?;
         self.deposer_profil_wifi(r, true).await?;
         etape_wifi(&format!("profil « {nom} » déposé"));
+        if let Err(e) = self.accepter_confiance().await {
+            journal(&format!("{e:#}"));
+        }
         let fin = self.valider_profil(&d, &id).await;
+        let rejoint = match &fin {
+            Ok(()) => self.rejoindre_wifi(&d, nom).await.unwrap_or(false),
+            Err(_) => false,
+        };
         let _ = self.bouton("accueil").await;
         fin?;
         crate::memoire::ecrire(&cle, json!(r.empreinte()));
+        let suite = if rejoint { "iPhone connecté" } else { "pas encore connecté : choisis-le dans Réglages › Wi-Fi" };
         Ok(match r.proxy_lisible() {
-            Some(p) => format!("Wi-Fi {nom} : profil installé (proxy {p}), l'iPhone le rejoint tout seul"),
-            None => format!("Wi-Fi {nom} : profil installé, l'iPhone le rejoint tout seul"),
+            Some(p) => format!("Wi-Fi {nom} : profil installé (proxy {p}), {suite}"),
+            None => format!("Wi-Fi {nom} : profil installé, {suite}"),
         })
     }
 
@@ -1315,6 +1394,16 @@ impl Session {
                 journal("raccourci : iPhone verrouillé, déverrouillage");
                 deverrouiller().await?;
                 d.url("com.apple.shortcuts", lien).await?;
+            } else if self.wda_actif() {
+                // écran verrouillé mais allumé : iOS ne refuse pas, il affiche le pavé du code et attend
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                if self.wda.touches_code().await.is_some() {
+                    journal("raccourci : iPhone verrouillé, déverrouillage");
+                    deverrouiller().await?;
+                    d.url("com.apple.shortcuts", lien).await?;
+                } else if self.accepter_confiance().await.unwrap_or(false) {
+                    d.url("com.apple.shortcuts", lien).await?;
+                }
             }
             // la fiche : un seul grand bouton bleu, en bas. Touché une fois immobile (la fiche monte puis charge le
             // raccourci) ; s'il est encore là ensuite, le toucher n'a pas pris : on retouche.
@@ -1323,7 +1412,18 @@ impl Session {
             let mut touches = 0;
             loop {
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                let b = crate::raccourci::boutons_bleus(&capture().await?);
+                let png = capture().await?;
+                // déjà sur l'iPhone (installé par une autre ferme) : iOS demande « Remplacer », « Garder les deux »
+                if touches > 0
+                    && let Some(p) = image::load_from_memory(&png).ok().and_then(|i| crate::wifi::remplacer_rouge(&i.to_rgb8()))
+                {
+                    journal("raccourci : déjà là, « Remplacer »");
+                    toucher(p)?;
+                    tokio::time::sleep(Duration::from_millis(1300)).await;
+                    avant = None;
+                    continue;
+                }
+                let b = crate::raccourci::boutons_bleus(&png);
                 let bouton = (b.len() == 1 && b[0].1 > 0.7).then(|| b[0]);
                 match (bouton, avant) {
                     (Some(p), Some(q)) if (p.1 - q.1).abs() < 0.005 => {
@@ -1342,7 +1442,7 @@ impl Session {
                 }
                 avant = bouton;
                 if debut.elapsed() > Duration::from_secs(25) {
-                    bail!("la fiche du raccourci ne s'est pas affichée (lien iCloud encore valide ? iPhone sur internet ?)");
+                    bail!("la fiche du raccourci ne s'est pas affichée : 4G trop faible le plus souvent, mets l'iPhone sur un Wi-Fi puis réessaie (sinon, lien iCloud à refaire)");
                 }
             }
             tokio::time::sleep(Duration::from_millis(2500)).await;

@@ -206,6 +206,22 @@ pub async fn fermer_app(provider: &dyn IdeviceProvider, bundle: &str) -> Result<
     Ok(n)
 }
 
+/// Les apps de l'utilisateur à fermer avant un changement de réseau : leurs paquets, sauf ios-scrcpy (elle tient la
+/// session) et les VPN (fermer l'app couperait le tunnel).
+pub async fn paquets_a_fermer(provider: &dyn IdeviceProvider) -> Result<Vec<String>> {
+    let liste = InstallationProxyClient::connect(provider).await?.get_apps(Some("User"), None).await?;
+    Ok(liste
+        .iter()
+        .filter(|(b, _)| a_fermer(b))
+        .filter_map(|(_, a)| a.as_dictionary()?.get("Path")?.as_string().map(str::to_owned))
+        .collect())
+}
+
+fn a_fermer(bundle: &str) -> bool {
+    let b = bundle.to_lowercase();
+    !["nunosint", "vpn", "betconv", "wireguard", "tailscale"].iter().any(|x| b.contains(x))
+}
+
 pub async fn redemarrer(provider: &dyn IdeviceProvider) -> Result<()> {
     DiagnosticsRelayClient::connect(provider).await?.restart().await?;
     Ok(())
@@ -230,6 +246,12 @@ pub fn lignes_arbre(e: &Value, profondeur: usize, sortie: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn apps_fermees_avant_le_wifi() {
+        assert!(super::a_fermer("fr.betclic") && super::a_fermer("com.apple.TestFlight"));
+        assert!(!super::a_fermer("com.surfshark.vpnclient.ios") && !super::a_fermer("com.nunosint.iphonecontrol.wda.xctrunner"));
+    }
+
     #[test]
     fn processus_dans_le_paquet() {
         let paquet = "/private/var/containers/Bundle/Application/ABC/Calculator.app/";

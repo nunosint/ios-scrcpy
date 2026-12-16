@@ -148,6 +148,20 @@ mod tests {
     }
 
     #[test]
+    fn oui_a_droite_du_bouton_bleu() {
+        let mut img = image::RgbImage::from_pixel(375, 812, image::Rgb([200, 190, 220]));
+        for y in 467..515 {
+            for x in 43..181 {
+                img.put_pixel(x, y, image::Rgb([0, 122, 230]));
+            }
+        }
+        let (x, y) = bouton_oui(&img).unwrap();
+        assert!((x - 0.70).abs() < 0.02 && (y - 0.604).abs() < 0.01, "{x} {y}");
+        assert!(fermer_alerte(&img).is_none(), "« Non » n'est jamais touché");
+        assert!(demande_confiance("Faire confiance à cet ordinateur ?\nVos réglages") && !demande_confiance("Profil téléchargé"));
+    }
+
+    #[test]
     fn proxy_du_serveur_ou_de_l_iphone() {
         let c = json!({"wifi": {"nom": "Box", "mdp": "motdepasse1",
             "proxy": {"hote": "10.0.0.1", "port": 3128},
@@ -221,11 +235,45 @@ pub fn fermer_alerte(img: &image::RgbImage) -> Option<(f64, f64)> {
     }
 }
 
+/// « Faire confiance à cet ordinateur ? » : le texte de l'alerte, en français ou en anglais
+pub fn demande_confiance(texte: &str) -> bool {
+    let t = texte.to_lowercase();
+    t.contains("confiance à cet ordinateur") || t.contains("trust this computer")
+}
+
+/// Sur cette alerte, « Non » est le bouton bleu de gauche : « Oui » est son symétrique, à droite. Cherché ligne par
+/// ligne (bleu sur plus du quart de l'écran, à gauche seulement) : l'alerte peut être posée sur l'écran d'accueil,
+/// dont les icônes sont bleues elles aussi.
+pub fn bouton_oui(img: &image::RgbImage) -> Option<(f64, f64)> {
+    let (l, h) = (img.width(), img.height());
+    let compte = |y: u32, x0: u32, x1: u32| (x0..x1).filter(|&x| bleu(img.get_pixel(x, y))).count() as f64 / l as f64;
+    let mut debut = None;
+    for y in h * 38 / 100..h * 80 / 100 {
+        if compte(y, l / 20, l / 2) > 0.2 && compte(y, l / 2, l * 19 / 20) < 0.03 {
+            debut.get_or_insert(y);
+        } else if let Some(d) = debut.take()
+            && (y - d) as f64 / h as f64 > 0.025
+        {
+            let milieu = (d + y) / 2;
+            let xs: Vec<u32> = (l / 20..l / 2).filter(|&x| bleu(img.get_pixel(x, d + (y - d) / 6))).collect();
+            let cx = (*xs.first()? + *xs.last()?) as f64 / 2.0 / l as f64;
+            return Some((1.0 - cx, milieu as f64 / h as f64));
+        }
+    }
+    None
+}
+
 /// « Installer » en rouge dans l'alerte de confirmation (à droite d'« Annuler ») ; pas « Supprimer le profil
 /// téléchargé », rouge lui aussi mais centré et large
 pub fn installer_rouge(img: &image::RgbImage) -> Option<(f64, f64)> {
     let (c, b, n) = zone(img, (0.05, 0.35, 0.95, 0.85), rouge)?;
     (n > 40 && b.0 > 0.5 && b.2 - b.0 < 0.4).then_some(c)
+}
+
+/// « Remplacer » en rouge, centré, en haut de l'alerte « Vous possédez déjà un raccourci intitulé… »
+pub fn remplacer_rouge(img: &image::RgbImage) -> Option<(f64, f64)> {
+    let (c, b, n) = zone(img, (0.1, 0.35, 0.9, 0.7), rouge)?;
+    (n > 40 && (c.0 - 0.5).abs() < 0.06 && b.2 - b.0 < 0.4 && b.3 - b.1 < 0.04).then_some(c)
 }
 
 /// Les cartes de la page « VPN et gestion de l'appareil », de haut en bas (haut, bas en fractions) : blocs qui
