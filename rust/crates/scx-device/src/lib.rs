@@ -8,6 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use idevice::{IdeviceError, IdeviceService, RsdService};
 use idevice::provider::{IdeviceProvider, RsdProvider};
 use idevice::services::amfi::AmfiClient;
+use idevice::services::core_device::AppServiceClient;
 use idevice::services::core_device_proxy::CoreDeviceProxy;
 use idevice::services::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::services::dvt::device_info::DeviceInfoClient;
@@ -21,7 +22,11 @@ use idevice::services::rsd::RsdHandshake;
 use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdConnection};
 use serde::Serialize;
 
+pub mod mandataire;
 pub mod systeme;
+
+/// L'app ios-scrcpy de l'iPhone : l'app mère (état, proxy 4G), qui porte aussi WDA quand la ferme en a besoin.
+pub const APP_IPHONE: &str = "com.nunosint.iphonecontrol.wda.xctrunner";
 
 /// Un iPhone vu par usbmuxd.
 #[derive(Clone)]
@@ -35,8 +40,9 @@ pub struct Iphone {
 
 /// Les iPhones branchés (USB seulement : le Wi-Fi n'est pas fiable pour une ferme).
 pub async fn lister() -> Result<Vec<Iphone>> {
-    let mut usbmuxd = UsbmuxdConnection::default().await.context("usbmuxd ne répond pas")?;
-    let adresse = UsbmuxdAddr::default();
+    // USBMUXD_SOCKET_ADDRESS (convention de libimobiledevice) : les iPhones d'une autre machine, à travers un tunnel SSH
+    let adresse = UsbmuxdAddr::from_env_var().unwrap_or_default();
+    let mut usbmuxd = adresse.connect(0).await.context("usbmuxd ne répond pas")?;
     let mut liste: Vec<Iphone> = usbmuxd
         .get_devices()
         .await
@@ -251,6 +257,27 @@ impl Iphone {
             }
         }
         anyhow::bail!("instruments muets")
+    }
+
+    /// Ouvre l'app ios-scrcpy de l'iPhone sans XCTest ni WDA, en arrière-plan : rien ne change à l'écran. Déjà ouverte
+    /// (avec ou sans WDA), elle reste comme elle est, sauf avec `relancer`.
+    pub async fn ouvrir_app_mere(&self, bundle: &str, relancer: bool) -> Result<()> {
+        let (provider, bundle) = (self.provider.clone(), bundle.to_owned());
+        // à part, sur un fil d'attente : le client RSD ne passe pas dans une tâche partagée entre fils
+        let ici = tokio::runtime::Handle::current();
+        let travail = tokio::task::spawn_blocking(move || ici.block_on(async move {
+            let proxy = CoreDeviceProxy::connect(&*provider).await.context("tunnel")?;
+            let port = proxy.tunnel_info().server_rsd_port;
+            let mut tunnel = proxy.create_software_tunnel()?.to_async_handle();
+            let flux = tunnel.connect_to_service_port(port).await.context("port RSD")?;
+            let mut rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
+            let mut apps = AppServiceClient::connect_rsd(&mut tunnel, &mut rsd).await.context("service des apps")?;
+            let mut fond = plist::Dictionary::new();
+            fond.insert("__ActivateSuspended".into(), plist::Value::Boolean(true));
+            apps.launch_application(bundle, &[], relancer, false, Some(environnement_runner(&nom_machine())), Some(fond), None).await?;
+            anyhow::Ok(())
+        }));
+        tokio::time::timeout(Duration::from_secs(15), travail).await.map_err(|_| anyhow!("l'iPhone n'a pas ouvert l'app en 15 s"))??
     }
 
     /// Les apps XCTest installées (les WDA).

@@ -612,14 +612,15 @@ async fn executer() -> Result<()> {
                 Some(f) => {
                     let t = std::fs::read_to_string(&f).with_context(|| f.display().to_string())?;
                     let (u, m) = t.trim().split_once(':').context("le fichier d'accès doit contenir utilisateur:motdepasse")?;
-                    Some(scx_session::mandataire::Acces { utilisateur: u.into(), mdp: m.into() })
+                    Some(scx_device::mandataire::Acces { utilisateur: u.into(), mdp: m.into() })
                 }
                 None if !ecoute.is_loopback() => bail!("--acces est obligatoire quand le proxy écoute hors de cette machine"),
                 None => None,
             };
             let prise = tokio::net::TcpListener::bind((ecoute, port)).await.with_context(|| format!("port {port}"))?;
             println!("Proxy 4G sur {ecoute}:{port} (SOCKS5 et HTTP)");
-            scx_session::mandataire::servir(prise, iphone.provider(), acces, Default::default()).await;
+            let relais = scx_device::mandataire::Relais::nouveau(iphone, scx_device::APP_IPHONE);
+            scx_device::mandataire::servir(prise, relais.into(), acces, Default::default()).await;
         }
         Commande::Tuer { udid, nom } => {
             let Some(iphone) = scx_device::lister().await?.into_iter().find(|i| i.udid == udid) else {
