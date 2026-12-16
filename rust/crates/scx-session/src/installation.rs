@@ -136,6 +136,12 @@ pub fn faut_desinstaller(detail: &str) -> bool {
     bas.contains("mismatch") || bas.contains("upgrade")
 }
 
+/// Le WDA installé par cette machine est déjà celui de la ferme : le réinstaller ne changerait rien.
+pub fn deja_celui_de_la_ferme(udid: &str, option_ipa: Option<&str>) -> bool {
+    let empreinte = ipa_wda(option_ipa).as_deref().and_then(empreinte_ipa);
+    empreinte.is_some() && memoire::lire(&format!("wda:{udid}")).as_str() == empreinte.as_deref()
+}
+
 /// Avant de lancer WDA : installé depuis le WDA signé s'il manque ; remplacé s'il ne vient pas du WDA signé actuel,
 /// sauf si la mise à jour automatique est coupée. `forcer` : mise à jour demandée (réinstallé même à jour).
 pub async fn verifier_wda_installe(
@@ -169,6 +175,12 @@ pub async fn verifier_wda_installe(
         }
         if !maj_auto() {
             journal("WDA pas à jour, gardé : mise à jour automatique coupée sur cette ferme (clic droit → Mettre à jour WDA)");
+            return Ok(());
+        }
+        // une app neuve ne s'ouvre qu'après l'accord du serveur d'Apple : sur une 4G faible il n'arrive pas, et un
+        // iPhone qui marchait n'a plus de WDA (Noemie, 2026-12-16)
+        if iphone.sur_wifi().await == Some(false) {
+            journal("WDA pas à jour, gardé : l'iPhone n'est pas sur un Wi-Fi");
             return Ok(());
         }
     }

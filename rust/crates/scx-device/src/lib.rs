@@ -342,6 +342,22 @@ impl Iphone {
         })
     }
 
+    /// L'iPhone est-il sur un Wi-Fi ? (une carte connectée a un canal) None : pas lisible.
+    pub async fn sur_wifi(&self) -> Option<bool> {
+        let lecture = async {
+            let mut diag = DiagnosticsRelayClient::connect(&*self.provider).await.ok()?;
+            for (nom, classe) in [(Some("AppleBCMWLANSkywalkInterface"), None), (None, Some("IO80211Interface"))] {
+                let Some(r) = diag.ioregistry(None, nom, classe).await.ok().flatten() else { continue };
+                let carte = r.get("IORegistry").and_then(|x| x.as_dictionary()).unwrap_or(&r);
+                if !carte.is_empty() {
+                    return Some(carte.get("IO80211Channel").is_some());
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(5), lecture).await.ok().flatten()
+    }
+
     /// Batterie et température, lues dans le registre matériel (IOPMPowerSource).
     pub async fn batterie(&self) -> Result<Batterie> {
         let mut diag = DiagnosticsRelayClient::connect(&*self.provider).await?;
