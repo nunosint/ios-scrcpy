@@ -1166,6 +1166,7 @@
  "le fichier téléchargé ne correspond pas à sa somme SHA-256 : rien n'a été changé",
  "le mot de passe du proxy ne sort jamais",
  "le mot de passe ne sort jamais par l'API",
+ "le port est rendu",
  "le port par défaut de 02 est figé : il ne glisse pas à la place de 01",
  "le rembourrage après les commandes n'est pas vide",
  "le reste de ferme.json est gardé",
