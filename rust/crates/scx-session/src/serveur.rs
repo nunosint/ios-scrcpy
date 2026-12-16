@@ -569,7 +569,20 @@ async fn post(e: &Etat, chemin: &str, c: &Value, role: &str) -> Result<Response>
                         }
                     }
                 }
-                _ => s.bouton(c["nom"].as_str().unwrap_or("")).await?,
+                _ => {
+                    let nom = c["nom"].as_str().unwrap_or("");
+                    s.bouton(nom).await?;
+                    // une demande « Faire confiance à cet ordinateur ? » attend souvent derrière l'écran verrouillé
+                    if nom == "deverrouiller" {
+                        let s = s.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(2500)).await;
+                            if let Err(e) = s.accepter_confiance().await {
+                                journal(&format!("{e:#}"));
+                            }
+                        });
+                    }
+                }
             }
             journal(&format!("{chemin} {}", c.to_string().chars().take(120).collect::<String>()));
             let quoi = match chemin {

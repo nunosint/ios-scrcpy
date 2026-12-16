@@ -216,6 +216,11 @@ impl Wda {
             .map(|_| ())
     }
 
+    /// Le texte de l'alerte ouverte (app ou système), None s'il n'y en a pas.
+    pub async fn texte_alerte(&self) -> Option<String> {
+        tokio::time::timeout(Duration::from_secs(4), self.session("GET", "/alert/text", None)).await.ok()?.ok()?["value"].as_str().map(str::to_owned)
+    }
+
     pub async fn taper(&self, texte: &str) -> Result<()> {
         self.session("POST", "/wda/keys", Some(&json!({"value": [texte]}))).await.map(|_| ())
     }

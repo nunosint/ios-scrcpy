@@ -1336,7 +1336,7 @@ function htmlConnectivite(c, t) {
     ? `<div class="ligne-agir"><span class="muet">${ic("relance", "tourne")} Installation du raccourci : l'iPhone affiche l'avancement</span></div>`
     : rc.installe
       ? `<div class="ligne-agir"><span class="ok-t">${ic("coche")} Raccourci « ios-scrcpy » installé</span><button class="mini" data-outil="raccourci_installer" data-cmd="forcer" ${c.agit ? "disabled" : ""}>Réinstaller</button></div>`
-      : `<div class="ligne-agir"><span class="muet">${rc.lien === false ? "Pas de lien de raccourci sur ce serveur (Paramètres › Raccourci)" : "Raccourci pas encore sur cet iPhone"}</span><button class="mini bleu" data-outil="raccourci_installer" ${c.agit || rc.lien === false ? "disabled" : ""}>Installer le raccourci</button></div>`;
+      : `<div class="ligne-agir"><span class="muet">${rc.lien === false && !machineDe(t)?.ferme?.raccourci_icloud ? "Pas de lien de raccourci sur ce serveur (Paramètres › Raccourci)" : "Raccourci pas encore sur cet iPhone"}</span><button class="mini bleu" data-outil="raccourci_installer" ${c.agit || rc.lien === false ? "disabled" : ""}>Installer le raccourci</button></div>`;
   // Wi-Fi de base de la ferme : profil posé sur l'iPhone (rejoint ce réseau tout seul)
   const wf = c.wifi || {};
   const ligneWifi = !wf.nom ? "" : wf.en_cours
