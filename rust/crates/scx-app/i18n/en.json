@@ -1463,5 +1463,7 @@
  "pas de réseau cellulaire sur l'iPhone": "no cellular network on the iPhone",
  "internet injoignable par la 4G": "internet unreachable over 4G",
  "l'app ios-scrcpy n'est pas installée sur l'iPhone": "the ios-scrcpy app is not installed on the iPhone",
- "l'app ios-scrcpy de l'iPhone ne répond pas (trop ancienne : mets-la à jour)": "the ios-scrcpy app on the iPhone is not responding (too old: update it)"
+ "l'app ios-scrcpy de l'iPhone ne répond pas (trop ancienne : mets-la à jour)": "the ios-scrcpy app on the iPhone is not responding (too old: update it)",
+ "iOS n'a pas encore validé l'app : connecte l'iPhone à un Wi-Fi, puis réessaie": "iOS has not validated the app yet: connect the iPhone to Wi-Fi, then try again",
+ "iOS refuse d'ouvrir l'app : {0}": "iOS refuses to open the app: {0}"
 }

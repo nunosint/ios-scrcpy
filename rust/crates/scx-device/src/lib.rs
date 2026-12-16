@@ -274,7 +274,7 @@ impl Iphone {
             let mut apps = AppServiceClient::connect_rsd(&mut tunnel, &mut rsd).await.context("service des apps")?;
             let mut fond = plist::Dictionary::new();
             fond.insert("__ActivateSuspended".into(), plist::Value::Boolean(true));
-            apps.launch_application(bundle, &[], relancer, false, Some(environnement_runner(&nom_machine())), Some(fond), None).await?;
+            apps.launch_application(bundle, &[], relancer, false, Some(environnement_runner(&nom_machine())), Some(fond), None).await.map_err(|e| refus_ouverture(&e.to_string()))?;
             anyhow::Ok(())
         }));
         tokio::time::timeout(Duration::from_secs(15), travail).await.map_err(|_| anyhow!("l'iPhone n'a pas ouvert l'app en 15 s"))??
@@ -481,6 +481,15 @@ impl Iphone {
     }
 }
 
+/// Un refus d'ouverture d'iOS en clair : son erreur brute fait des milliers de caractères.
+fn refus_ouverture(brut: &str) -> anyhow::Error {
+    if brut.contains("invalid code signature") || brut.contains("explicitly trusted") {
+        return anyhow!("iOS n'a pas encore validé l'app : connecte l'iPhone à un Wi-Fi, puis réessaie");
+    }
+    let raison = brut.split("NSLocalizedFailureReason\": String(\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or(brut);
+    anyhow!("iOS refuse d'ouvrir l'app : {}", raison.chars().take(160).collect::<String>())
+}
+
 /// Un identifiant d'hôte au format UUID, tiré au hasard (pas besoin d'une bibliothèque pour ça).
 fn identifiant_hote() -> String {
     let mut octets = [0u8; 16];
@@ -684,6 +693,14 @@ pub fn environnement_runner(machine: &str) -> plist::Dictionary {
 
 #[cfg(test)]
 mod essais_runner {
+    #[test]
+    fn refus_d_ouverture_en_clair() {
+        let e = super::refus_ouverture("Dictionary({\"x\": String(\"has an invalid code signature, inadequate\")})").to_string();
+        assert!(e.contains("Wi-Fi") && e.len() < 120, "{e}");
+        let e = super::refus_ouverture("{\"NSLocalizedFailureReason\": String(\"Locked\"), \"b\": 1}").to_string();
+        assert_eq!(e, "iOS refuse d'ouvrir l'app : Locked");
+    }
+
     #[test]
     fn environnement_du_runner() {
         let d = super::environnement_runner("octogw");

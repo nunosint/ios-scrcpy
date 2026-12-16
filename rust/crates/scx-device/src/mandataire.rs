@@ -73,22 +73,20 @@ impl Relais {
         r?.get_socket().ok_or_else(|| anyhow!("connexion sans socket"))
     }
 
-    /// L'adresse IP vue de l'extérieur, lue par la 4G (1.1.1.1 la renvoie à qui la demande).
+    /// L'adresse IP vue de l'extérieur, lue par la 4G (api.ipify.org la renvoie à qui la demande).
     pub async fn ip_sortie(&self) -> Result<String> {
-        let (mut tel, r) = joindre(self, &[5, 1, 0, 1, 1, 1, 1, 1, 0, 80]).await?;
+        const SITE: &str = "api.ipify.org";
+        let (mut tel, r) = joindre(self, &demande(SITE, 80)?).await?;
         match r[1] {
             0 => {}
             3 => bail!("pas de réseau cellulaire sur l'iPhone"),
             _ => bail!("internet injoignable par la 4G"),
         }
-        tel.write_all(b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n").await?;
+        tel.write_all(format!("GET / HTTP/1.1\r\nHost: {SITE}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
         tel.flush().await?;
         let mut t = Vec::new();
         tokio::time::timeout(Duration::from_secs(12), tel.take(8192).read_to_end(&mut t)).await.map_err(|_| anyhow!("la 4G ne répond pas"))??;
-        String::from_utf8_lossy(&t)
-            .lines()
-            .find_map(|l| l.strip_prefix("ip=").map(|i| i.trim().to_owned()))
-            .ok_or_else(|| anyhow!("adresse IP non reçue"))
+        ip_de(&t).ok_or_else(|| anyhow!("adresse IP non reçue"))
     }
 
     /// Une connexion au relais de l'app ; l'app est rouverte si elle ne répond pas.
@@ -111,7 +109,7 @@ impl Relais {
                 if relancer && iphone.wda_vivant().await {
                     break;
                 }
-                iphone.ouvrir_app_mere(&app, relancer).await.context("app ios-scrcpy fermée sur l'iPhone, et pas rouverte")?;
+                iphone.ouvrir_app_mere(&app, relancer).await?;
                 for _ in 0..10 {
                     if let Ok(s) = self.essai().await {
                         return Ok(s);
@@ -168,6 +166,13 @@ async fn traiter(mut client: TcpStream, iphone: &Relais, acces: Option<&Acces>, 
     } else {
         http(client, premier[0], iphone, acces, compteurs).await
     }
+}
+
+/// La première ligne du corps qui est une adresse IP.
+fn ip_de(reponse: &[u8]) -> Option<String> {
+    let t = String::from_utf8_lossy(reponse);
+    let (_, corps) = t.split_once("\r\n\r\n")?;
+    corps.lines().map(str::trim).find(|l| l.parse::<std::net::IpAddr>().is_ok()).map(str::to_owned)
 }
 
 /// SOCKS5 côté client (le 5 de tête déjà lu) : accès vérifié, puis la demande telle quelle, à transmettre.
@@ -386,6 +391,12 @@ mod tests {
         assert_eq!((r.hote.as_str(), r.port), ("::2", 81));
         assert!(r.a_envoyer.unwrap().starts_with(b"GET / HTTP/1.1\r\n"));
         assert!(lire_tete(b"GET /flotte HTTP/1.1\r\nHost: x\r\n\r\n").is_none(), "pas une requête de proxy");
+    }
+
+    #[test]
+    fn adresse_de_sortie() {
+        assert_eq!(ip_de(b"HTTP/1.1 200 OK\r\nX: 1.2.3.4\r\n\r\n37.167.188.16").as_deref(), Some("37.167.188.16"));
+        assert_eq!(ip_de(b"HTTP/1.1 301 Moved\r\nX: 1.2.3.4\r\n\r\n<html>"), None);
     }
 
     #[tokio::test]
