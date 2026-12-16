@@ -136,6 +136,12 @@ pub fn il_y_a(quand: u64, maintenant: u64) -> String {
     }
 }
 
+/// La même durée pour un état qui dure encore : « depuis 18 h »
+fn depuis(quand: u64, maintenant: u64) -> String {
+    let t = il_y_a(quand, maintenant);
+    t.strip_prefix("il y a ").map(|d| format!("depuis {d}")).unwrap_or(t)
+}
+
 fn tuile(libelle: &str, valeur: &str, ton: &str, jauge: Option<u8>) -> String {
     let j = jauge.map(|p| format!(r#"<div class="jauge"><i style="width:{}%"></i></div>"#, p.min(100))).unwrap_or_default();
     format!(r#"<div class="tuile"><div class="l">{}</div><div class="v {ton}">{}</div>{j}</div>"#, esc(libelle), valeur)
@@ -162,7 +168,7 @@ fn pastille(ton: &str, texte: &str) -> String {
 fn bandeau(e: &Etat, maintenant: u64) -> String {
     match e.pilote_par() {
         Some(m) => {
-            let depuis = e.pilotage.depuis.map(|d| format!(r#"<span class="voir">{}</span>"#, esc(&il_y_a(d, maintenant)))).unwrap_or_default();
+            let depuis = e.pilotage.depuis.map(|d| format!(r#"<span class="voir">{}</span>"#, esc(&depuis(d, maintenant)))).unwrap_or_default();
             format!(r#"<div class="bandeau ok">{}<span>{}</span>{depuis}</div>"#, ic("direct"), esc(&format!("Piloté par {m}")))
         }
         None if e.pilotage.mode_test => format!(r#"<div class="bandeau info">{}<span>WDA démarre…</span></div>"#, ic("sablier")),
@@ -492,6 +498,8 @@ mod essais {
         assert_eq!(il_y_a(T - 300, T), "il y a 5 min");
         assert_eq!(il_y_a(T - 3 * 3600, T), "il y a 3 h");
         assert_eq!(il_y_a(T - 2 * 86_400, T), "il y a 2 j");
+        assert_eq!(depuis(T - 18 * 3600, T), "depuis 18 h");
+        assert_eq!(depuis(T - 10, T), "à l'instant");
         assert_eq!(il_y_a(T + 50, T), "à l'instant", "horloge en avance : pas de négatif");
         assert_eq!(modele("iPhone17,1"), "iPhone 16 Pro");
         assert_eq!(modele("iPhone99,9"), "iPhone99,9");
