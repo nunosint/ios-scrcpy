@@ -40,6 +40,11 @@ impl Toucher {
         *self.usage.lock().unwrap() = None;
     }
 
+    /// Verrouillé par nous, et pas servi depuis.
+    pub fn endormi(&self) -> bool {
+        self.usage.lock().unwrap().is_none()
+    }
+
     /// Quelqu'un regarde l'écran dans l'app : pas de verrouillage en vue, rien à écouter.
     pub fn regarde(&self, oui: bool) {
         self.regarde.store(oui, Ordering::Relaxed);

@@ -227,6 +227,7 @@ enum Fin {
 
 /// Tourne tant que la session vit : vidéo CoreDevice vers le diffuseur.
 pub async fn source(
+    s: Arc<crate::session::Session>,
     provider: Arc<dyn IdeviceProvider>,
     diffuseur: Arc<Diffuseur>,
     mut demandes: mpsc::UnboundedReceiver<Demande>,
@@ -256,6 +257,7 @@ pub async fn source(
             }
         }
         derniere_relance = Some(Instant::now());
+        let dormait = s.dort().await;
         let ouverture = async {
             let mut t = tokio::time::timeout(Duration::from_secs(30), doigt::tunnel(&*provider)).await.map_err(|_| anyhow!("tunnel : pas de réponse"))??;
             let m = ouvrir(&mut t, Genre::Video, session).await?;
@@ -270,6 +272,9 @@ pub async fn source(
                 continue;
             }
         };
+        if dormait {
+            s.clone().rendormir_apres_ouverture();
+        }
         if media.iphone == 0 || media.port_iphone == 0 {
             journal("vidéo CoreDevice : réponse sans SSRC ni port RTCP, pas de rapports (l'iPhone coupera dans ~25 s)".into());
         }
