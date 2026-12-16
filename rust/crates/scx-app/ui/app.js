@@ -257,7 +257,7 @@ function rendreNav() {
     `<a ${attrs} title="${esc(texte)}" class="${actif ? "actif" : ""}">${icone}<span>${esc(texte)}</span>${n !== undefined ? `<span class="n ${alerte ? "alerte" : ""}">${n}</span>` : ""}</a>`;
   const plusieurs = new Set(tels.map((t) => t.machine)).size > 1;
   let h = `<div class="marque">ios-scrcpy</div>`;
-  h += lien(`data-palette`, false, ic("loupe"), "Ouvrir un iPhone", TOUCHE_PALETTE) + `<h6>Vue</h6>`;
+  h += lien(`data-palette`, false, ic("loupe"), "Ouvrir un iPhone") + `<h6>Vue</h6>`;
   h += `<div class="ligne-nav">${lien(`data-vue="flotte"`, etat.vue === "flotte" && !etat.machine, ic("grille"), "Toute la flotte", tels.length)}${fleche("flotte")}</div>` + listeNav("flotte", tels, plusieurs);
   const pannesNav = tels.filter((t) => ton(t) === "bad").length;
   h += lien(`data-vue="traiter"`, etat.vue === "traiter", ic("suivi"), "Suivi", aTraiter || undefined, pannesNav > 0);
@@ -410,7 +410,6 @@ ETROIT.addEventListener?.("change", () => appliquerRecherche());
 
 // ---------------------------------------------------------------- ⌘K : ouvrir un iPhone au clavier
 const SUR_MAC = /Mac|iPhone|iPad/.test(navigator.platform || "");
-const TOUCHE_PALETTE = SUR_MAC ? "⌘K" : "Ctrl K";
 // Les derniers iPhones ouverts d'abord quand rien n'est tapé (⌘K puis Entrée : retour au précédent)
 const recents = () => { try { const r = JSON.parse(localStorage.getItem("recents") || "[]"); return Array.isArray(r) ? r : []; } catch (_) { return []; } };
 const noterRecent = (cle) => localStorage.setItem("recents", JSON.stringify([cle, ...recents().filter((x) => x !== cle)].slice(0, 12)));
@@ -1934,6 +1933,7 @@ function pageApple() {
 // La consommation des lignes, lue chez l'opérateur (Free Mobile, Auchan Telecom) quand on le demande. L'app relie
 // chaque compte à son iPhone par sa puce (ICCID) ou son numéro ; sinon on le choisit dans la liste.
 const OPERATEURS = { free: "Free Mobile", auchan: "Auchan Telecom" };
+const AIDE_LOGIN = { free: "8 chiffres", auchan: "Adresse e-mail" };
 const forfaits = () => etat.forfaits || [];
 const goForfait = (v) => `${v.toLocaleString("fr-FR", { maximumFractionDigits: 2 })} Go`;
 function dateForfait(v) {
@@ -2001,7 +2001,7 @@ function panneauForfait(t) {
 }
 function ongletForfaits() {
   if (!etat.forfaits) return `<div class="vide">Lecture des forfaits…</div>`;
-  const occ = etat.occupe["forfait:ajout"];
+  const occ = etat.occupe["forfait:ajout"], operateur = etat.operateurAjout || "free";
   let h = `<p class="sous intro">La consommation de chaque ligne, lue chez l'opérateur quand tu le demandes.</p>`;
   if (forfaits().length > 1) h += `<div class="actions-forfaits"><button class="btn" data-forfaits-tous ${etat.occupe.forfaitsTous ? "disabled" : ""}>${ic("relance", etat.occupe.forfaitsTous ? "tourne" : "")}Tout actualiser</button></div>`;
   for (const f of forfaits()) {
@@ -2012,11 +2012,16 @@ function ongletForfaits() {
       <p class="detail-forfait">${detailForfait(f)}</p>${codeForfait(f)}</div>`;
   }
   return h + `<div class="panneau"><div class="t">${ic("plus")}Ajouter une ligne</div><form id="forfait" class="form-serveur"><div class="champs champs-forfait">
-      <div class="champ"><label>Opérateur</label><select name="operateur">${Object.entries(OPERATEURS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></div>
-      <div class="champ"><label>Identifiant</label><input name="login" required autocomplete="off" spellcheck="false" autocapitalize="off"><small>Free : 8 chiffres. Auchan : adresse e-mail.</small></div>
+      <div class="champ"><label>Opérateur</label><select name="operateur">${Object.entries(OPERATEURS).map(([k, l]) => `<option value="${k}" ${k === operateur ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="champ"><label>Identifiant</label><input name="login" required autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="${AIDE_LOGIN[operateur]}"></div>
       <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" required autocomplete="off"></div>
-    </div><div class="pied-form"><span class="muet">${ic("cadenas")}Gardé sur cet ordinateur, dans un fichier lisible par ton seul compte.</span><button class="btn bleu" type="submit" ${occ ? "disabled" : ""}>${occ ? ic("relance", "tourne") : ""}Ajouter</button></div></form></div>`;
+    </div><div class="pied-form"><span class="muet">${ic("cadenas")}Gardé sur cet ordinateur, lisible par ton seul compte.</span><button class="btn bleu" type="submit" ${occ ? "disabled" : ""}>${occ ? ic("relance", "tourne") : ""}Ajouter</button></div></form></div>`;
 }
+document.addEventListener("change", (e) => {
+  if (e.target.name !== "operateur" || e.target.form?.id !== "forfait") return;
+  etat.operateurAjout = e.target.value; // gardé d'un rendu à l'autre ; la liste a le focus, donc l'aide change ici
+  e.target.form.login.placeholder = window.tr ? tr(AIDE_LOGIN[e.target.value]) : AIDE_LOGIN[e.target.value];
+});
 function choisirIphoneForfait(der) {
   const f = forfaits().find((x) => x.id === der.dataset.id);
   if (!f) return;
