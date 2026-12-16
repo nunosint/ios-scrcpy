@@ -1447,5 +1447,22 @@ window.TRADUCTION_EN = {
 "Free Mobile vient d'envoyer un code par SMS sur cette ligne": "Free Mobile just texted a code to this line",
 "Ligne ajoutée et reliée à {0}": "Line added and linked to {0}",
 "Ligne ajoutée : choisis son iPhone dans la liste": "Line added: choose its iPhone in the list",
-"Numéro": "Number"
+"Numéro": "Number",
+"Proxy 4G": "4G proxy",
+"Sortir sur internet par la 4G de cet iPhone, depuis un navigateur ou un logiciel.": "Go online through this iPhone's 4G, from a browser or any software.",
+"Port {0}": "Port {0}",
+"{0} reçus": "{0} received",
+"{0} envoyés": "{0} sent",
+"{0} en cours": "{0} in progress",
+"Copier SOCKS5": "Copy SOCKS5",
+"Copier HTTP": "Copy HTTP",
+"Vérifier": "Check",
+"Proxy copié (il contient son mot de passe)": "Proxy copied (it contains its password)",
+"proxy 4G ouvert": "4G proxy opened",
+"proxy 4G fermé": "4G proxy closed",
+"la 4G ne répond pas": "4G is not responding",
+"pas de réseau cellulaire sur l'iPhone": "no cellular network on the iPhone",
+"internet injoignable par la 4G": "internet unreachable over 4G",
+"l'app ios-scrcpy n'est pas installée sur l'iPhone": "the ios-scrcpy app is not installed on the iPhone",
+"l'app ios-scrcpy de l'iPhone ne répond pas (trop ancienne : mets-la à jour)": "the ios-scrcpy app on the iPhone is not responding (too old: update it)"
 };

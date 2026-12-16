@@ -1172,7 +1172,7 @@ function droiteTel(t) {
       ${tuile("Santé", m.sante != null ? m.sante + " %" : "—", m.sante != null && m.sante < 80 ? "warn" : "")}
       ${tuile("Stockage libre", inf.stockage_libre_go != null ? Math.round(inf.stockage_libre_go) + " Go" : "—")}
       ${tuileSignature(t)}
-    </div>${panneauForfait(t)}
+    </div>${panneauForfait(t)}${panneauProxy4g(t)}
     <div class="onglets-tel">${ONGLETS_TEL.map(([k, icone, texte]) => `<button class="${k === onglet ? "actif" : ""}" data-onglet-tel="${k}">${ic(icone)}${texte.replace(" installées", `<span class="sauf-mobile"> installées</span>`)}</button>`).join("")}</div>
     <div class="corps-tel ${["outils", "tests"].includes(onglet) ? "" : "panneau"}" data-onglet="${onglet}">${corps}</div>`;
 }
@@ -1999,6 +1999,40 @@ function panneauForfait(t) {
   return forfaits().filter((f) => f.udid && cleDe(f.udid) === cleDe(t.udid)).map((f) => `<div class="panneau forfait"><div class="tete-forfait"><div><small>${ic("antenne")}${OPERATEURS[f.operateur]}</small>${consoForfait(f)}</div>${boutonForfait(f)}</div>
     <p class="detail-forfait">${detailForfait(f)}</p>${codeForfait(f)}</div>`).join("");
 }
+// Proxy 4G : sortir sur internet par la puce de l'iPhone (la ferme le tient ouvert, avec ou sans WDA)
+const octetsProxy = (n) => n >= 1e9 ? `${(n / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} Go` : n >= 1e6 ? `${(n / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo` : `${Math.round(n / 1e3)} Ko`;
+function panneauProxy4g(t) {
+  const p = t.proxy_4g;
+  if (p === undefined) return ""; // ferme pas à jour
+  const cle = `proxy:${t.machine}/${t.nom}`, occ = etat.occupe[cle];
+  const bouton = `<button class="interrupteur ${p ? "on" : ""}" data-proxy4g="${p ? "fermer" : "ouvrir"}" role="switch" aria-checked="${!!p}" aria-label="Proxy 4G" ${occ ? "disabled" : ""}><i></i></button>`;
+  const titre = `<small>${ic("globe")}Proxy 4G</small>`;
+  if (!p) return `<div class="panneau forfait proxy4g"><div class="tete-forfait"><div>${titre}<p class="detail-forfait">Sortir sur internet par la 4G de cet iPhone, depuis un navigateur ou un logiciel.</p></div>${bouton}</div></div>`;
+  return `<div class="panneau forfait proxy4g"><div class="tete-forfait"><div>${titre}<b class="go-forfait" data-brut>${p.ip ? esc(p.ip) : "—"}</b></div>${bouton}</div>
+    <p class="detail-forfait"><span>Port ${p.port}</span> · <span>${octetsProxy(p.recus)} reçus</span> · <span>${octetsProxy(p.envoyes)} envoyés</span>${p.ouvertes ? ` · <span>${p.ouvertes} en cours</span>` : ""}</p>
+    ${p.erreur ? `<p class="detail-forfait warn">${esc(p.erreur)}</p>` : ""}
+    <div class="actions-proxy"><button class="btn bleu" data-proxy4g="socks5">${ic("copier")}Copier SOCKS5</button><button class="btn" data-proxy4g="http">${ic("copier")}Copier HTTP</button><button class="btn" data-proxy4g="verifier" ${occ ? "disabled" : ""}>${ic("relance", occ ? "tourne" : "")}Vérifier</button></div></div>`;
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-proxy4g]"), t = b && !b.disabled && trouverTel(etat.machine, etat.tel);
+  if (!t) return;
+  const quoi = b.dataset.proxy4g, cle = `proxy:${t.machine}/${t.nom}`, appel = (o) => invoke("proxy_4g", { machine: t.machine, tel: t.nom, ...o });
+  if (quoi === "socks5" || quoi === "http") {
+    try {
+      const p = (await appel({})).proxy_4g;
+      await navigator.clipboard.writeText(`${quoi}://${p.utilisateur}:${p.mdp}@${p.hote}:${p.port}`);
+      toast("Proxy copié (il contient son mot de passe)");
+    } catch (err) { toast(String(err), 6000); }
+    return;
+  }
+  etat.occupe[cle] = true; rendre();
+  try {
+    if (quoi !== "verifier") await appel({ actif: quoi === "ouvrir" });
+    if (quoi !== "fermer") { await lireFlotte(); rendre(); await appel({ verifier: true }); }
+  } catch (err) { toast(String(err), 7000); }
+  delete etat.occupe[cle];
+  await lireFlotte(); rendre();
+});
 function ongletForfaits() {
   if (!etat.forfaits) return `<div class="vide">Lecture des forfaits…</div>`;
   const occ = etat.occupe["forfait:ajout"], operateur = etat.operateurAjout || "free";

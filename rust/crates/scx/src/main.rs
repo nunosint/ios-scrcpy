@@ -619,7 +619,7 @@ async fn executer() -> Result<()> {
             };
             let prise = tokio::net::TcpListener::bind((ecoute, port)).await.with_context(|| format!("port {port}"))?;
             println!("Proxy 4G sur {ecoute}:{port} (SOCKS5 et HTTP)");
-            let relais = scx_device::mandataire::Relais::nouveau(iphone, scx_device::APP_IPHONE);
+            let relais = scx_device::mandataire::Relais::nouveau(iphone.udid);
             scx_device::mandataire::servir(prise, relais.into(), acces, Default::default()).await;
         }
         Commande::Tuer { udid, nom } => {

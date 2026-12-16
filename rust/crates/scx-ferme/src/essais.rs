@@ -1694,3 +1694,37 @@ fn sessions_d_une_ferme_d_avant_reconnues_a_leur_jeton() {
     assert_eq!(restes, vec![("A".into(), 610, 610), ("A".into(), 611, 610), ("B".into(), 630, 630)]);
     assert!(sessions_orphelines(ps, &jetons, 610).iter().all(|(_, pid, _)| *pid != 610), "jamais la ferme elle-même");
 }
+
+/// Le proxy 4G s'ouvre, se garde dans ferme.json, ne montre son mot de passe qu'à qui le demande, et se referme.
+#[tokio::test]
+async fn api_proxy_4g() {
+    let banc = Banc::nouveau("proxy-4g");
+    let libre = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let chef = banc.chef(json!({"telephones": [{"nom": "01", "udid": "00008101-000A1B2C3D4E5F60", "port": libre - 2000}]}));
+    let port = api(&chef).await;
+    let garde = || serde_json::from_slice::<Value>(&std::fs::read(banc.config()).unwrap()).unwrap()["telephones"][0]["proxy_4g"].clone();
+    assert_eq!(poster(port, "/api/proxy_4g", json!({"tel": "inconnu", "actif": true})).await.0, 404);
+    assert_eq!(poster(port, "/api/proxy_4g", json!({"tel": "01"})).await, (200, json!({"proxy_4g": null})));
+    let (code, v) = poster(port, "/api/proxy_4g", json!({"tel": "01", "actif": true})).await;
+    assert_eq!((code, v["proxy_4g"]["port"].as_u64()), (200, Some(libre as u64)), "{v}");
+    let mdp = v["proxy_4g"]["mdp"].as_str().unwrap().to_owned();
+    assert!(mdp.len() >= 12 && garde()["mdp"] == json!(mdp));
+    let public = chef.resume()["telephones"][0]["proxy_4g"].clone();
+    assert!(public["port"] == json!(libre) && !public.to_string().contains(&mdp), "{public}");
+    // sans mot de passe : refusé avant de toucher à l'iPhone
+    let mut c = None;
+    for _ in 0..50 {
+        c = TcpStream::connect(("127.0.0.1", libre)).await.ok();
+        if c.is_some() { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut c = c.unwrap();
+    c.write_all(b"CONNECT a.fr:443 HTTP/1.1\r\n\r\n").await.unwrap();
+    let mut t = vec![0u8; 12];
+    c.read_exact(&mut t).await.unwrap();
+    assert_eq!(t, b"HTTP/1.1 407");
+    assert_eq!(poster(port, "/api/proxy_4g", json!({"tel": "01", "actif": false})).await, (200, json!({"proxy_4g": null})));
+    assert!(garde().is_null());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(TcpStream::connect(("127.0.0.1", libre)).await.is_err(), "le port est rendu");
+}

@@ -46,19 +46,49 @@ impl Acces {
 
 /// L'iPhone derrière un proxy, et le dernier réveil de son app.
 pub struct Relais {
-    iphone: Iphone,
-    bundle: String,
+    udid: String,
+    /// L'iPhone tel que vu au dernier branchement : relu quand il ne répond plus (usbmuxd change son numéro)
+    iphone: tokio::sync::Mutex<Option<Iphone>>,
     reveil: tokio::sync::Mutex<Option<Instant>>,
 }
 
 impl Relais {
-    pub fn nouveau(iphone: Iphone, bundle: impl Into<String>) -> Self {
-        Self { iphone, bundle: bundle.into(), reveil: Default::default() }
+    pub fn nouveau(udid: impl Into<String>) -> Self {
+        Self { udid: udid.into(), iphone: Default::default(), reveil: Default::default() }
+    }
+
+    async fn iphone(&self) -> Result<Iphone> {
+        let mut i = self.iphone.lock().await;
+        if i.is_none() {
+            *i = crate::lister().await?.into_iter().find(|i| i.udid == self.udid);
+        }
+        i.clone().ok_or_else(|| anyhow!("iPhone débranché"))
     }
 
     async fn essai(&self) -> Result<IdeviceSocket> {
-        let c = self.iphone.provider().connect(PORT_IPHONE).await?;
-        c.get_socket().ok_or_else(|| anyhow!("connexion sans socket"))
+        let r = self.iphone().await?.provider().connect(PORT_IPHONE).await;
+        if r.is_err() {
+            *self.iphone.lock().await = None;
+        }
+        r?.get_socket().ok_or_else(|| anyhow!("connexion sans socket"))
+    }
+
+    /// L'adresse IP vue de l'extérieur, lue par la 4G (1.1.1.1 la renvoie à qui la demande).
+    pub async fn ip_sortie(&self) -> Result<String> {
+        let (mut tel, r) = joindre(self, &[5, 1, 0, 1, 1, 1, 1, 1, 0, 80]).await?;
+        match r[1] {
+            0 => {}
+            3 => bail!("pas de réseau cellulaire sur l'iPhone"),
+            _ => bail!("internet injoignable par la 4G"),
+        }
+        tel.write_all(b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n").await?;
+        tel.flush().await?;
+        let mut t = Vec::new();
+        tokio::time::timeout(Duration::from_secs(12), tel.take(8192).read_to_end(&mut t)).await.map_err(|_| anyhow!("la 4G ne répond pas"))??;
+        String::from_utf8_lossy(&t)
+            .lines()
+            .find_map(|l| l.strip_prefix("ip=").map(|i| i.trim().to_owned()))
+            .ok_or_else(|| anyhow!("adresse IP non reçue"))
     }
 
     /// Une connexion au relais de l'app ; l'app est rouverte si elle ne répond pas.
@@ -70,14 +100,18 @@ impl Relais {
                 Err(_) => {}
             }
         }
+        let iphone = self.iphone().await?;
         let mut r = self.reveil.lock().await;
         if r.is_none_or(|t| t.elapsed() > REVEIL) {
+            let mut apps = iphone.runners_wda().await.unwrap_or_default();
+            apps.sort_by_key(|a| a != crate::APP_IPHONE);
+            let app = apps.into_iter().next().ok_or_else(|| anyhow!("l'app ios-scrcpy n'est pas installée sur l'iPhone"))?;
             // ouverte mais endormie ou bloquée : relancée, sauf si c'est WDA qui la tient
             for relancer in [false, true] {
-                if relancer && self.iphone.wda_vivant().await {
+                if relancer && iphone.wda_vivant().await {
                     break;
                 }
-                self.iphone.ouvrir_app_mere(&self.bundle, relancer).await.context("app ios-scrcpy fermée sur l'iPhone, et pas rouverte")?;
+                iphone.ouvrir_app_mere(&app, relancer).await.context("app ios-scrcpy fermée sur l'iPhone, et pas rouverte")?;
                 for _ in 0..10 {
                     if let Ok(s) = self.essai().await {
                         return Ok(s);
