@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use idevice::core_device::AppServiceClient;
-use idevice::{IdeviceService, ReadWrite, RsdService};
+use idevice::{IdeviceService, ReadWrite};
 use idevice::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
@@ -192,7 +192,7 @@ pub async fn fermer_app(provider: &dyn IdeviceProvider, bundle: &str) -> Result<
     let mut t = tokio::time::timeout(std::time::Duration::from_secs(30), crate::doigt::tunnel(provider))
         .await
         .map_err(|_| anyhow!("tunnel : pas de réponse"))??;
-    let mut apps = AppServiceClient::<Box<dyn ReadWrite>>::connect_rsd(&mut t.adaptateur, &mut t.rsd)
+    let mut apps = crate::doigt::relier::<AppServiceClient<Box<dyn ReadWrite>>>(&mut t)
         .await
         .context("AppService (image développeur montée ?)")?;
     let mut n = 0;

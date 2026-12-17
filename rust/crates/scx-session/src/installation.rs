@@ -136,6 +136,28 @@ pub fn faut_desinstaller(detail: &str) -> bool {
     bas.contains("mismatch") || bas.contains("upgrade")
 }
 
+/// Un seul iPhone mis à jour à la fois sur cette machine (les sessions sont des programmes séparés).
+pub fn verrou_maj() -> PathBuf {
+    chemin_maison("~/.local/share/scx/maj-app.verrou")
+}
+
+/// Vrai si la place est prise ; un verrou de plus de 5 min est celui d'une session coupée en route.
+pub fn prendre_verrou_maj() -> bool {
+    let f = verrou_maj();
+    if std::fs::metadata(&f).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 300)) {
+        let _ = std::fs::remove_file(&f);
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&f).is_ok()
+}
+
+/// L'app de la ferme est plus récente que celle posée sur cet iPhone, et son profil le couvre.
+pub fn a_mettre_a_jour(udid: &str, option_ipa: Option<&str>) -> bool {
+    maj_auto()
+        && ipa_wda(option_ipa).is_some_and(|ipa| {
+            !deja_celui_de_la_ferme(udid, option_ipa) && profil_ipa(&ipa).is_some_and(|p| verifier_profil(&p, udid, &ipa, SystemTime::now()).is_ok())
+        })
+}
+
 /// Le WDA installé par cette machine est déjà celui de la ferme : le réinstaller ne changerait rien.
 pub fn deja_celui_de_la_ferme(udid: &str, option_ipa: Option<&str>) -> bool {
     let empreinte = ipa_wda(option_ipa).as_deref().and_then(empreinte_ipa);
@@ -187,6 +209,15 @@ pub async fn verifier_wda_installe(
     let ipa = ipa.ok_or_else(|| anyhow!(message_absent(udid)))?;
     if let Some(p) = profil_ipa(&ipa) {
         verifier_profil(&p, udid, &ipa, SystemTime::now())?;
+    }
+    // Ouverte (elle se tient éveillée pour le proxy 4G), iOS n'arrive pas à la fermer pour la remplacer et
+    // l'installation ne finit jamais (SE EA201E, 2026-12-17) : fermée d'abord, par CoreDevice.
+    if present {
+        for b in installes.iter().filter(|x| bundle.is_none_or(|b| b == x.as_str())) {
+            if let Err(e) = crate::outils::fermer_app(provider, b).await {
+                journal(&format!("app de l'iPhone pas fermée avant sa mise à jour : {e:#}"));
+            }
+        }
     }
     let resultat = if present {
         signaler(if forcer { "mise à jour de WDA…" } else { "WDA de l'iPhone pas signé comme celui de la ferme : remplacement…" });

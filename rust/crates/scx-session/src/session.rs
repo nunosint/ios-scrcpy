@@ -159,6 +159,8 @@ pub(crate) fn chemin_maison(c: &str) -> PathBuf {
 /// Le code de l'iPhone : IPHONE_CODE, sinon le fichier IPHONE_CODE_FICHIER relu à chaque fois (un code enregistré
 /// depuis l'app après le démarrage sert tout de suite). Jamais écrit dans un journal.
 /// Réglages › Général › VPN et gestion de l'appareil (profils), ouvert par URL
+/// Sans nouvelle du journal de l'iPhone : WDA répond d'ordinaire en 1 à 6 s, le code est tapé passé ce délai.
+const INVITE_CODE: Duration = Duration::from_secs(8);
 const PROFILS: &str = "prefs:root=General&path=ManagedConfigurationList";
 /// Réglages › Développement (« Activer l'automatisation de l'IU »)
 
@@ -387,6 +389,7 @@ impl Session {
             "coredevice" => coredevice::verifier(&*self.provider).await?,
             "wda" if !self.wda_actif() => {
                 let _occupe = self.occuper();
+                self.touch_id.store(false, Ordering::Relaxed); // demandé à la main : le doigt peut être là
                 self.demarrer_wda().await?;
                 self.wda_actif.store(true, Ordering::Relaxed);
                 if let Err(e) = self.refaire_doigt().await {
@@ -835,7 +838,7 @@ impl Session {
             Some(b) => b.clone(),
             None => self.iphone.runners_wda().await?.into_iter().next().ok_or_else(|| anyhow!("aucun WDA installé sur l'iPhone"))?,
         };
-        // WDA muet après 10 s : iOS demande le code pour XCTest (« Saisissez le code de l'iPhone pour XCTest »,
+        // WDA muet après INVITE_CODE : iOS demande le code pour XCTest (« Saisissez le code de l'iPhone pour XCTest »,
         // Enable UI Automation), en feuille sans pavé visible quand le clavier HID est branché (Jade, 2026-12-14).
         // 1) le code tapé au clavier HID dans cette feuille, rien touché à l'écran ; 2) toujours muet : déverrouillage
         // (il referme la feuille) et WDA relancé, le code retapé si besoin. Plus de passage par Réglages ›
@@ -844,20 +847,45 @@ impl Session {
         for tentative in 0..2 {
             journal(&format!("lancement de WDA : {bundle}"));
             let agi = AtomicBool::new(false);
+            let invite_vue = AtomicBool::new(false);
+            let guetteur = crate::invite::Guetteur::lancer(self.provider.clone());
             let surveille = async {
-                tokio::time::sleep(Duration::from_secs(10)).await;
+                let debut = Instant::now();
+                let mut vu = Instant::now();
+                // dès que l'invite est là (journal de l'iPhone, invite.rs) ; sinon, WDA muet après INVITE_CODE
+                while !guetteur.etat().a_taper() && debut.elapsed() < INVITE_CODE {
+                    if vu.elapsed() > Duration::from_secs(1) {
+                        if self.wda.pret(Duration::from_secs(1)).await {
+                            return std::future::pending::<bool>().await;
+                        }
+                        vu = Instant::now();
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
                 if self.wda.pret(Duration::from_secs(1)).await {
                     return std::future::pending::<bool>().await;
+                }
+                journal(&format!("WDA attend après {:.1} s ({:?})", debut.elapsed().as_secs_f32(), guetteur.etat()));
+                // iPhone à bouton avec une empreinte : seul un doigt valide l'invite (empreinte.rs)
+                if self.bouton_home.load(Ordering::Relaxed) && self.invite_touch_id().await.is_some() {
+                    invite_vue.store(true, Ordering::Relaxed);
+                    journal(crate::empreinte::POSE_TON_DOIGT);
+                    self.diffuseur.annoncer(crate::empreinte::POSE_TON_DOIGT, crate::empreinte::ATTENTE_DOIGT.as_millis() as u32);
+                    let pose = Instant::now();
+                    while pose.elapsed() < crate::empreinte::ATTENTE_DOIGT {
+                        if self.wda.pret(Duration::from_secs(1)).await {
+                            return std::future::pending::<bool>().await;
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    self.touch_id.store(true, Ordering::Relaxed);
+                    return false;
                 }
                 agi.store(true, Ordering::Relaxed);
                 if self.doigt().is_none()
                     && let Err(e) = self.refaire_doigt().await
                 {
                     journal(&format!("doigt HID : {e:#}"));
-                }
-                if self.bouton_home.load(Ordering::Relaxed) && self.invite_touch_id().await.is_some() {
-                    self.touch_id.store(true, Ordering::Relaxed);
-                    return false;
                 }
                 self.code_au_depart.store(true, Ordering::Relaxed);
                 let code = code_iphone();
@@ -876,10 +904,19 @@ impl Session {
                     if let Err(e) = d.envoyer(Ordre::Code(code)) {
                         journal(&format!("code : {e:#}"));
                     }
-                    for _ in 0..15 {
-                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    let mut retape = false;
+                    let tape = Instant::now();
+                    while tape.elapsed() < Duration::from_secs(18) {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
                         if self.wda.pret(Duration::from_secs(1)).await {
                             return std::future::pending::<bool>().await;
+                        }
+                        // l'invite est peut-être venue après la première frappe, tombée à côté
+                        if !retape && tape.elapsed() > Duration::from_secs(10) {
+                            retape = true;
+                            journal("WDA toujours muet : code retapé");
+                            *self.dernier_code.lock().unwrap() = Some(Instant::now());
+                            let _ = d.envoyer(Ordre::Code(code_iphone()));
                         }
                     }
                 }
@@ -911,7 +948,9 @@ impl Session {
                     }
                 }
             };
-            if r.is_err() && self.touch_id.load(Ordering::Relaxed) {
+            // « Annuler » touché à la main : le gardien s'arrête, l'invite a bien été vue
+            if r.is_err() && (self.touch_id.load(Ordering::Relaxed) || invite_vue.load(Ordering::Relaxed)) {
+                self.touch_id.store(true, Ordering::Relaxed);
                 self.fermer_invites_touch_id().await;
                 bail!(crate::empreinte::MESSAGE_TOUCH_ID);
             }
@@ -946,7 +985,7 @@ impl Session {
 
     /// WDA d'abord fermé (sinon il redemande), puis toutes les invites Touch ID empilées, une par une.
     async fn fermer_invites_touch_id(&self) {
-        journal("iOS demande Touch ID pour WDA, le code n'y sert à rien : invite fermée, WDA plus relancé");
+        journal("pas de doigt posé : invite Touch ID fermée, WDA pas relancé");
         crate::garde::arreter(&self.o.udid);
         let Some(d) = self.doigt() else { return };
         self.fermer_wda_par(&d, "il redemanderait Touch ID").await;
@@ -1557,6 +1596,31 @@ impl Session {
         r
     }
 
+    /// L'app ios-scrcpy de l'iPhone suit celle de la ferme, dans tous les modes vidéo (avant, seul un lancement de WDA
+    /// la remplaçait) : vérifiée toutes les 5 min, posée quand personne ne se sert de l'iPhone, un à la fois.
+    async fn garder_app_a_jour(self: Arc<Self>) {
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        let mut rate: Option<Instant> = None;
+        loop {
+            let libre = || {
+                let (regardee, _) = regards(&self.pages_vues.lock().unwrap(), self.diffuseur.spectateurs());
+                let recente = self.derniere_activite.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+                !regardee && !recente && !self.toucher.en_main() && self.occupe.load(Ordering::Relaxed) == 0
+            };
+            if rate.is_none_or(|t| t.elapsed() > Duration::from_secs(3600))
+                && crate::installation::a_mettre_a_jour(&self.o.udid, self.o.ipa_wda.as_deref())
+                && libre()
+                && self.iphone.sur_wifi().await != Some(false)
+                && crate::installation::prendre_verrou_maj()
+            {
+                rate = Some(Instant::now()); // réussie, il n'y aura plus rien à faire ; sinon, nouvel essai dans une heure
+                journal("app ios-scrcpy de l'iPhone pas à jour : remplacée");
+                let _ = self.maj_wda();
+            }
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    }
+
     /// « Mettre à jour WDA » (clic droit) : WDA arrêté, le WDA signé de la ferme installé par-dessus (même s'il
     /// semblait à jour), puis relancé s'il tournait. Lancé à part (installation et relance dépassent la minute que
     /// la ferme accorde à un outil) ; l'avancement passe par le journal et l'image. Refusé, l'ancien WDA reste.
@@ -1588,6 +1652,7 @@ impl Session {
                 if actif {
                     s.relancer_wda().await?;
                 }
+                let _ = std::fs::remove_file(crate::installation::verrou_maj());
                 anyhow::Ok(actif)
             }
             .await;
@@ -2002,6 +2067,9 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         tokio::spawn(s.clone().fermer_wda_orphelin());
     }
     tokio::spawn(s.clone().surveiller());
+    if !o.lecture_seule {
+        tokio::spawn(s.clone().garder_app_a_jour());
+    }
     // ouvert ou non, on ne le sait pas encore : la ferme le verrouillera au repos
     s.toucher.utilise();
     tokio::spawn(crate::toucher::suivre(s.provider.clone(), s.toucher.clone()));

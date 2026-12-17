@@ -1,10 +1,20 @@
 //! L'invite « Enable UI Automation — Utilisez Touch ID pour utiliser XCTest » : iOS la montre au lancement de WDA
 //! sur un iPhone à bouton home qui a une empreinte enregistrée. Elle n'a qu'un bouton, « Annuler » : le code tapé au
-//! clavier HID n'y fait rien (mesuré sur le SE EA201E, iOS 27.2.1, 2026-12-17), et chaque relance de WDA en empile
-//! une de plus. On la reconnaît, on les ferme toutes et on se passe de WDA (la ferme prend la vidéo CoreDevice).
+//! clavier HID n'y fait rien, même avec Réglages › Développement › « Activer l'automatisation de l'IU » allumé
+//! (mesuré sur le SE EA201E, iOS 27.2.1, 2026-12-17), et chaque relance de WDA en empile une de plus. L'empreinte
+//! retirée de l'iPhone, l'invite demande le code, que la session tape (même SE, même jour). On la reconnaît donc, on
+//! laisse le temps de poser le doigt ; sinon on les ferme toutes et on se passe de WDA (la ferme prend la vidéo CoreDevice).
+
+use std::time::Duration;
+
+/// Temps laissé pour poser le doigt.
+pub const ATTENTE_DOIGT: Duration = Duration::from_secs(10);
+
+/// Écrit au journal (la ferme y lit « pose ton doigt ») et affiché sur la page ouverte.
+pub const POSE_TON_DOIGT: &str = "WDA : pose ton doigt sur le bouton de l'iPhone (ou retire son empreinte : le code suffira)";
 
 /// La ferme cherche « Touch ID demandé » dans la fin du journal de la session.
-pub const MESSAGE_TOUCH_ID: &str = "Touch ID demandé par iOS pour lancer WDA (une empreinte est enregistrée sur cet iPhone)";
+pub const MESSAGE_TOUCH_ID: &str = "Touch ID demandé par iOS pour lancer WDA : retire l'empreinte de l'iPhone (Réglages › Touch ID et code), le code sera alors tapé tout seul";
 
 /// L'empreinte rouge dans son rond blanc, en haut à gauche de la fiche : rend le centre du bouton « Annuler »
 /// (fractions de l'écran), ou None si l'invite n'est pas affichée.
@@ -58,6 +68,6 @@ mod essais {
         assert!(annuler(&ecran(130, 526, 20, false)).is_none(), "pastille");
         assert!(annuler(&ecran(400, 526, 67, false)).is_none(), "ailleurs sur l'écran");
         assert!(annuler(b"pas une image").is_none());
-        assert!(MESSAGE_TOUCH_ID.contains("Touch ID demandé"), "cherché tel quel par la ferme");
+        assert!(MESSAGE_TOUCH_ID.contains("Touch ID demandé") && POSE_TON_DOIGT.contains("pose ton doigt"), "cherchés tels quels par la ferme");
     }
 }

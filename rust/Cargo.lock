@@ -6033,7 +6033,7 @@ dependencies = [
 
 [[package]]
 name = "scx"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6055,7 +6055,7 @@ dependencies = [
 
 [[package]]
 name = "scx-app"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6080,7 +6080,7 @@ dependencies = [
 
 [[package]]
 name = "scx-apple"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6105,7 +6105,7 @@ dependencies = [
 
 [[package]]
 name = "scx-device"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6119,12 +6119,13 @@ dependencies = [
 
 [[package]]
 name = "scx-ferme"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "anyhow",
  "chrono",
  "getrandom 0.3.4",
  "libc",
+ "ring",
  "scx-apple",
  "scx-device",
  "scx-signature",
@@ -6134,7 +6135,7 @@ dependencies = [
 
 [[package]]
 name = "scx-iphone"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "block2",
  "libc",
@@ -6148,7 +6149,7 @@ dependencies = [
 
 [[package]]
 name = "scx-session"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "anyhow",
  "axum",
@@ -6172,7 +6173,7 @@ dependencies = [
 
 [[package]]
 name = "scx-signature"
-version = "2.1.44"
+version = "2.1.45"
 dependencies = [
  "anyhow",
  "apple-codesign",
