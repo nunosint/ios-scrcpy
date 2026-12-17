@@ -10,6 +10,7 @@ pub mod coredevice;
 pub mod developpeur;
 pub mod diffusion;
 pub mod doigt;
+pub mod empreinte;
 pub mod garde;
 pub mod h264;
 pub mod hevc;
