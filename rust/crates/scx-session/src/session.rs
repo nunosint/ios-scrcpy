@@ -854,15 +854,16 @@ impl Session {
                 let mut vu = Instant::now();
                 // dès que l'invite est là (journal de l'iPhone, invite.rs) ; sinon, WDA muet après INVITE_CODE
                 while !guetteur.etat().a_taper() && debut.elapsed() < INVITE_CODE {
-                    if vu.elapsed() > Duration::from_secs(1) {
-                        if self.wda.pret(Duration::from_secs(1)).await {
+                    // l'invite attendue : rien d'autre ne la retarde
+                    if !guetteur.etat().attendu() && vu.elapsed() > Duration::from_secs(1) {
+                        if self.wda.pret(Duration::from_millis(500)).await {
                             return std::future::pending::<bool>().await;
                         }
                         vu = Instant::now();
                     }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                if self.wda.pret(Duration::from_secs(1)).await {
+                if self.wda.pret(Duration::from_millis(if guetteur.etat().attendu() { 250 } else { 1000 })).await {
                     return std::future::pending::<bool>().await;
                 }
                 journal(&format!("WDA attend après {:.1} s ({:?})", debut.elapsed().as_secs_f32(), guetteur.etat()));
@@ -893,10 +894,13 @@ impl Session {
                     journal("WDA muet : iOS attend sans doute le code pour XCTest, que la ferme ne connaît pas");
                     return false;
                 }
-                // pas deux codes en 10 s : des codes répétés finiraient par bloquer l'iPhone
-                let reste = self.dernier_code.lock().unwrap().map(|t| Duration::from_secs(10).saturating_sub(t.elapsed()));
+                // Pas deux codes en 10 s : des codes répétés finiraient par bloquer l'iPhone. Mais quand iOS dit attendre
+                // celui-ci, le dernier était celui du déverrouillage : 2 s, le temps qu'il finisse (glissé, code,
+                // Accueil). Louka, déverrouillé puis passé en WDA, attendait 5 s pour rien (2026-12-17).
+                let ecart = Duration::from_secs(if guetteur.etat().attendu() { 2 } else { 10 });
+                let reste = self.dernier_code.lock().unwrap().map(|t| ecart.saturating_sub(t.elapsed()));
                 if let Some(r) = reste.filter(|r| !r.is_zero()) {
-                    tokio::time::sleep(r + Duration::from_millis(200)).await;
+                    tokio::time::sleep(r + Duration::from_millis(100)).await;
                 }
                 if let Some(d) = self.doigt() {
                     journal("WDA muet : code tapé dans l'invite d'XCTest");
@@ -907,16 +911,18 @@ impl Session {
                     let mut retape = false;
                     let tape = Instant::now();
                     while tape.elapsed() < Duration::from_secs(18) {
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        if self.wda.pret(Duration::from_secs(1)).await {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        // l'invite est peut-être venue après la première frappe, tombée à côté : iOS le dit (toujours
+                        // pas d'accord), sinon 10 s. Une seule fois.
+                        let patience = Duration::from_secs(if guetteur.etat().attendu() { 2 } else { 10 });
+                        if self.wda.pret(Duration::from_millis(500)).await {
                             return std::future::pending::<bool>().await;
                         }
-                        // l'invite est peut-être venue après la première frappe, tombée à côté
-                        if !retape && tape.elapsed() > Duration::from_secs(10) {
+                        if !retape && tape.elapsed() > patience {
                             retape = true;
-                            journal("WDA toujours muet : code retapé");
+                            journal("toujours pas d'accord d'iOS : champ effacé, code retapé");
                             *self.dernier_code.lock().unwrap() = Some(Instant::now());
-                            let _ = d.envoyer(Ordre::Code(code_iphone()));
+                            let _ = d.envoyer(Ordre::Code(format!("\u{8}{}", code_iphone())));
                         }
                     }
                 }

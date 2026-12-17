@@ -296,6 +296,19 @@ async fn boucle(
                     let _ = rep.send(Ok(ignores));
                 }
                 Ordre::Code(code) => {
+                    // « \u{8} » devant : un code tapé trop tôt a pu laisser des chiffres dans le champ
+                    let code = match code.strip_prefix('\u{8}') {
+                        Some(reste) => {
+                            for _ in 0..8 {
+                                clavier(&mut hid, &[0x2A]).await?;
+                                pause(20).await;
+                                clavier(&mut hid, &[]).await?;
+                                pause(20).await;
+                            }
+                            reste.to_owned()
+                        }
+                        None => code,
+                    };
                     if code.chars().all(|c| c.is_ascii_digit()) {
                         // pavé numérique : des chiffres quelle que soit la disposition réglée sur l'iPhone
                         for c in code.chars() {

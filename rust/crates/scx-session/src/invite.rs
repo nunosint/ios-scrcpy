@@ -36,11 +36,17 @@ pub fn suivre(avant: Invite, processus: &str, message: &str, maintenant: Instant
 }
 
 impl Invite {
-    /// L'invite est à l'écran : 0,3 s pour qu'elle prenne le clavier ; jamais vue s'ouvrir, 1,2 s après la demande.
+    /// iOS a dit lui-même qu'il attend le code.
+    pub fn attendu(self) -> bool {
+        matches!(self, Invite::Demandee(_) | Invite::Affichee(_))
+    }
+
+    /// L'invite est à l'écran : 0,3 s pour qu'elle prenne le clavier ; jamais vue s'ouvrir (CoreAuthUI ne se montre
+    /// pas sur un iPhone 12 mini), 0,8 s après la demande. Perdu, le code est retapé (session.rs).
     pub fn a_taper(self) -> bool {
         match self {
             Invite::Affichee(t) => t.elapsed() >= Duration::from_millis(300),
-            Invite::Demandee(t) => t.elapsed() >= Duration::from_millis(1200),
+            Invite::Demandee(t) => t.elapsed() >= Duration::from_millis(800),
             _ => false,
         }
     }
@@ -73,7 +79,16 @@ async fn lire(provider: Arc<dyn IdeviceProvider>, etat: Arc<Mutex<Invite>>) {
     while let Ok(l) = flux.next().await {
         let processus = l.filename.rsplit('/').next().unwrap_or_default();
         let mut e = etat.lock().unwrap();
-        *e = suivre(*e, processus, &l.message, Instant::now());
+        let apres = suivre(*e, processus, &l.message, Instant::now());
+        if apres != *e {
+            crate::session::journal(match apres {
+                Invite::PasBesoin => "XCTest : iOS a donné son accord",
+                Invite::Demandee(_) => "XCTest : iOS demande une authentification",
+                Invite::Affichee(_) => "XCTest : invite du code à l'écran",
+                Invite::Rien => "",
+            });
+        }
+        *e = apres;
     }
 }
 
