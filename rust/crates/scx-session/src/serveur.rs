@@ -149,6 +149,26 @@ fn hote_permis(e: &Etat, h: &HeaderMap) -> bool {
     hote_local(hote) || hote_public(hote)
 }
 
+/// Ce qu'on garde d'une demande dans le journal : jamais ce qui est tapé (mots de passe compris), sa longueur seulement.
+fn pour_journal(c: &Value) -> String {
+    let mut c = c.clone();
+    if let Some(o) = c.as_object_mut() {
+        for (cle, v) in o.iter_mut() {
+            if ["texte", "text", "code", "mot_de_passe", "mdp", "password", "jeton", "presse_papiers", "contenu"].contains(&cle.as_str()) {
+                *v = json!(format!("({} car.)", v.as_str().map_or(0, |t| t.chars().count())));
+            }
+        }
+    }
+    c.to_string().chars().take(120).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn journal_sans_texte_tape() {
+    let l = pour_journal(&json!({"texte": "secret", "nom": "verrouiller"}));
+    assert!(!l.contains("secret") && l.contains("(6 car.)") && l.contains("verrouiller"), "{l}");
+}
+
 fn json_rep(code: StatusCode, v: Value) -> Response {
     (code, [(header::CONTENT_TYPE, "application/json; charset=utf-8")], v.to_string()).into_response()
 }
@@ -584,7 +604,7 @@ async fn post(e: &Etat, chemin: &str, c: &Value, role: &str) -> Result<Response>
                     }
                 }
             }
-            journal(&format!("{chemin} {}", c.to_string().chars().take(120).collect::<String>()));
+            journal(&format!("{chemin} {}", pour_journal(&c)));
             let quoi = match chemin {
                 "/geste" => "touchers",
                 "/texte" => "textes",
