@@ -212,6 +212,8 @@ pub struct Session {
     touches_invisibles: AtomicBool,
     /// iPhone à bouton home (Touch ID : SE, 8 et avant) : le code passe par « Utiliser le code »
     bouton_home: AtomicBool,
+    /// iOS a demandé Touch ID pour WDA pendant cette session : on ne le relance plus (empreinte.rs)
+    touch_id: AtomicBool,
     wda_vu: Mutex<(Option<Instant>, bool)>,
     pub derniere_activite: Mutex<Option<Instant>>,
     pub toucher: Arc<crate::toucher::Toucher>,
@@ -451,6 +453,11 @@ impl Session {
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         };
+        self.fermer_wda_par(&doigt, "inutile hors mode wda").await;
+    }
+
+    /// Arrête sur l'iPhone les processus de WDA, par CoreDevice.
+    async fn fermer_wda_par(&self, doigt: &Doigt, pourquoi: &str) {
         let bundles = match &self.o.bundle {
             Some(b) => vec![b.clone()],
             None => self.iphone.runners_wda().await.unwrap_or_default(),
@@ -458,7 +465,7 @@ impl Session {
         for b in bundles {
             let Ok(paquet) = crate::outils::chemin_app(&*self.provider, &b).await else { continue };
             match doigt.fermer_app(&paquet).await {
-                Ok(n) if n > 0 => journal(&format!("WDA fermé sur l'iPhone ({b}) : inutile hors mode wda")),
+                Ok(n) if n > 0 => journal(&format!("WDA fermé sur l'iPhone ({b}) : {pourquoi}")),
                 Ok(_) => {}
                 Err(e) => journal(&format!("fermeture de WDA ({b}) : {e:#}")),
             }
@@ -816,6 +823,9 @@ impl Session {
 
     /// Installe WDA s'il manque, puis le lance (gardien ou runner de la session).
     async fn lancer_wda_une_fois(&self) -> Result<()> {
+        if self.touch_id.load(Ordering::Relaxed) {
+            bail!(crate::empreinte::MESSAGE_TOUCH_ID);
+        }
         crate::installation::verifier_wda_installe(&self.iphone, &*self.provider, self.o.bundle.as_deref(), self.o.ipa_wda.as_deref(), false, |m| {
             journal(m);
             self.diffuseur.annoncer(m, 0);
@@ -844,6 +854,10 @@ impl Session {
                     && let Err(e) = self.refaire_doigt().await
                 {
                     journal(&format!("doigt HID : {e:#}"));
+                }
+                if self.bouton_home.load(Ordering::Relaxed) && self.invite_touch_id().await.is_some() {
+                    self.touch_id.store(true, Ordering::Relaxed);
+                    return false;
                 }
                 self.code_au_depart.store(true, Ordering::Relaxed);
                 let code = code_iphone();
@@ -888,10 +902,19 @@ impl Session {
                 loop {
                     tokio::select! {
                         r = &mut lancement => break r,
-                        ok = &mut surveille, if fait.is_none() => fait = Some(ok),
+                        ok = &mut surveille, if fait.is_none() => {
+                            if self.touch_id.load(Ordering::Relaxed) {
+                                break Err(anyhow!(crate::empreinte::MESSAGE_TOUCH_ID));
+                            }
+                            fait = Some(ok);
+                        }
                     }
                 }
             };
+            if r.is_err() && self.touch_id.load(Ordering::Relaxed) {
+                self.fermer_invites_touch_id().await;
+                bail!(crate::empreinte::MESSAGE_TOUCH_ID);
+            }
             match r {
                 Ok(runner) => {
                     if let Some(runner) = runner {
@@ -913,6 +936,27 @@ impl Session {
             }
         }
         bail!("WDA ({bundle}) n'a pas démarré après le code et le déverrouillage")
+    }
+
+    /// Le bouton « Annuler » de l'invite Touch ID d'XCTest, si elle est à l'écran.
+    async fn invite_touch_id(&self) -> Option<(f64, f64)> {
+        let png = tokio::time::timeout(Duration::from_secs(6), self.ecran.png()).await.ok()?.ok()?;
+        crate::empreinte::annuler(&png)
+    }
+
+    /// WDA d'abord fermé (sinon il redemande), puis toutes les invites Touch ID empilées, une par une.
+    async fn fermer_invites_touch_id(&self) {
+        journal("iOS demande Touch ID pour WDA, le code n'y sert à rien : invite fermée, WDA plus relancé");
+        crate::garde::arreter(&self.o.udid);
+        let Some(d) = self.doigt() else { return };
+        self.fermer_wda_par(&d, "il redemanderait Touch ID").await;
+        for _ in 0..8 {
+            let Some((x, y)) = self.invite_touch_id().await else { return };
+            let _ = d.envoyer(Ordre::Poser(x, y));
+            tokio::time::sleep(Duration::from_millis(70)).await;
+            let _ = d.envoyer(Ordre::Lever(Some((x, y))));
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
     }
 
     /// Lance WDA une fois : par un gardien à part si la session le garde (WDA survit à la session, relance de la
@@ -1869,6 +1913,7 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         dernier_code: Mutex::new(None),
         touches_invisibles: AtomicBool::new(false),
         bouton_home: AtomicBool::new(false),
+        touch_id: AtomicBool::new(false),
         wda_vu: Mutex::new((None, false)),
         derniere_activite: Mutex::new(None),
         toucher: Default::default(),

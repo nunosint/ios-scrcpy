@@ -894,6 +894,23 @@ impl Chef {
         true
     }
 
+    /// Le mode vidéo de cet iPhone dans ferme.json (vide : celui de la machine).
+    async fn ecrire_video(&self, t: &Telephone, mode: &str) -> Result<()> {
+        let _verrou = self.verrou_config.lock().await;
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
+        let ligne = config
+            .get_mut("telephones")
+            .and_then(|l| l.as_array_mut())
+            .and_then(|l| l.iter_mut().find(|l| l.get("udid").and_then(|u| u.as_str()).map(cle_de) == Some(t.cle.clone())))
+            .and_then(|l| l.as_object_mut())
+            .ok_or_else(|| anyhow::anyhow!("absent de ferme.json"))?;
+        if mode.is_empty() { ligne.remove("video"); } else { ligne.insert("video".into(), json!(mode)); }
+        let provisoire = self.reglages.config.with_extension("json.nouveau");
+        std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
+        std::fs::rename(&provisoire, &self.reglages.config)?;
+        Ok(())
+    }
+
     /// Change le mode vidéo d'un téléphone (vide : celui de la ferme), l'écrit dans ferme.json et relance sa
     /// session s'il tournait. Rend une fois la nouvelle session démarrée (ou 25 s au plus).
     async fn regler_video(&self, t: &Telephone, mode: &str) -> Result<bool> {
@@ -907,20 +924,7 @@ impl Chef {
         {
             anyhow::bail!("QuickTime passe par la session Python (V1), pas installée sur cette machine ({manque}) : garde wda ou coredevice");
         }
-        {
-            let _verrou = self.verrou_config.lock().await;
-            let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
-            let ligne = config
-                .get_mut("telephones")
-                .and_then(|l| l.as_array_mut())
-                .and_then(|l| l.iter_mut().find(|l| l.get("udid").and_then(|u| u.as_str()).map(cle_de) == Some(t.cle.clone())))
-                .and_then(|l| l.as_object_mut())
-                .ok_or_else(|| anyhow::anyhow!("absent de ferme.json"))?;
-            if mode.is_empty() { ligne.remove("video"); } else { ligne.insert("video".into(), json!(mode)); }
-            let provisoire = self.reglages.config.with_extension("json.nouveau");
-            std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
-            std::fs::rename(&provisoire, &self.reglages.config)?;
-        }
+        self.ecrire_video(t, mode).await?;
         let moteur_avant = t.moteur(self);
         let avant = t.video_effective(self);
         *t.video.lock().unwrap() = (!mode.is_empty()).then(|| mode.to_owned());
@@ -2268,6 +2272,8 @@ impl Telephone {
         let code = statut.and_then(|s| s.code()).map_or("?".into(), |c| c.to_string());
         let Ok(contenu) = std::fs::read(&self.journal) else { return format!("code {code}") };
         let fin = String::from_utf8_lossy(&contenu[contenu.len().saturating_sub(4000)..]).into_owned();
+        // ce démarrage-ci seulement : le « Caused by: » d'un essai précédent passait devant l'erreur du jour
+        let fin = fin.rsplit_once("\n===== ").map_or(fin.as_str(), |(_, f)| f);
         // erreur anyhow d'une session Rust : « Error: … » puis « Caused by: » et les causes en retrait → la dernière
         // cause (la plus précise) suit le message principal
         let lignes: Vec<&str> = fin.lines().map(str::trim_end).collect();
@@ -2489,6 +2495,16 @@ impl Telephone {
             // CoreDevice sans flux sur cet iPhone : pas une panne, on repart tout de suite sans lui
             if cause.contains("pas de flux vidéo CoreDevice") && !self.sans_flux_coredevice.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 chef.noter(&self.nom(), "pas de flux CoreDevice sur cet iPhone", &format!("session relancée en {}", self.video_effective(chef)));
+                return;
+            }
+            // empreinte enregistrée : iOS veut un vrai doigt à chaque lancement de WDA. CoreDevice s'en passe ; noté dans
+            // ferme.json, sinon l'invite reviendrait à chaque redémarrage de la ferme.
+            if cause.contains("Touch ID demandé") && !self.sans_flux_coredevice.load(SeqCst) && self.video_effective(chef) == "wda" {
+                if let Err(e) = chef.ecrire_video(self, "coredevice").await {
+                    chef.noter(&self.nom(), &format!("vidéo CoreDevice pas notée dans ferme.json : {e:#}"), "");
+                }
+                *self.video.lock().unwrap() = Some("coredevice".into());
+                chef.noter(&self.nom(), "iOS demande Touch ID pour WDA", "session relancée en CoreDevice, sans WDA");
                 return;
             }
             // pas encore appairé avec ce serveur (« Se fier » pas touché, ou touché à l'instant) : pas une panne,
