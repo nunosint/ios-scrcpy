@@ -599,7 +599,7 @@ async fn file_un_demarrage_a_la_fois_dans_l_ordre() {
     let s = sessions(&banc, 3).await;
     std::fs::write(banc.dossier.join("code-propre"), "246810").unwrap();
     let chef = banc.chef(json!({
-        "ecart": 0.3, "verrouiller_au_repos": false, "deverrouiller": false, "options": ["--video", "wda", "--h264"],
+        "ecart": 0.3, "demarrages_ensemble": 1, "verrouiller_au_repos": false, "deverrouiller": false, "options": ["--video", "wda", "--h264"],
         "telephones": [
             {"udid": "A", "nom": "01", "port": s[0].port},
             {"udid": "B", "nom": "02", "port": s[1].port, "video": "captures"},
@@ -861,12 +861,38 @@ async fn panne_au_demarrage_relance_puis_attend() {
     tout_arreter(&chef).await;
 }
 
+/// Par défaut, un iPhone bloqué ne fait attendre personne (hub rebranché, 2026-12-17).
+#[tokio::test]
+async fn demarrages_tous_ensemble() {
+    let banc = Banc::nouveau("ensemble");
+    let s = sessions(&banc, 3).await;
+    banc.mode(s[0].port, "panne-une-fois"); // sa relance ne devient jamais prête
+    let chef = banc.chef(json!({"verrouiller_au_repos": false, "telephones": [
+        {"udid": "A", "nom": "01", "port": s[0].port}, {"udid": "B", "nom": "02", "port": s[1].port}, {"udid": "C", "nom": "03", "port": s[2].port},
+    ]}));
+    let tels: Vec<_> = (0..3).map(|i| tel(&chef, i)).collect();
+    for t in &tels {
+        tokio::spawn(t.clone().boucle(chef.clone()));
+        t.ouvrir();
+    }
+    let mut ensemble = 0;
+    let prets = attendre(Duration::from_secs(10), || {
+        ensemble = ensemble.max(tels.iter().filter(|t| etat_de(t).0 == "démarrage").count());
+        tels[1..].iter().all(|t| etat_de(t).0 == "prêt")
+    }).await;
+    assert!(prets, "B et C prêts pendant que A échoue : {:?}", tels.iter().map(|t| etat_de(t)).collect::<Vec<_>>());
+    assert!(ensemble >= 2, "démarrés en même temps : {ensemble}");
+    let ports: HashSet<u16> = tels.iter().map(|t| t.port()).collect();
+    assert_eq!(ports.len(), 3, "un port chacun");
+    tout_arreter(&chef).await;
+}
+
 #[tokio::test]
 async fn demarrage_demande_passe_devant_une_relance() {
     let banc = Banc::nouveau("priorite");
     let s = sessions(&banc, 2).await;
     banc.mode(s[0].port, "panne-une-fois"); // A : échoue, puis sa relance reste muette (jamais prête)
-    let chef = banc.chef(json!({"ecart": 0.2, "verrouiller_au_repos": false, "telephones": [
+    let chef = banc.chef(json!({"ecart": 0.2, "demarrages_ensemble": 1, "verrouiller_au_repos": false, "telephones": [
         {"udid": "A", "nom": "01", "port": s[0].port}, {"udid": "B", "nom": "02", "port": s[1].port},
     ]}));
     let (a, b) = (tel(&chef, 0), tel(&chef, 1));

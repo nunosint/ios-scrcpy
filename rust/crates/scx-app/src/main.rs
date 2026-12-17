@@ -114,7 +114,7 @@ fn port_libre() -> Result<u16, String> {
 
 fn ssh(hote: &str) -> Command {
     let mut c = poste::cmd("ssh");
-    c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"]);
+    c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]);
     c.arg(hote);
     c.stdin(Stdio::null()).kill_on_drop(true);
     c
@@ -1863,8 +1863,10 @@ async fn direct(etat: tauri::State<'_, Etat>, machine: String, url: String, port
             return Ok(format!("http://127.0.0.1:{local}/?jeton={jeton}&fenetre&integre"));
         }
     }
+    directs.remove(&cle); // mort : le Mac a changé de réseau
+    drop(directs); // les autres écrans s'ouvrent en même temps
     let local = port_libre()?;
-    let tunnel = ssh(&m.hote)
+    let mut tunnel = ssh(&m.hote)
         .args(["-N", "-o", "ExitOnForwardFailure=yes", "-L", &format!("{local}:127.0.0.1:{port}")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1872,8 +1874,11 @@ async fn direct(etat: tauri::State<'_, Etat>, machine: String, url: String, port
         .map_err(|e| format!("tunnel SSH impossible : {e}"))?;
     for _ in 0..40 {
         if tokio::net::TcpStream::connect(("127.0.0.1", local)).await.is_ok() {
-            directs.insert(cle, (local, tunnel));
+            etat.directs.lock().await.insert(cle, (local, tunnel));
             return Ok(format!("http://127.0.0.1:{local}/?jeton={jeton}&fenetre&integre"));
+        }
+        if !matches!(tunnel.try_wait(), Ok(None)) {
+            break; // ssh a abandonné
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }

@@ -3727,6 +3727,27 @@ async function ouvrirDirect(t = trouverTel(etat.machine, etat.tel)) {
   rendre();
   if (etat.directs[cle] && etat.vue === "tel") etatEcran("Connexion à l'écran…", null);
 }
+// Mac passé d'un réseau à l'autre (partage 4G) : les tunnels SSH des écrans meurent, et l'écran restait sur « Connexion
+// à l'écran… » sur l'ancienne adresse (2026-12-17). Redemandé toutes les 3 s : même adresse si le tunnel vit encore.
+let directsVerifies = false;
+if (!WEB) setInterval(async () => {
+  if (document.hidden || directsVerifies) return;
+  directsVerifies = true;
+  let change = false;
+  try {
+    await Promise.all(Object.keys(etat.directs).map(async (cle) => {
+      const i = cle.indexOf("/"), t = trouverTel(cle.slice(0, i), cle.slice(i + 1));
+      if (!t || t.etat !== "prêt" || !t.url || etat.directEnCours[cle] || !etat.directs[cle]) return;
+      etat.directEnCours[cle] = true;
+      try {
+        const url = (await invoke("direct", { machine: t.machine, url: t.url, port: t.port || null })) + "&s=" + (t.pid || "");
+        if (url !== etat.directs[cle]) { etat.directs[cle] = url; etat.sourcesDirect[cle] = t.url + "#" + (t.pid || ""); change = true; trace("direct rouvert " + cle); }
+      } catch (_) {} // réseau coupé : nouvel essai au prochain passage
+      etat.directEnCours[cle] = false;
+    }));
+  } finally { directsVerifies = false; }
+  if (change) rendre();
+}, 3000);
 const vignettesEnCours = {};
 function relireApres(machine, nom) {
   for (const ms of [700, 1800, 3500]) setTimeout(() => lireVignette(machine, nom), ms);

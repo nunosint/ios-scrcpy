@@ -98,7 +98,14 @@ pub struct Chef {
     pub(crate) relance_decharge: Mutex<(bool, f64)>,
     ecart: Duration,
     /// Une seule place pour démarrer ; la valeur est l'heure où elle a été libérée.
-    file: tokio::sync::Mutex<Option<Instant>>,
+    /// Démarrages en même temps (« demarrages_ensemble » de ferme.json). Tous par défaut depuis la 2.1.45 : un par un,
+    /// chaque iPhone qu'iOS refuse faisait attendre les autres (hub rebranché, 22 iPhones, 2026-12-17).
+    ensemble: usize,
+    places: tokio::sync::Semaphore,
+    /// fin du dernier démarrage : l'écart n'est gardé que pour « un à la fois »
+    liberee: Mutex<Option<Instant>>,
+    /// port choisi un iPhone à la fois, sinon deux prendraient le même port libre
+    choix_port: Mutex<()>,
     en_file: Mutex<Vec<String>>,
     evenements: Mutex<VecDeque<Value>>,
     /// Les iPhones vus par usbmuxd (clés sans tirets), None si usbmuxd ne répond pas.
@@ -472,6 +479,10 @@ impl Chef {
                     .then(|| format!("http://{hote_public}:{}/app/", reglages.port_api)),
             }
         });
+        let ensemble = match nombre("demarrages_ensemble", 0.0) as usize {
+            0 => tokio::sync::Semaphore::MAX_PERMITS, // tous à la fois
+            n => n,
+        };
         let chef = Arc::new(Chef {
             journal_ferme: dossier_journaux.join("ferme.log"),
             fichier_jetons,
@@ -505,7 +516,10 @@ impl Chef {
             )),
             ecart: Duration::from_secs_f64(nombre("ecart", 2.0)),
             prioritaires: Default::default(),
-            file: tokio::sync::Mutex::new(None),
+            ensemble,
+            places: tokio::sync::Semaphore::new(ensemble),
+            liberee: Mutex::new(None),
+            choix_port: Mutex::new(()),
             en_file: Mutex::new(Vec::new()),
             evenements: Mutex::new(VecDeque::new()),
             branches: Mutex::new(None),
@@ -971,7 +985,7 @@ impl Chef {
     }
 
     /// Même mode vidéo pour tous les téléphones de la machine : ferme.json écrit une fois, sessions arrêtées
-    /// ensemble puis relancées (prioritaires, une à la fois comme toujours).
+    /// ensemble puis relancées (prioritaires).
     async fn regler_video_tous(&self, mode: &str) -> Result<usize> {
         let mode = mode.trim();
         if !mode.is_empty() && !MODES_VIDEO.contains(&mode) {
@@ -1271,7 +1285,7 @@ impl Chef {
         }
         let nombre = self.telephones.lock().unwrap().len();
         println!(
-            "Ferme : {nombre} iPhone(s), démarrés un à la fois. API : http://{}:{}/api/ferme?jeton=…",
+            "Ferme : {nombre} iPhone(s). API : http://{}:{}/api/ferme?jeton=…",
             if self.reglages.ecoute_api == "0.0.0.0" { "127.0.0.1" } else { &self.reglages.ecoute_api },
             self.reglages.port_api
         );
@@ -2170,6 +2184,7 @@ impl Telephone {
         // tenu par une session ios-scrcpy qui connaît notre jeton (la nôtre, restée en vie) : on ne s'en écarte pas
         let a_nous = !voulu_libre
             && http::appel_session(self.port_voulu, &self.jeton, "/sante", None, Duration::from_secs(2)).await.is_ok();
+        let _choix = chef.choix_port.lock().unwrap();
         let avant = self.port();
         let port = if voulu_libre || a_nous {
             self.port_voulu
@@ -2405,22 +2420,22 @@ impl Telephone {
         if prioritaire {
             // Une relance après panne qui démarre en ce moment abandonne : la demande de la personne passe.
             chef.prioritaires.fetch_add(1, SeqCst);
-            for autre in chef.telephones.lock().unwrap().iter() {
+            for autre in chef.telephones.lock().unwrap().iter().filter(|_| chef.places.available_permits() == 0) {
                 if autre.cle != self.cle && autre.en_relance.load(SeqCst) {
                     autre.ceder.store(true, SeqCst);
                 }
             }
         } else if relance {
-            while chef.prioritaires.load(SeqCst) > 0 && self.voulu() && !chef.arrete() {
+            while chef.places.available_permits() == 0 && chef.prioritaires.load(SeqCst) > 0 && self.voulu() && !chef.arrete() {
                 self.regler("en panne", "laisse passer un démarrage demandé");
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
         }
-        self.regler("en file", "attend son tour (un démarrage à la fois)");
+        self.regler("en file", "attend son tour");
         chef.en_file.lock().unwrap().push(self.nom());
         let place = loop {
             tokio::select! {
-                garde = chef.file.lock() => break Some(garde),
+                garde = chef.places.acquire() => break garde.ok(),
                 _ = self.reveil.notified() => {
                     if !self.voulu() || chef.arrete() { break None; }
                 }
@@ -2430,10 +2445,11 @@ impl Telephone {
         if prioritaire {
             chef.prioritaires.fetch_sub(1, SeqCst);
         }
-        let Some(mut place) = place else { return };
+        let Some(place) = place else { return };
         self.en_relance.store(relance, SeqCst);
         self.ceder.store(false, SeqCst);
-        if let Some(liberee) = (*place).filter(|_| !prioritaire) {
+        let liberee = *chef.liberee.lock().unwrap();
+        if let Some(liberee) = liberee.filter(|_| !prioritaire && chef.ensemble == 1) {
             let reste = (liberee + chef.ecart).saturating_duration_since(Instant::now());
             tokio::time::sleep(reste).await;
         }
@@ -2451,7 +2467,7 @@ impl Telephone {
         if let Some(port) = self.port_tunnel(chef)
             && let Err(e) = tunnel::assurer(chef, port).await
         {
-            *place = Some(Instant::now());
+            *chef.liberee.lock().unwrap() = Some(Instant::now());
             drop(place);
             self.echec(chef, &format!("{e:#}"));
             return;
@@ -2459,7 +2475,7 @@ impl Telephone {
         let mut enfant = match self.lancer(chef) {
             Ok(e) => e,
             Err(e) => {
-                *place = Some(Instant::now());
+                *chef.liberee.lock().unwrap() = Some(Instant::now());
                 drop(place);
                 self.echec(chef, &format!("{e:#}"));
                 return;
@@ -2483,7 +2499,7 @@ impl Telephone {
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
         }
-        *place = Some(Instant::now());
+        *chef.liberee.lock().unwrap() = Some(Instant::now());
         drop(place);
         self.en_relance.store(false, SeqCst);
         if !pret && self.ceder.swap(false, SeqCst) {
