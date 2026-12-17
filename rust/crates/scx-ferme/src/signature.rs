@@ -172,6 +172,7 @@ pub(crate) fn inscrire_tot(chef: &Arc<Chef>, nom: &str, udid: &str, cle: &str) {
 pub async fn boucle(chef: Arc<Chef>) {
     while !chef.arrete() {
         tokio::time::sleep(RONDE).await;
+        crate::livree::verifier(&chef).await;
         examiner(&chef).await;
     }
 }

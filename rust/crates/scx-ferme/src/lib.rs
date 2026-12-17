@@ -12,6 +12,7 @@ mod proxy4g;
 mod adoption;
 mod site;
 mod https;
+mod livree;
 mod mesures;
 mod signature;
 mod tunnel;
@@ -927,7 +928,7 @@ impl Chef {
         self.ecrire_video(t, mode).await?;
         let moteur_avant = t.moteur(self);
         let avant = t.video_effective(self);
-        *t.video.lock().unwrap() = (!mode.is_empty()).then(|| mode.to_owned());
+        let regle_avant = std::mem::replace(&mut *t.video.lock().unwrap(), (!mode.is_empty()).then(|| mode.to_owned()));
         let effectif = if mode.is_empty() { self.video_defaut() } else { mode.to_owned() };
         self.noter(&t.nom(), &format!("vidéo : {effectif}"), "");
         // Session Rust qui tourne et reste Rust : la vidéo bascule à chaud, sans couper la session (ni verrouiller
@@ -940,6 +941,14 @@ impl Chef {
                 Ok((200, _)) => {
                     self.noter(&t.nom(), &format!("vidéo basculée à chaud : {avant} → {effectif}"), "");
                     return Ok(true);
+                }
+                // personne n'a posé le doigt : la session continue comme avant, la relancer ne ferait que redemander
+                Ok((_, v)) if v["erreur"].as_str().is_some_and(|e| e.contains("Touch ID demandé")) => {
+                    self.ecrire_video(t, regle_avant.as_deref().unwrap_or("")).await?;
+                    *t.video.lock().unwrap() = regle_avant;
+                    *t.video_lancee.lock().unwrap() = lancee_avant;
+                    self.noter(&t.nom(), "pas de doigt posé pour WDA", &format!("reste en {avant}"));
+                    anyhow::bail!("{}", v["erreur"].as_str().unwrap_or_default());
                 }
                 Ok((code, v)) => self.noter(&t.nom(), &format!("bascule à chaud refusée ({code} : {}) : relance de la session", v["erreur"].as_str().unwrap_or("?")), ""),
                 Err(e) => self.noter(&t.nom(), &format!("bascule à chaud sans réponse ({e:#}) : relance de la session"), ""),
@@ -1238,6 +1247,7 @@ impl Chef {
         // sa session au démarrage de la ferme (état USB encore inconnu).
         self.lire_usb().await;
         tokio::spawn(self.clone().suivre_usb());
+        livree::verifier(&self).await;
         // Avant tout démarrage : les iPhones absents du profil de WDA attendent Apple au lieu d'échouer.
         signature::examiner(&self).await;
         tokio::spawn(signature::boucle(self.clone()));
@@ -1828,7 +1838,9 @@ impl Telephone {
         let Ok(contenu) = std::fs::read(&self.journal) else { return (1, "lance la session") };
         let fin = String::from_utf8_lossy(&contenu[contenu.len().saturating_sub(6000)..]).into_owned();
         let session = fin.rsplit("===== ").next().unwrap_or("");
-        if session.contains("Ouvert au réseau") {
+        if session.contains("pose ton doigt") && !session.contains("doigt HID prêt") {
+            (3, "pose ton doigt sur le bouton de l'iPhone, ou retire son empreinte")
+        } else if session.contains("Ouvert au réseau") {
             (4, "attend la première image")
         } else if session.contains("iPhone : vidéo") {
             (4, "ouvre l'image de l'écran")
