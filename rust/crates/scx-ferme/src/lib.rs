@@ -221,6 +221,8 @@ struct Etat {
     verrouille_a: Option<Instant>,
     verrous_rates: u32,
     lance_a: Instant,
+    /// Revenu sur l'USB après une vraie absence : quelqu'un vient de le brancher
+    branche_a: Option<Instant>,
     panne: String,
     /// Quelqu'un regarde l'écran (page de la session ouverte)
     regardee: bool,
@@ -236,6 +238,7 @@ impl Etat {
             self.niveau_clignote = 0;
             self.rapides.clear();
             self.attendre_jusqua = None;
+            self.branche_a = Some(Instant::now());
         }
     }
 
@@ -624,6 +627,7 @@ impl Chef {
                 verrouille_a: None,
                 verrous_rates: 0,
                 lance_a: maintenant,
+                branche_a: None,
                 panne: String::new(),
                 regardee: false,
                 etape: 0,
@@ -2107,6 +2111,8 @@ impl Telephone {
                 }
                 e.dernier_usage = e.dernier_usage.max(contact);
             }
+            // branché à l'instant puis reposé : 15 s après le dernier toucher, pas une minute (Timothey, 2026-12-20)
+            let repos = if e.branche_a.is_some_and(|b| e.dernier_usage < b + BRANCHEMENT) { repos.min(REPOS_BRANCHE) } else { repos };
             if garder || repos.is_zero() || !(e.deverrouille || e.a_verrouiller) || maintenant.saturating_duration_since(e.dernier_usage) < repos {
                 return;
             }
@@ -2714,6 +2720,8 @@ impl Telephone {
 const MAIN: Duration = Duration::from_secs(300);
 /// Un contact sur l'écran aussi près du lancement de la session : la personne branche l'iPhone, elle ne s'en sert pas.
 const BRANCHEMENT: Duration = Duration::from_secs(120);
+/// Écran éteint ce temps après le dernier toucher d'un iPhone qu'on vient de brancher.
+const REPOS_BRANCHE: Duration = Duration::from_secs(15);
 
 /// Essais de verrouillage au repos avant d'abandonner jusqu'au prochain usage (écran qui ne s'éteint jamais).
 const VERROUS_RATES_MAX: u32 = 5;

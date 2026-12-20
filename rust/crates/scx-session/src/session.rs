@@ -850,6 +850,9 @@ impl Session {
             journal(&format!("lancement de WDA : {bundle}"));
             let agi = AtomicBool::new(false);
             let invite_vue = AtomicBool::new(false);
+            // lancement fini en erreur : plus rien n'attend le code, on relance tout de suite (Louka a attendu 25 s,
+            // code retapé trois fois dans le vide, 2026-12-20)
+            let echoue = AtomicBool::new(false);
             let guetteur = crate::invite::Guetteur::lancer(self.provider.clone());
             let surveille = async {
                 let debut = Instant::now();
@@ -906,7 +909,7 @@ impl Session {
                 if let Some(r) = reste.filter(|r| !r.is_zero()) {
                     tokio::time::sleep(r + Duration::from_millis(100)).await;
                 }
-                if let Some(d) = self.doigt() {
+                if let Some(d) = self.doigt().filter(|_| !echoue.load(Ordering::Relaxed)) {
                     journal("WDA muet : code tapé dans l'invite d'XCTest");
                     *self.dernier_code.lock().unwrap() = Some(Instant::now());
                     if let Err(e) = d.envoyer(Ordre::Code(code)) {
@@ -914,13 +917,16 @@ impl Session {
                     }
                     let (mut retape, mut retapes_invite) = (false, 0);
                     let mut tape = Instant::now();
-                    while tape.elapsed() < Duration::from_secs(18) {
+                    while tape.elapsed() < Duration::from_secs(18) && !echoue.load(Ordering::Relaxed) {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         // l'invite est peut-être venue après la première frappe, tombée à côté : iOS le dit (toujours
                         // pas d'accord), sinon 10 s. Une fois à l'aveugle, trois quand iOS dit l'attendre toujours ;
                         // jamais après son accord (WDA finit de s'ouvrir).
                         if self.wda.pret(Duration::from_millis(500)).await {
                             return std::future::pending::<bool>().await;
+                        }
+                        if echoue.load(Ordering::Relaxed) {
+                            break;
                         }
                         let etat = guetteur.etat();
                         let encore = if etat.attendu() {
@@ -979,6 +985,7 @@ impl Session {
                     return Ok(());
                 }
                 Err(e) if agi.load(Ordering::Relaxed) && tentative < 1 => {
+                    echoue.store(true, Ordering::Relaxed);
                     journal(&format!("lancement de WDA interrompu ({e:#})"));
                     let ok = match fait {
                         Some(ok) => ok,
