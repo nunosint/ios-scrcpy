@@ -1236,7 +1236,7 @@ impl Chef {
                 }
                 _ => None,
             };
-            *self.branches.lock().unwrap() = vus;
+            retenir_liste(&mut self.branches.lock().unwrap(), vus);
         }
     }
 
@@ -2772,6 +2772,14 @@ pub(crate) fn attend_le_code(cause: &str) -> bool {
 pub(crate) fn pas_appaire(cause: &str) -> bool {
     let c = cause.to_lowercase();
     c.contains("pairrecorddata") || c.contains("pair record") || c.contains("invalidhostid")
+}
+
+/// Le service USB qui ne répond pas un instant n'apprend rien : la dernière liste connue reste. Oubliée, la ferme
+/// lançait tous ses iPhones, même débranchés (17 à la fois, 2026-12-20).
+pub(crate) fn retenir_liste(connue: &mut Option<HashSet<String>>, vue: Option<HashSet<String>>) {
+    if vue.is_some() {
+        *connue = vue;
+    }
 }
 
 /// Le Wi-Fi de la config tel que l'API le montre : nom, et si un mot de passe est gardé (jamais lui). Null sans Wi-Fi.

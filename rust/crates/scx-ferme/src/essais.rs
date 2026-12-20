@@ -483,6 +483,16 @@ fn ouvrir_remet_les_relances_a_zero() {
 }
 
 #[test]
+fn liste_usb_muette_ne_lance_personne() {
+    let mut liste = None;
+    crate::retenir_liste(&mut liste, Some(HashSet::from(["A".to_owned()])));
+    crate::retenir_liste(&mut liste, None);
+    assert_eq!(liste, Some(HashSet::from(["A".to_owned()])), "pas de réponse : B reste débranché");
+    crate::retenir_liste(&mut liste, Some(HashSet::new()));
+    assert_eq!(liste, Some(HashSet::new()), "réponse vide : tous débranchés");
+}
+
+#[test]
 fn rebranche_repart_sans_attendre() {
     let banc = Banc::nouveau("rebranche-zero");
     let chef = banc.chef(json!({"telephones": [{"udid": "A"}]}));
