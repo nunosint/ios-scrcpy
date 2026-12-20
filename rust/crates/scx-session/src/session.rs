@@ -161,6 +161,8 @@ pub(crate) fn chemin_maison(c: &str) -> PathBuf {
 /// Réglages › Général › VPN et gestion de l'appareil (profils), ouvert par URL
 /// Sans nouvelle du journal de l'iPhone : WDA répond d'ordinaire en 1 à 6 s, le code est tapé passé ce délai.
 const INVITE_CODE: Duration = Duration::from_secs(8);
+/// Le même délai quand le journal de l'iPhone se lit : il dira lui-même quand iOS demande le code (invite.rs).
+const INVITE_JOURNAL: Duration = Duration::from_secs(25);
 const PROFILS: &str = "prefs:root=General&path=ManagedConfigurationList";
 /// Réglages › Développement (« Activer l'automatisation de l'IU »)
 
@@ -853,7 +855,9 @@ impl Session {
                 let debut = Instant::now();
                 let mut vu = Instant::now();
                 // dès que l'invite est là (journal de l'iPhone, invite.rs) ; sinon, WDA muet après INVITE_CODE
-                while !guetteur.etat().a_taper() && debut.elapsed() < INVITE_CODE {
+                // (un iPhone branché à l'instant ne demande le code que 12 à 18 s après le lancement : tapé avant, il
+                // tombe à côté, Timothey 2026-12-20)
+                while !guetteur.etat().a_taper() && debut.elapsed() < if guetteur.lit() { INVITE_JOURNAL } else { INVITE_CODE } {
                     // l'invite attendue : rien d'autre ne la retarde
                     if !guetteur.etat().attendu() && vu.elapsed() > Duration::from_secs(1) {
                         if self.wda.pret(Duration::from_millis(500)).await {
@@ -908,24 +912,24 @@ impl Session {
                     if let Err(e) = d.envoyer(Ordre::Code(code)) {
                         journal(&format!("code : {e:#}"));
                     }
-                    let (mut retape, mut retape_invite) = (false, false);
+                    let (mut retape, mut retapes_invite) = (false, 0);
                     let mut tape = Instant::now();
                     while tape.elapsed() < Duration::from_secs(18) {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         // l'invite est peut-être venue après la première frappe, tombée à côté : iOS le dit (toujours
-                        // pas d'accord), sinon 10 s. Une fois à l'aveugle, une fois quand iOS dit attendre le code : il
-                        // ne le demande parfois que 18 s après le lancement (Mathys, 2026-12-20).
+                        // pas d'accord), sinon 10 s. Une fois à l'aveugle, trois quand iOS dit l'attendre toujours ;
+                        // jamais après son accord (WDA finit de s'ouvrir).
                         if self.wda.pret(Duration::from_millis(500)).await {
                             return std::future::pending::<bool>().await;
                         }
                         let etat = guetteur.etat();
                         let encore = if etat.attendu() {
-                            !retape_invite && etat.a_taper() && tape.elapsed() > Duration::from_secs(2)
+                            retapes_invite < 3 && etat.a_taper() && tape.elapsed() > Duration::from_millis(2500)
                         } else {
-                            !retape && tape.elapsed() > Duration::from_secs(10)
+                            !retape && etat == crate::invite::Invite::Rien && tape.elapsed() > Duration::from_secs(10)
                         };
                         if encore {
-                            if etat.attendu() { retape_invite = true } else { retape = true }
+                            if etat.attendu() { retapes_invite += 1 } else { retape = true }
                             tape = Instant::now();
                             journal("toujours pas d'accord d'iOS : champ effacé, code retapé");
                             *self.dernier_code.lock().unwrap() = Some(Instant::now());

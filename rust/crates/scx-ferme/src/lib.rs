@@ -2096,10 +2096,16 @@ impl Telephone {
                 e.verrous_rates = 0;
             }
             // tenu en main (contact sur l'écran physique, vu par la session) : on peut lire sans toucher, plus de marge
-            if s.get("main").and_then(|v| v.as_u64()).is_some_and(|m| m < MAIN.as_secs()) {
+            if let Some(m) = s.get("main").and_then(|v| v.as_u64()).filter(|m| *m < MAIN.as_secs()) {
                 e.a_verrouiller = true;
                 e.verrous_rates = 0;
-                return;
+                // touché en le branchant (code, « Se fier ») : pas tenu en main, il s'éteint au repos comme les autres
+                // (Mathys, branché, déverrouillé et reposé, restait allumé 5 min, 2026-12-20)
+                let contact = maintenant.checked_sub(Duration::from_secs(m)).unwrap_or(maintenant);
+                if contact > e.lance_a + BRANCHEMENT {
+                    return;
+                }
+                e.dernier_usage = e.dernier_usage.max(contact);
             }
             if garder || repos.is_zero() || !(e.deverrouille || e.a_verrouiller) || maintenant.saturating_duration_since(e.dernier_usage) < repos {
                 return;
@@ -2706,6 +2712,8 @@ impl Telephone {
 
 /// Utilisé à la main : pas de verrouillage au repos avant ce temps sans toucher l'écran.
 const MAIN: Duration = Duration::from_secs(300);
+/// Un contact sur l'écran aussi près du lancement de la session : la personne branche l'iPhone, elle ne s'en sert pas.
+const BRANCHEMENT: Duration = Duration::from_secs(120);
 
 /// Essais de verrouillage au repos avant d'abandonner jusqu'au prochain usage (écran qui ne s'éteint jamais).
 const VERROUS_RATES_MAX: u32 = 5;

@@ -1065,6 +1065,7 @@ async fn repos_iphone_tenu_en_main() {
     let banc = Banc::nouveau("repos-main");
     let (chef, t, s) = chef_ecran(&banc).await;
     let usage = |secondes| t.etat.lock().unwrap().dernier_usage = il_y_a(secondes);
+    t.etat.lock().unwrap().lance_a = il_y_a(3000);
     usage(600);
     t.suivre_usage(&chef, &json!({"inactif": 600, "main": 3})).await;
     t.suivre_usage(&chef, &json!({"inactif": 840, "main": 240})).await;
@@ -1075,6 +1076,23 @@ async fn repos_iphone_tenu_en_main() {
     t.suivre_usage(&chef, &json!({"main": 2})).await;
     assert!(t.etat.lock().unwrap().a_verrouiller);
     assert_eq!(s.boutons().len(), 1);
+}
+
+/// Touché seulement pendant qu'on le branche : éteint au repos comme les autres, pas 5 min plus tard.
+#[tokio::test]
+async fn repos_iphone_touche_au_branchement() {
+    let banc = Banc::nouveau("repos-branche");
+    let (chef, t, s) = chef_ecran(&banc).await;
+    {
+        let mut e = t.etat.lock().unwrap();
+        e.lance_a = il_y_a(100);
+        e.dernier_usage = il_y_a(90);
+    }
+    t.suivre_usage(&chef, &json!({"main": 30})).await;
+    assert!(s.boutons().is_empty(), "touché il y a 30 s : encore un peu");
+    t.etat.lock().unwrap().dernier_usage = il_y_a(90);
+    t.suivre_usage(&chef, &json!({"main": 70})).await;
+    assert_eq!(s.boutons(), [VERROUILLER]);
 }
 
 /// Écran resté allumé (la session répond une erreur) : réessayé après le même délai, puis abandonné.
