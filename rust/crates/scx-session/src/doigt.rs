@@ -41,6 +41,8 @@ pub enum Ordre {
     Code(String),
     Bouton(String, Reponse<()>),
     App(String, Reponse<()>),
+    /// ouvre l'app sans attendre la réponse : verrouillé, iOS affiche son invite et ne répond qu'après
+    AppEnFond(String),
     /// (bundle, url) : l'app ouvre l'URL (payloadURL de CoreDevice, comme devicectl --payload-url)
     Url(String, String, Reponse<()>),
     /// renvoie le nombre de processus arrêtés
@@ -351,6 +353,14 @@ async fn boucle(
                     }
                     let _ = rep.send(r.map_err(|e| anyhow!("{e}")));
                 }
+                Ordre::AppEnFond(bundle) => match connecter_apps(&mut s.t).await {
+                    Ok(mut apps) => {
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(Duration::from_secs(15), apps.launch_application(bundle, &[], false, false, None, None, None)).await;
+                        });
+                    }
+                    Err(e) => eprintln!("[doigt] ouverture de {bundle} : {e}"),
+                },
                 Ordre::Url(bundle, url, rep) => {
                     let r = async {
                         if s.apps.is_none() {
