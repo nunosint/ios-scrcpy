@@ -45,6 +45,9 @@ const ATTENTES: [u64; 4] = [0, 15, 30, 60];
 const STABLE: Duration = Duration::from_secs(180);
 /// s : arrêt demandé poliment, puis le groupe est tué
 const ARRET_MAX: Duration = Duration::from_secs(15);
+/// Début de la ligne écrite par la session qui attend le code (scx-session, developpeur.rs `ATTEND_CODE`).
+const ATTEND_CODE: &str = "attend le code tapé à la main";
+const DEVERROUILLE_LE: &str = "déverrouille-le une fois avec le code : il repart aussitôt";
 
 /// Où trouver les programmes de la ferme. `python` et `script` ne servent qu'aux sessions Python (V1).
 pub struct Reglages {
@@ -1852,7 +1855,9 @@ impl Telephone {
         let Ok(contenu) = std::fs::read(&self.journal) else { return (1, "lance la session") };
         let fin = String::from_utf8_lossy(&contenu[contenu.len().saturating_sub(6000)..]).into_owned();
         let session = fin.rsplit("===== ").next().unwrap_or("");
-        if session.contains("pose ton doigt") && !session.contains("doigt HID prêt") {
+        if session.contains(ATTEND_CODE) && !session.contains("code tapé, iOS accepte") {
+            (1, DEVERROUILLE_LE)
+        } else if session.contains("pose ton doigt") && !session.contains("doigt HID prêt") {
             (3, "pose ton doigt sur le bouton de l'iPhone, ou retire son empreinte")
         } else if session.contains("Ouvert au réseau") {
             (4, "attend la première image")
@@ -2481,8 +2486,9 @@ impl Telephone {
                 return;
             }
         };
-        let debut = Instant::now();
+        let mut debut = Instant::now();
         let mut pret = false;
+        let mut place = Some(place);
         while debut.elapsed() < PRET_MAX && self.voulu() && !chef.arrete() && !self.ceder.load(SeqCst) {
             if enfant.try_wait().ok().flatten().is_some() {
                 break;
@@ -2492,7 +2498,15 @@ impl Telephone {
                 break;
             }
             let (n, texte) = self.etape_demarrage();
-            {
+            if texte == DEVERROUILLE_LE {
+                // il attend une personne : ni le temps de démarrage ni la place d'un autre ne comptent
+                debut = Instant::now();
+                place = None;
+                self.regler("recherche", texte);
+            } else {
+                if self.etat.lock().unwrap().etat != "démarrage" {
+                    self.regler("démarrage", "");
+                }
                 let mut e = self.etat.lock().unwrap();
                 e.etape = n;
                 e.message = texte.into();
@@ -2540,6 +2554,12 @@ impl Telephone {
             if pas_appaire(&cause) {
                 self.regler("recherche", "touche « Se fier » sur l'iPhone (déverrouille-le d'abord), puis tape le code");
                 self.pause(Duration::from_secs(3)).await;
+                return;
+            }
+            // iOS attend le code : pas une panne non plus, jamais une minute d'attente pour un iPhone déjà déverrouillé
+            if attend_le_code(&cause) {
+                self.regler("recherche", DEVERROUILLE_LE);
+                self.pause(Duration::from_secs(1)).await;
                 return;
             }
             self.echec(chef, &cause);
@@ -2710,6 +2730,11 @@ pub fn verifier(reglages: &Reglages) -> Result<()> {
 }
 
 pub use chemin_maison as chemin;
+
+/// iOS refuse tout sur l'USB tant qu'une personne n'a pas tapé le code (scx-session, `MESSAGE_BFU` et rouvrir.rs).
+pub(crate) fn attend_le_code(cause: &str) -> bool {
+    cause.contains("déverrouille-le une fois à la main")
+}
 
 /// L'iPhone n'est pas (encore) appairé avec ce serveur : usbmuxd n'a pas son dossier d'appairage.
 pub(crate) fn pas_appaire(cause: &str) -> bool {
