@@ -514,6 +514,45 @@ impl Session {
         Ok(())
     }
 
+    /// iPhone à bouton : avec une empreinte enregistrée, le bouton Accueil simulé allume l'écran sans jamais ouvrir
+    /// l'invite, et le code tapé ensuite se perd (SE A0401E, iOS 27.2.1, 2026-12-20). Ouvrir une app fermée au
+    /// verrouillage fait paraître « Ouvrir Photos avec Touch ID / Utiliser le code », où le code au clavier compte.
+    /// None : iOS ne dit pas s'il est verrouillé, l'ancienne méthode prend la suite.
+    async fn deverrouiller_touch_id(&self, hid: &Doigt) -> Option<Result<()>> {
+        let eteint = self.ecran_eteint_coredevice().await != Some(false);
+        if !crate::developpeur::verrouille(&*self.provider).await? {
+            return Some(if eteint { hid.bouton("accueil").await } else { Ok(()) });
+        }
+        let code = code_iphone();
+        let recent = self.dernier_code.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+        if code.is_empty() || recent {
+            return Some(if eteint { hid.bouton("accueil").await } else { Ok(()) });
+        }
+        *self.dernier_code.lock().unwrap() = Some(Instant::now());
+        let suite = async {
+            if eteint {
+                hid.bouton("accueil").await?;
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+            hid.envoyer(Ordre::AppEnFond("com.apple.mobileslideshow".into()))?;
+            // l'invite est là en 0,4 à 0,7 s
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            hid.envoyer(Ordre::Code(code))?;
+            let debut = Instant::now();
+            while debut.elapsed() < Duration::from_secs(5) {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if crate::developpeur::verrouille(&*self.provider).await == Some(false) {
+                    // Photos vient de s'ouvrir : retour à l'écran d'accueil
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    return hid.bouton("accueil").await;
+                }
+            }
+            journal("déverrouillage : code tapé, iPhone toujours verrouillé");
+            bail!("iPhone toujours verrouillé après le code : est-ce bien celui de la ferme ?")
+        };
+        Some(suite.await)
+    }
+
     pub async fn bouton(&self, nom: &str) -> Result<()> {
         let Some(hid) = self.doigt() else { return self.wda.bouton(nom).await };
         let mut nom = nom;
@@ -524,6 +563,9 @@ impl Session {
             "deverrouiller" => {
                 // réveil, glissé vers le haut (iPhone sans bouton), puis le code s'il est connu
                 let home = self.bouton_home.load(Ordering::Relaxed);
+                if home && let Some(r) = self.deverrouiller_touch_id(&hid).await {
+                    return r;
+                }
                 // Écran éteint avant l'appui ? Une capture CoreDevice part tout de suite : noire, elle revient en
                 // ~0,1 s (petite image) ; allumé, elle met ~0,5 s et on ne l'attend pas.
                 let e = self.ecran.clone();

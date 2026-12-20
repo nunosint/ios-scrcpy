@@ -59,14 +59,17 @@ async fn statut(iphone: &scx_device::Iphone) -> Result<bool> {
 }
 
 async fn a_un_code(iphone: &scx_device::Iphone) -> bool {
-    let provider = iphone.provider();
+    verrouille(&*iphone.provider()).await.unwrap_or(true)
+}
+
+/// Verrouillé par son code en ce moment ? None : pas de réponse.
+pub async fn verrouille(provider: &dyn idevice::provider::IdeviceProvider) -> Option<bool> {
     let r = async {
-        let mut ld = LockdownClient::connect(&*provider).await?;
+        let mut ld = LockdownClient::connect(provider).await?;
         ld.start_session(&provider.get_pairing_file().await?).await?;
         ld.get_value(Some("PasswordProtected"), None).await
-    }
-    .await;
-    r.ok().and_then(|v| v.as_boolean()).unwrap_or(true)
+    };
+    tokio::time::timeout(Duration::from_secs(3), r).await.ok()?.ok()?.as_boolean()
 }
 
 /// Un iPhone branché sans mode développeur : on l'active, comme s'il l'avait toujours eu (il redémarre tout seul).
