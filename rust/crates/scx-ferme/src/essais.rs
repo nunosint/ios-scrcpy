@@ -483,6 +483,23 @@ fn ouvrir_remet_les_relances_a_zero() {
 }
 
 #[test]
+fn rebranche_repart_sans_attendre() {
+    let banc = Banc::nouveau("rebranche-zero");
+    let chef = banc.chef(json!({"telephones": [{"udid": "A"}]}));
+    let t = tel(&chef, 0);
+    let mut e = t.etat.lock().unwrap();
+    for _ in 0..4 {
+        echec_lent(&mut e, Instant::now());
+    }
+    e.absent_depuis = Some(Instant::now());
+    e.revenu_usb();
+    assert!(e.attendre_jusqua.is_some() && e.echecs == 4, "simple clignotement : l'attente reste");
+    e.absent_depuis = Some(il_y_a(60));
+    e.revenu_usb();
+    assert_eq!((e.echecs, e.attendre_jusqua, e.absent_depuis), (0, None, None));
+}
+
+#[test]
 fn clignotement_espace_les_relances() {
     let banc = Banc::nouveau("clignote");
     let chef = banc.chef(json!({"telephones": [{"udid": "A"}]}));
@@ -557,9 +574,10 @@ async fn etats_recherche_debranche_panne_apple_ferme() {
     t.etat.lock().unwrap().absent_depuis = Some(il_y_a(GRACE_USB.as_secs() + 1));
     assert!(attendre(Duration::from_secs(4), || etat_de(&t).0 == "débranché").await);
 
-    // Rebranché, mais en attente après une panne
+    // Revenu après un simple clignotement, et en attente après une panne : l'attente reste
     {
         let mut e = t.etat.lock().unwrap();
+        e.absent_depuis = Some(Instant::now());
         e.panne = "WDA absent".into();
         e.attendre_jusqua = Some(Instant::now() + Duration::from_secs(30));
     }

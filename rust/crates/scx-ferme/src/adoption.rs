@@ -18,7 +18,7 @@ pub fn redemander_confiance(cle: &str) -> bool {
     RENVOIS.lock().unwrap().get(cle).map(|n| n.notify_one()).is_some()
 }
 
-const RECHERCHE: Duration = Duration::from_secs(5);
+const RECHERCHE: Duration = Duration::from_secs(1);
 const SE_FIER_MAX: Duration = Duration::from_secs(1800);
 const MODE_DEV_MAX: Duration = Duration::from_secs(1800);
 /// Absent de l'USB plus longtemps que ça : débranché. Vu de l'ordinateur, un redémarrage et un débranchement se
@@ -84,9 +84,8 @@ pub async fn boucle(chef: Arc<Chef>) {
                         chef.adoptions.lock().unwrap().remove(&cle);
                     }
                     Err(e) => {
-                        chef.noter(&udid, &format!("adoption impossible : {e:#}"), "nouvel essai dans 2 min");
-                        // On réessaie au prochain branchement, ou dans 2 min s'il reste branché.
-                        tokio::time::sleep(Duration::from_secs(120)).await;
+                        chef.noter(&udid, &format!("adoption impossible : {e:#}"), "nouvel essai dans 10 s");
+                        tokio::time::sleep(Duration::from_secs(10)).await;
                         chef.adoptions.lock().unwrap().remove(&cle);
                     }
                 }

@@ -478,7 +478,7 @@ window.TRADUCTION_EN = {
 "nom et hôte SSH requis (ex. serveur1 ou utilisateur@192.168.1.20)": "name and SSH host required (e.g. server1 or user@192.168.1.20)",
 "nom vide, trop long (40 caractères au plus) ou invalide": "name empty, too long (40 characters at most) or invalid",
 "nouvel essai dans 1 min": "retrying in 1 min",
-"nouvel essai dans 2 min": "retrying in 2 min",
+"nouvel essai dans 10 s": "retrying in 10 s",
 "nouvel essai dans {0} s": "retrying in {0} s",
 "nouvel essai tout de suite": "retrying right away",
 "nouvel iPhone branché": "new iPhone plugged in",
