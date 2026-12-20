@@ -51,6 +51,8 @@ pub async fn lancer(udid: &str, bundle: &str, wda: &Wda, delai: Duration) -> Res
     commande
         .args(["wda-garde", "-u", udid, "--bundle", bundle])
         .env_remove(scx_device::systeme::ARRET_PAR_ENTREE) // il survit à la session
+        // chaque étape du lancement à l'heure dans son journal : un iPhone branché à l'instant y met 12 à 18 s
+        .env("SCX_LOG", "warn,idevice::services::dvt::xctest=debug")
         .stdin(std::process::Stdio::null())
         .stdout(sortie.try_clone()?)
         .stderr(sortie);

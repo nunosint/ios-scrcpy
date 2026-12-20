@@ -6,6 +6,7 @@
 use idevice::IdeviceService;
 use idevice::os_trace_relay::OsTraceRelayClient;
 use idevice::provider::IdeviceProvider;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,13 +54,19 @@ impl Invite {
 }
 
 /// Suit le journal de l'iPhone le temps d'un lancement ; arrêté quand on le lâche.
-pub struct Guetteur(Arc<Mutex<Invite>>, tokio::task::AbortHandle);
+pub struct Guetteur(Arc<Mutex<Invite>>, Arc<AtomicBool>, tokio::task::AbortHandle);
 
 impl Guetteur {
     pub fn lancer(provider: Arc<dyn IdeviceProvider>) -> Self {
         let etat = Arc::new(Mutex::new(Invite::Rien));
-        let tache = tokio::spawn(lire(provider, etat.clone()));
-        Self(etat, tache.abort_handle())
+        let lu = Arc::new(AtomicBool::new(false));
+        let tache = tokio::spawn(lire(provider, etat.clone(), lu.clone()));
+        Self(etat, lu, tache.abort_handle())
+    }
+
+    /// Le journal de l'iPhone se lit : la demande du code s'y verra, inutile de taper à l'aveugle.
+    pub fn lit(&self) -> bool {
+        self.1.load(Ordering::Relaxed)
     }
 
     pub fn etat(&self) -> Invite {
@@ -69,14 +76,15 @@ impl Guetteur {
 
 impl Drop for Guetteur {
     fn drop(&mut self) {
-        self.1.abort();
+        self.2.abort();
     }
 }
 
-async fn lire(provider: Arc<dyn IdeviceProvider>, etat: Arc<Mutex<Invite>>) {
+async fn lire(provider: Arc<dyn IdeviceProvider>, etat: Arc<Mutex<Invite>>, lu: Arc<AtomicBool>) {
     let Ok(client) = OsTraceRelayClient::connect(&*provider).await else { return };
     let Ok(mut flux) = client.start_trace(None).await else { return };
     while let Ok(l) = flux.next().await {
+        lu.store(true, Ordering::Relaxed);
         let processus = l.filename.rsplit('/').next().unwrap_or_default();
         let mut e = etat.lock().unwrap();
         let apres = suivre(*e, processus, &l.message, Instant::now());
@@ -90,6 +98,7 @@ async fn lire(provider: Arc<dyn IdeviceProvider>, etat: Arc<Mutex<Invite>>) {
         }
         *e = apres;
     }
+    lu.store(false, Ordering::Relaxed);
 }
 
 #[cfg(test)]
