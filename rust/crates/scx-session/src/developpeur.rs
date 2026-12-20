@@ -15,6 +15,29 @@ pub const MESSAGE_A_LA_MAIN: &str = "Mode développeur coupé sur un iPhone à c
 
 pub const MESSAGE_BFU: &str = "iPhone revenu : déverrouille-le une fois à la main pour que la session reparte";
 
+/// Écrit dans le journal pendant cette attente : la ferme le lit (`etape_demarrage`) et ne compte pas de panne.
+pub const ATTEND_CODE: &str = "attend le code tapé à la main : repart dès qu'iOS accepte";
+
+/// iOS refuse l'USB tant qu'une personne n'a pas tapé le code. On redemande toutes les 700 ms au lieu de s'arrêter :
+/// la ferme ne relançait qu'au bout d'une minute un iPhone déjà déverrouillé (Ophelie, 2026-12-20). Débranché, ou
+/// rien au bout de 5 min : la session s'arrête et la ferme la relance aussitôt.
+pub async fn attendre_le_code(provider: &dyn idevice::provider::IdeviceProvider) -> Result<()> {
+    journal(ATTEND_CODE);
+    let debut = Instant::now();
+    while debut.elapsed() < Duration::from_secs(300) {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        match tokio::time::timeout(Duration::from_secs(5), crate::doigt::tunnel(provider)).await {
+            Ok(Ok(_)) => {
+                journal(&format!("code tapé, iOS accepte (après {:.0} s)", debut.elapsed().as_secs_f32()));
+                return Ok(());
+            }
+            Ok(Err(e)) if signe_bfu(&format!("{e:#} {e:?}")) => {}
+            _ => break,
+        }
+    }
+    bail!(MESSAGE_BFU)
+}
+
 /// La raison affichée par /sante pendant cette attente (la même que la V1).
 pub const RAISON_BFU: &str = "à déverrouiller à la main (premier déverrouillage après un redémarrage)";
 

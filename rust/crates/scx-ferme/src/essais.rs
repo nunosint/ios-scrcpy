@@ -1401,6 +1401,8 @@ fn etape_du_demarrage_lue_dans_le_journal() {
         ("doigt HID branché\n", 2),
         ("doigt HID branché\nLancement de WDA (port 8100)\n", 3),
         ("Lancement de WDA\niPhone : vidéo wda\n", 4),
+        ("[x] attend le code tapé à la main : repart dès qu'iOS accepte\n", 1),
+        ("[x] attend le code tapé à la main : …\n[x] code tapé, iOS accepte (après 3 s)\n[x] lancement de WDA : x\n", 3),
     ] {
         journal(&t, &format!("{ancienne}\n===== 2026-12-10 09:00:00 démarrage (relance 1) =====\n{texte}"));
         assert_eq!(t.etape_demarrage().0, attendu, "seule la dernière session compte : {texte:?}");
@@ -1669,6 +1671,8 @@ fn jeton_sans_tiret_en_tete() {
 fn appairage_manquant_pas_une_panne() {
     assert!(crate::pas_appaire("arrêtée au démarrage : tunnel CoreDevice : unexpected response from device: missing PairRecordData in pair record response"));
     assert!(!crate::pas_appaire("arrêtée au démarrage : WDA absent"));
+    assert!(crate::attend_le_code("arrêtée au démarrage : Error: iPhone revenu : déverrouille-le une fois à la main pour que la session reparte"));
+    assert!(!crate::attend_le_code("arrêtée au démarrage : WDA absent"));
 }
 
 #[tokio::test]

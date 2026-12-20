@@ -908,18 +908,25 @@ impl Session {
                     if let Err(e) = d.envoyer(Ordre::Code(code)) {
                         journal(&format!("code : {e:#}"));
                     }
-                    let mut retape = false;
-                    let tape = Instant::now();
+                    let (mut retape, mut retape_invite) = (false, false);
+                    let mut tape = Instant::now();
                     while tape.elapsed() < Duration::from_secs(18) {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         // l'invite est peut-être venue après la première frappe, tombée à côté : iOS le dit (toujours
-                        // pas d'accord), sinon 10 s. Une seule fois.
-                        let patience = Duration::from_secs(if guetteur.etat().attendu() { 2 } else { 10 });
+                        // pas d'accord), sinon 10 s. Une fois à l'aveugle, une fois quand iOS dit attendre le code : il
+                        // ne le demande parfois que 18 s après le lancement (Mathys, 2026-12-20).
                         if self.wda.pret(Duration::from_millis(500)).await {
                             return std::future::pending::<bool>().await;
                         }
-                        if !retape && tape.elapsed() > patience {
-                            retape = true;
+                        let etat = guetteur.etat();
+                        let encore = if etat.attendu() {
+                            !retape_invite && etat.a_taper() && tape.elapsed() > Duration::from_secs(2)
+                        } else {
+                            !retape && tape.elapsed() > Duration::from_secs(10)
+                        };
+                        if encore {
+                            if etat.attendu() { retape_invite = true } else { retape = true }
+                            tape = Instant::now();
                             journal("toujours pas d'accord d'iOS : champ effacé, code retapé");
                             *self.dernier_code.lock().unwrap() = Some(Instant::now());
                             let _ = d.envoyer(Ordre::Code(format!("\u{8}{}", code_iphone())));
@@ -1957,8 +1964,19 @@ pub async fn lancer(mut o: Options) -> Result<()> {
             Ok(_) => journal("image développeur : vérification refusée (iPhone verrouillé), elle reste montée depuis la dernière fois"),
             Err(t) if crate::developpeur::signe_bfu(&format!("{t:#} {t:?}")) => {
                 // WDA encore vivant : pas redémarré, iOS a seulement fermé l'USB d'un iPhone verrouillé
-                crate::rouvrir::par_wda(&provider, &o.udid).await?;
-                journal("iPhone déverrouillé par WDA : iOS refusait l'USB tant qu'il était verrouillé");
+                match crate::rouvrir::par_wda(&provider, &o.udid).await {
+                    Ok(()) => journal("iPhone déverrouillé par WDA : iOS refusait l'USB tant qu'il était verrouillé"),
+                    Err(e) => {
+                        journal(&format!("{e:#}"));
+                        crate::developpeur::attendre_le_code(&*provider).await?;
+                        // redémarré entre-temps : l'image n'y est plus
+                        match iphone.monter_image(&chemin_maison(&o.images)).await {
+                            Ok(true) => journal("image développeur montée"),
+                            Ok(false) => {}
+                            Err(e) => journal(&format!("image développeur : {e:#}")),
+                        }
+                    }
+                }
             }
             Err(t) => journal(&format!("image développeur : {e:#} ; tunnel : {t:#}")),
         },
