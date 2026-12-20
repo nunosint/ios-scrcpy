@@ -101,6 +101,48 @@ async fn lire(provider: Arc<dyn IdeviceProvider>, etat: Arc<Mutex<Invite>>, lu: 
     lu.store(false, Ordering::Relaxed);
 }
 
+/// Ce que dit une ligne du journal sur le pavé du code de l'écran verrouillé : affiché, retiré, ou rien.
+fn pave(processus: &str, message: &str) -> Option<bool> {
+    let m = message.strip_prefix("Setting passcode lock visible ").filter(|_| processus == "SpringBoard")?;
+    Some(m.starts_with('1'))
+}
+
+/// Guette le pavé du code de l'écran verrouillé, le temps d'un déverrouillage ; arrêté quand on le lâche.
+pub struct Pave(tokio::sync::watch::Receiver<Option<bool>>, tokio::task::AbortHandle);
+
+impl Pave {
+    pub fn lancer(provider: Arc<dyn IdeviceProvider>) -> Self {
+        let (dire, lu) = tokio::sync::watch::channel(None);
+        let tache = tokio::spawn(async move {
+            let Ok(client) = OsTraceRelayClient::connect(&*provider).await else { return };
+            let Ok(mut flux) = client.start_trace(None).await else { return };
+            while let Ok(l) = flux.next().await {
+                let vu = pave(l.filename.rsplit('/').next().unwrap_or_default(), &l.message);
+                dire.send_if_modified(|e| {
+                    let apres = vu.or(*e).or(Some(false));
+                    std::mem::replace(e, apres) != apres
+                });
+            }
+        });
+        Self(lu, tache.abort_handle())
+    }
+
+    /// Le journal se lit (première ligne reçue).
+    pub async fn pret(&mut self, max: Duration) -> bool {
+        matches!(tokio::time::timeout(max, self.0.wait_for(Option::is_some)).await, Ok(Ok(_)))
+    }
+
+    pub async fn affiche(&mut self, max: Duration) -> bool {
+        matches!(tokio::time::timeout(max, self.0.wait_for(|e| *e == Some(true))).await, Ok(Ok(_)))
+    }
+}
+
+impl Drop for Pave {
+    fn drop(&mut self) {
+        self.1.abort();
+    }
+}
+
 #[cfg(test)]
 mod essais {
     use super::*;
@@ -118,6 +160,15 @@ mod essais {
         assert!(!e.a_taper(), "pas tout de suite : la ligne suivante dit s'il faut un code");
         assert_eq!(suivre(e, ECRIVAIN, "Previous authentication has not expired", t), Invite::PasBesoin);
         assert!(!Invite::PasBesoin.a_taper());
+    }
+
+    #[test]
+    fn pave_de_l_ecran_verrouille() {
+        // lignes relevées sur le SE A0401E le 2026-12-20
+        assert_eq!(pave("SpringBoard", "Setting passcode lock visible 1"), Some(true));
+        assert_eq!(pave("SpringBoard", "Setting passcode lock visible 0"), Some(false));
+        assert_eq!(pave("SpringBoard", "[UIUnlock] Returning YES."), None, "accepté, mais rien à l'écran");
+        assert_eq!(pave("backboardd", "Setting passcode lock visible 1"), None);
     }
 
     #[test]
