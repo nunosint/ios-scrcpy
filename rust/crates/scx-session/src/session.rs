@@ -514,11 +514,13 @@ impl Session {
         Ok(())
     }
 
-    /// iPhone à bouton : avec une empreinte enregistrée, le bouton Accueil simulé allume l'écran sans jamais ouvrir
-    /// l'invite, et le code tapé ensuite se perd (SE A0401E, iOS 27.2.1, 2026-12-20). Ouvrir une app fermée au
-    /// verrouillage fait paraître « Ouvrir Photos avec Touch ID / Utiliser le code », où le code au clavier compte.
+    /// iPhone à bouton. Avec Touch ID, iOS n'ouvre le code sur un appui que si le capteur a déjà refusé un doigt ; sinon
+    /// il attend le doigt, même quand c'est le vrai bouton qu'on presse avec un objet (SE A0401E, iOS 27.2.1, mesuré
+    /// le 2026-12-20). On appuie donc comme à la main, et son journal dit si le pavé s'est ouvert. Sinon, ouvrir une app
+    /// fermée au verrouillage fait paraître « Ouvrir Photos avec Touch ID / Utiliser le code », où le code compte.
     /// None : iOS ne dit pas s'il est verrouillé, l'ancienne méthode prend la suite.
     async fn deverrouiller_touch_id(&self, hid: &Doigt) -> Option<Result<()>> {
+        let mut pave = crate::invite::Pave::lancer(self.provider.clone());
         let eteint = self.ecran_eteint_coredevice().await != Some(false);
         if !crate::developpeur::verrouille(&*self.provider).await? {
             return Some(if eteint { hid.bouton("accueil").await } else { Ok(()) });
@@ -532,17 +534,30 @@ impl Session {
         let suite = async {
             if eteint {
                 hid.bouton("accueil").await?;
-                tokio::time::sleep(Duration::from_millis(700)).await;
+                // plus près, iOS y voit un double appui (Wallet)
+                tokio::time::sleep(Duration::from_millis(1100)).await;
             }
-            hid.envoyer(Ordre::AppEnFond("com.apple.mobileslideshow".into()))?;
-            // l'invite est là en 0,4 à 0,7 s
-            tokio::time::sleep(Duration::from_millis(1000)).await;
+            let mut ouvert = false;
+            if pave.pret(Duration::from_millis(500)).await {
+                hid.bouton("accueil").await?;
+                ouvert = pave.affiche(Duration::from_millis(900)).await;
+            }
+            if ouvert {
+                // le pavé prend le clavier
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            } else {
+                journal("déverrouillage : iOS attend un doigt sur le bouton, code demandé en ouvrant Photos");
+                hid.envoyer(Ordre::AppEnFond("com.apple.mobileslideshow".into()))?;
+                // l'invite est là en 0,4 à 0,7 s
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
             hid.envoyer(Ordre::Code(code))?;
             let debut = Instant::now();
             while debut.elapsed() < Duration::from_secs(5) {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 if crate::developpeur::verrouille(&*self.provider).await == Some(false) {
-                    // Photos vient de s'ouvrir : retour à l'écran d'accueil
+                    // bon code : reverrouillé aussitôt, il peut resservir sans attendre 10 s
+                    *self.dernier_code.lock().unwrap() = None;
                     tokio::time::sleep(Duration::from_millis(400)).await;
                     return hid.bouton("accueil").await;
                 }
