@@ -514,11 +514,10 @@ impl Session {
         Ok(())
     }
 
-    /// iPhone à bouton. Avec Touch ID, iOS n'ouvre le code sur un appui que si le capteur a déjà refusé un doigt ; sinon
-    /// il attend le doigt, même quand c'est le vrai bouton qu'on presse avec un objet (SE A0401E, iOS 27.2.1, mesuré
-    /// le 2026-12-20). On appuie donc comme à la main, et son journal dit si le pavé s'est ouvert. Sinon, ouvrir une app
-    /// fermée au verrouillage fait paraître « Ouvrir Photos avec Touch ID / Utiliser le code », où le code compte.
-    /// None : iOS ne dit pas s'il est verrouillé, l'ancienne méthode prend la suite.
+    /// iPhone à bouton : on appuie comme à la main, et le journal d'iOS dit si le pavé s'est ouvert. Avec une empreinte
+    /// enregistrée, iOS ne l'ouvre que si le capteur a déjà refusé un doigt ; sinon il attend le doigt, même quand c'est
+    /// le vrai bouton qu'on presse avec un objet (SE A0401E, iOS 27.2.1, mesuré le 2026-12-20). On le dit alors, sans
+    /// rien ouvrir d'autre. None : iOS ne dit pas s'il est verrouillé, l'ancienne méthode prend la suite.
     async fn deverrouiller_touch_id(&self, hid: &Doigt) -> Option<Result<()>> {
         let mut pave = crate::invite::Pave::lancer(self.provider.clone());
         let eteint = self.ecran_eteint_coredevice().await != Some(false);
@@ -537,19 +536,22 @@ impl Session {
                 // plus près, iOS y voit un double appui (Wallet)
                 tokio::time::sleep(Duration::from_millis(1100)).await;
             }
-            let mut ouvert = false;
             if pave.pret(Duration::from_millis(500)).await {
                 hid.bouton("accueil").await?;
-                ouvert = pave.affiche(Duration::from_millis(900)).await;
-            }
-            if ouvert {
+                if !pave.affiche(Duration::from_millis(1200)).await {
+                    // appui perdu pendant le réveil ? un dernier
+                    hid.bouton("accueil").await?;
+                    if !pave.affiche(Duration::from_millis(1200)).await {
+                        *self.dernier_code.lock().unwrap() = None;
+                        journal("déverrouillage : deux appuis, iOS n'ouvre pas le code");
+                        bail!("iOS attend un doigt sur le bouton : retire l'empreinte de l'iPhone (Réglages › Touch ID et code)");
+                    }
+                }
                 // le pavé prend le clavier
                 tokio::time::sleep(Duration::from_millis(300)).await;
             } else {
-                journal("déverrouillage : iOS attend un doigt sur le bouton, code demandé en ouvrant Photos");
-                hid.envoyer(Ordre::AppEnFond("com.apple.mobileslideshow".into()))?;
-                // l'invite est là en 0,4 à 0,7 s
-                tokio::time::sleep(Duration::from_millis(1000)).await;
+                hid.bouton("accueil").await?;
+                tokio::time::sleep(Duration::from_millis(750)).await;
             }
             hid.envoyer(Ordre::Code(code))?;
             let debut = Instant::now();
