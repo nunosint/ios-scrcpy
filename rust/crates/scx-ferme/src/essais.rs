@@ -1095,6 +1095,29 @@ async fn repos_iphone_touche_au_branchement() {
     assert_eq!(s.boutons(), [VERROUILLER]);
 }
 
+/// Branché à l'instant et reposé : éteint 15 s après le dernier toucher ; plus tard, le délai habituel.
+#[tokio::test]
+async fn repos_iphone_branche_a_l_instant() {
+    let banc = Banc::nouveau("repos-instant");
+    let (chef, t, s) = chef_ecran(&banc).await;
+    let branche = |secondes, usage| {
+        let mut e = t.etat.lock().unwrap();
+        e.lance_a = il_y_a(secondes);
+        e.branche_a = Some(il_y_a(secondes));
+        e.dernier_usage = il_y_a(usage);
+        e.a_verrouiller = true;
+    };
+    branche(60, 40);
+    t.suivre_usage(&chef, &json!({"main": 5})).await;
+    assert!(s.boutons().is_empty(), "touché il y a 5 s");
+    branche(60, 40);
+    t.suivre_usage(&chef, &json!({"main": 16})).await;
+    assert_eq!(s.boutons(), [VERROUILLER]);
+    branche(600, 40);
+    t.suivre_usage(&chef, &json!({})).await;
+    assert_eq!(s.boutons().len(), 1, "branché depuis 10 min : 60 s comme les autres");
+}
+
 /// Écran resté allumé (la session répond une erreur) : réessayé après le même délai, puis abandonné.
 #[tokio::test]
 async fn repos_verrouillage_rate_reessaye() {

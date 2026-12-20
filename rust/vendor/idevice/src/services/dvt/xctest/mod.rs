@@ -1155,6 +1155,44 @@ fn aux_as_f64(aux: &AuxValue) -> Result<f64, IdeviceError> {
 
 // --- Dispatch ---------------------------------------------------------------
 
+/// Text of an NSError sent by the runner, as a plain string or an NSKeyedArchive.
+fn error_description(error: Option<&AuxValue>) -> String {
+    error
+        .and_then(|v| {
+            // plain string (unlikely but handle it)
+            if let AuxValue::String(s) = v {
+                return Some(s.clone());
+            }
+            // NSKeyedArchive -> plist Value
+            let decoded = decode_aux_archive(v).ok()?;
+            // NSError serialises as a Dictionary. String fields come
+            // through as plain values; other fields (domain, userInfo)
+            // are Uid references into the archive's $objects table
+            // which the decoder doesn't follow.
+            if let Value::Dictionary(d) = &decoded {
+                // Try inline string fields first
+                if let Some(s) = d
+                    .get("NSLocalizedDescription")
+                    .or_else(|| d.get("NSLocalizedFailureReason"))
+                    .and_then(|v| v.as_string())
+                {
+                    return Some(s.to_owned());
+                }
+                // Fall back to the numeric code with a hint for
+                // the most common values seen from testmanagerd
+                if let Some(code) = d.get("NSCode").and_then(|v| v.as_signed_integer()) {
+                    let hint = match code {
+                        103 => " (untrusted developer certificate — go to Settings → General → VPN & Device Management and trust your developer app)",
+                        _ => "",
+                    };
+                    return Some(format!("NSError code {code}{hint}"));
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| "unknown error".to_owned())
+}
+
 /// Dispatches a single incoming `_XCT_*` message to the appropriate listener
 /// method.
 ///
@@ -1613,54 +1651,21 @@ pub(super) async fn dispatch_xct_message<L: XCUITestListener>(
             listener.get_progress_for_launch(&token).await?;
         }
         m if m == XCT_UI_INIT_DID_FAIL => {
-            let desc = aux
-                .first()
-                .map(aux_as_string)
-                .transpose()?
-                .unwrap_or_default();
+            // Also an NSKeyedArchived NSError (authentication refused or
+            // cancelled, ...): the run can't go on, so report it.
+            let desc = error_description(aux.first());
             listener
                 .initialization_for_ui_testing_did_fail(&desc)
                 .await?;
+            return Err(IdeviceError::UnexpectedResponse(format!(
+                "UI testing initialization failed: {desc}"
+            )));
         }
         m if m == XCT_DID_FAIL_BOOTSTRAP => {
             // The aux is an NSKeyedArchived NSError. Try plain string first,
             // then decode the archive and pull NSLocalizedDescription out of
             // the error dictionary, falling back to a generic message.
-            let desc = aux
-                .first()
-                .and_then(|v| {
-                    // plain string (unlikely but handle it)
-                    if let AuxValue::String(s) = v {
-                        return Some(s.clone());
-                    }
-                    // NSKeyedArchive -> plist Value
-                    let decoded = decode_aux_archive(v).ok()?;
-                    // NSError serialises as a Dictionary. String fields come
-                    // through as plain values; other fields (domain, userInfo)
-                    // are Uid references into the archive's $objects table
-                    // which the decoder doesn't follow.
-                    if let Value::Dictionary(d) = &decoded {
-                        // Try inline string fields first
-                        if let Some(s) = d
-                            .get("NSLocalizedDescription")
-                            .or_else(|| d.get("NSLocalizedFailureReason"))
-                            .and_then(|v| v.as_string())
-                        {
-                            return Some(s.to_owned());
-                        }
-                        // Fall back to the numeric code with a hint for
-                        // the most common values seen from testmanagerd
-                        if let Some(code) = d.get("NSCode").and_then(|v| v.as_signed_integer()) {
-                            let hint = match code {
-                                103 => " (untrusted developer certificate — go to Settings → General → VPN & Device Management and trust your developer app)",
-                                _ => "",
-                            };
-                            return Some(format!("NSError code {code}{hint}"));
-                        }
-                    }
-                    None
-                })
-                .unwrap_or_else(|| "unknown error".to_owned());
+            let desc = error_description(aux.first());
             listener.did_fail_to_bootstrap(&desc).await?;
         }
 
