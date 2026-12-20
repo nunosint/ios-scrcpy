@@ -229,6 +229,16 @@ struct Etat {
 }
 
 impl Etat {
+    /// Vu sur l'USB. Rebranché après une absence : les échecs d'avant ne le font plus attendre.
+    fn revenu_usb(&mut self) {
+        if self.absent_depuis.take().is_some_and(|t| t.elapsed() >= GRACE_USB) {
+            self.echecs = 0;
+            self.niveau_clignote = 0;
+            self.rapides.clear();
+            self.attendre_jusqua = None;
+        }
+    }
+
     /// Compte un échec à l'heure `maintenant` et fixe l'attente avant la prochaine tentative (rendue en s).
     fn compter_echec(&mut self, cause: &str, maintenant: Instant) -> u64 {
         self.relances += 1;
@@ -2395,10 +2405,10 @@ impl Telephone {
                 } else if self.etat.lock().unwrap().etat != "débranché" {
                     self.regler("recherche", "pas vu sur l'USB, on attend quelques secondes");
                 }
-                self.pause(Duration::from_secs(2)).await;
+                self.pause(Duration::from_millis(500)).await;
                 continue;
             }
-            self.etat.lock().unwrap().absent_depuis = None;
+            self.etat.lock().unwrap().revenu_usb();
             // seulement vu pour de vrai (au démarrage, la liste USB n'est pas encore lue : None)
             if chef.branche(&self.cle) == Some(true) {
                 self.vu_usb.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2415,6 +2425,28 @@ impl Telephone {
                 continue;
             }
             self.demarrer_puis_surveiller(&chef).await;
+        }
+    }
+
+    /// « Se fier » demandé tout de suite par la ferme, et attendu : la session repart dès que c'est accepté. Arrêté si
+    /// l'iPhone est débranché ou fermé.
+    async fn demander_confiance(&self, chef: &Chef) {
+        let demande = async {
+            let iphone = scx_device::lister().await.ok()?.into_iter().find(|i| cle_de(&i.udid) == self.cle)?;
+            iphone.jumeler(|m| self.regler("recherche", m)).await.ok()
+        };
+        let fini = async {
+            while self.voulu() && !chef.arrete() && chef.branche(&self.cle) != Some(false) {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        };
+        tokio::select! {
+            r = tokio::time::timeout(Duration::from_secs(120), demande) => {
+                // accepté : on repart ; refusé ou sans réponse : 2 s avant de redemander
+                let pause = if matches!(r, Ok(Some(()))) { 200 } else { 2000 };
+                self.pause(Duration::from_millis(pause)).await;
+            }
+            _ = fini => {}
         }
     }
 
@@ -2553,7 +2585,7 @@ impl Telephone {
             // on réessaie toutes les 3 s au lieu de reculer jusqu'à une minute
             if pas_appaire(&cause) {
                 self.regler("recherche", "touche « Se fier » sur l'iPhone (déverrouille-le d'abord), puis tape le code");
-                self.pause(Duration::from_secs(3)).await;
+                self.demander_confiance(chef).await;
                 return;
             }
             // iOS attend le code : pas une panne non plus, jamais une minute d'attente pour un iPhone déjà déverrouillé
