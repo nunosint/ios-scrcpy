@@ -1898,7 +1898,7 @@ impl Session {
             *self.redemarrage.lock().unwrap() = Some(crate::developpeur::RAISON_BFU.into());
             journal(crate::developpeur::MESSAGE_BFU);
             self.diffuseur.annoncer(crate::developpeur::MESSAGE_BFU, 0);
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            crate::developpeur::ouvert_ou(&udid, Duration::from_secs(10)).await;
         }
         self.fermer().await;
         // la même commande, sur le même port et avec le même jeton (la dernière valeur l'emporte)
@@ -2043,12 +2043,19 @@ pub async fn lancer(mut o: Options) -> Result<()> {
                         match iphone.monter_image(&chemin_maison(&o.images)).await {
                             Ok(true) => journal("image développeur montée"),
                             Ok(false) => {}
+                            Err(e) if crate::developpeur::image_verrouillee(&e) => crate::developpeur::attendre_image(&iphone, &chemin_maison(&o.images)).await?,
                             Err(e) => journal(&format!("image développeur : {e:#}")),
                         }
                     }
                 }
             }
             Err(t) => journal(&format!("image développeur : {e:#} ; tunnel : {t:#}")),
+        },
+        // l'USB répond, l'image se refuse : iPhone verrouillé. Absente (redémarré), on attend qu'il soit ouvert ; sinon
+        // seule la liste s'est refusée et l'image de la dernière fois sert encore
+        Err(e) if crate::developpeur::image_verrouillee(&e) => match crate::doigt::tunnel(&*provider).await {
+            Ok(t) if t.a_l_image() => journal("image développeur : vérification refusée (iPhone verrouillé), elle reste montée depuis la dernière fois"),
+            _ => crate::developpeur::attendre_image(&iphone, &chemin_maison(&o.images)).await?,
         },
         // fichiers absents de la machine : rien ne marchera, on le dit au lieu d'échouer plus loin sans raison claire
         Err(e) if !scx_device::image_presente(&chemin_maison(&o.images)) => bail!("{e:#}"),

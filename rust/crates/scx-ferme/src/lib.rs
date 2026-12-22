@@ -47,6 +47,7 @@ const STABLE: Duration = Duration::from_secs(180);
 const ARRET_MAX: Duration = Duration::from_secs(15);
 /// Début de la ligne écrite par la session qui attend le code (scx-session, developpeur.rs `ATTEND_CODE`).
 const ATTEND_CODE: &str = "attend le code tapé à la main";
+const CODE_ACCEPTE: &str = "code tapé, iOS accepte";
 const DEVERROUILLE_LE: &str = "déverrouille-le une fois avec le code : il repart aussitôt";
 
 /// Où trouver les programmes de la ferme. `python` et `script` ne servent qu'aux sessions Python (V1).
@@ -1869,7 +1870,8 @@ impl Telephone {
         let Ok(contenu) = std::fs::read(&self.journal) else { return (1, "lance la session") };
         let fin = String::from_utf8_lossy(&contenu[contenu.len().saturating_sub(6000)..]).into_owned();
         let session = fin.rsplit("===== ").next().unwrap_or("");
-        if session.contains(ATTEND_CODE) && !session.contains("code tapé, iOS accepte") {
+        // l'attente peut revenir (USB accepté, puis image refusée) : la dernière des deux lignes l'emporte
+        if session.rfind(ATTEND_CODE) > session.rfind(CODE_ACCEPTE) {
             (1, DEVERROUILLE_LE)
         } else if session.contains("pose ton doigt") && !session.contains("doigt HID prêt") {
             (3, "pose ton doigt sur le bouton de l'iPhone, ou retire son empreinte")
