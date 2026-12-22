@@ -8,6 +8,7 @@ use idevice::IdeviceService;
 use idevice::lockdown::LockdownClient;
 use idevice::services::amfi::AmfiClient;
 use std::io::IsTerminal;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const MESSAGE_A_LA_MAIN: &str = "Mode développeur coupé sur un iPhone à code : l'activer à la main dans Réglages › \
@@ -17,6 +18,8 @@ pub const MESSAGE_BFU: &str = "iPhone revenu : déverrouille-le une fois à la m
 
 /// Écrit dans le journal pendant cette attente : la ferme le lit (`etape_demarrage`) et ne compte pas de panne.
 pub const ATTEND_CODE: &str = "attend le code tapé à la main : repart dès qu'iOS accepte";
+/// Écrit quand l'attente est finie (lu par la ferme aussi).
+pub const CODE_ACCEPTE: &str = "code tapé, iOS accepte";
 
 /// iOS refuse l'USB tant qu'une personne n'a pas tapé le code. On redemande toutes les 700 ms au lieu de s'arrêter :
 /// la ferme ne relançait qu'au bout d'une minute un iPhone déjà déverrouillé (Ophelie, 2026-12-20). Débranché, ou
@@ -28,7 +31,7 @@ pub async fn attendre_le_code(provider: &dyn idevice::provider::IdeviceProvider)
         tokio::time::sleep(Duration::from_millis(700)).await;
         match tokio::time::timeout(Duration::from_secs(5), crate::doigt::tunnel(provider)).await {
             Ok(Ok(_)) => {
-                journal(&format!("code tapé, iOS accepte (après {:.0} s)", debut.elapsed().as_secs_f32()));
+                journal(&format!("{CODE_ACCEPTE} (après {:.0} s)", debut.elapsed().as_secs_f32()));
                 return Ok(());
             }
             Ok(Err(e)) if signe_bfu(&format!("{e:#} {e:?}")) => {}
@@ -36,6 +39,59 @@ pub async fn attendre_le_code(provider: &dyn idevice::provider::IdeviceProvider)
         }
     }
     bail!(MESSAGE_BFU)
+}
+
+/// Redémarré, puis déverrouillé une fois : l'USB répond, mais iOS ne laisse poser l'image que tant que l'iPhone est
+/// ouvert. Un essai de temps en temps tombait toujours sur un iPhone reverrouillé (Louka, 2026-12-22) : on guette le
+/// déverrouillage (lockdown, 40 ms) et on pose l'image aussitôt. Débranché, ou rien au bout de 5 min : la session
+/// s'arrête et la ferme la relance aussitôt.
+pub async fn attendre_image(iphone: &scx_device::Iphone, images: &Path) -> Result<()> {
+    journal(ATTEND_CODE);
+    let provider = iphone.provider();
+    let (debut, mut muet) = (Instant::now(), 0);
+    while debut.elapsed() < Duration::from_secs(300) {
+        match verrouille(&*provider).await {
+            Some(false) => {
+                muet = 0;
+                match iphone.monter_image(images).await {
+                    Ok(_) => {
+                        journal(&format!("{CODE_ACCEPTE} (après {:.0} s) : image développeur montée", debut.elapsed().as_secs_f32()));
+                        return Ok(());
+                    }
+                    Err(e) if image_verrouillee(&e) => tokio::time::sleep(Duration::from_secs(2)).await, // reverrouillé entre-temps
+                    Err(e) => return Err(e.context("image développeur")),
+                }
+            }
+            Some(true) => muet = 0,
+            None => {
+                muet += 1;
+                if muet >= 5 {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    bail!(MESSAGE_BFU)
+}
+
+/// Attend `max`, moins si l'iPhone est déverrouillé avant (2 s au moins : iOS peut refuser l'image juste après).
+pub async fn ouvert_ou(udid: &str, max: Duration) {
+    let fin = Instant::now() + max;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while Instant::now() < fin {
+        if let Some(i) = retrouver(udid).await
+            && verrouille(&*i.provider()).await == Some(false)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+}
+
+/// iOS refuse l'image parce que l'iPhone est verrouillé en ce moment (il répond pourtant par USB).
+pub fn image_verrouillee(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<idevice::IdeviceError>(), Some(idevice::IdeviceError::DeviceLocked))
 }
 
 /// La raison affichée par /sante pendant cette attente (la même que la V1).
@@ -151,5 +207,13 @@ mod tests {
         assert!(super::signe_bfu("DeviceLocked"));
         assert!(!super::signe_bfu("connexion refusée"));
         assert!(super::MESSAGE_BFU.contains("déverrouille-le une fois à la main"));
+    }
+
+    #[test]
+    fn image_refusee_car_verrouille() {
+        assert!(super::image_verrouillee(&idevice::IdeviceError::DeviceLocked.into()));
+        assert!(super::image_verrouillee(&anyhow::Error::from(idevice::IdeviceError::DeviceLocked).context("image")));
+        assert!(!super::image_verrouillee(&idevice::IdeviceError::ServiceNotFound.into()));
+        assert!(!super::image_verrouillee(&anyhow::anyhow!("autre chose")));
     }
 }

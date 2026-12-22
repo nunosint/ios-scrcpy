@@ -1472,6 +1472,7 @@ fn etape_du_demarrage_lue_dans_le_journal() {
         ("Lancement de WDA\niPhone : vidéo wda\n", 4),
         ("[x] attend le code tapé à la main : repart dès qu'iOS accepte\n", 1),
         ("[x] attend le code tapé à la main : …\n[x] code tapé, iOS accepte (après 3 s)\n[x] lancement de WDA : x\n", 3),
+        ("[x] attend le code tapé à la main : …\n[x] code tapé, iOS accepte (après 3 s)\n[x] doigt HID pas prêt\n[x] attend le code tapé à la main : …\n", 1),
     ] {
         journal(&t, &format!("{ancienne}\n===== 2026-12-10 09:00:00 démarrage (relance 1) =====\n{texte}"));
         assert_eq!(t.etape_demarrage().0, attendu, "seule la dernière session compte : {texte:?}");

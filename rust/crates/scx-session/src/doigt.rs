@@ -118,6 +118,15 @@ pub struct Tunnel {
     pub rsd: RsdHandshake,
 }
 
+/// Le service du doigt n'existe que si l'image développeur est montée.
+const SERVICE_DOIGT: &str = "com.apple.coredevice.hid.universalhidservice";
+
+impl Tunnel {
+    pub fn a_l_image(&self) -> bool {
+        self.rsd.services.contains_key(SERVICE_DOIGT)
+    }
+}
+
 pub async fn tunnel(provider: &dyn IdeviceProvider) -> Result<Tunnel> {
     let proxy = CoreDeviceProxy::connect(provider).await.context("tunnel CoreDevice")?;
     let port = proxy.tunnel_info().server_rsd_port;
@@ -130,8 +139,7 @@ pub async fn tunnel(provider: &dyn IdeviceProvider) -> Result<Tunnel> {
 /// Monte le tunnel et le doigt ; la tâche s'arrête quand la connexion à l'iPhone est coupée.
 pub async fn demarrer(provider: Arc<dyn IdeviceProvider>, azerty: bool) -> Result<Doigt> {
     let mut t = tokio::time::timeout(Duration::from_secs(30), tunnel(&*provider)).await.map_err(|_| anyhow!("tunnel : pas de réponse"))??;
-    let ios = t.rsd.services.get("com.apple.coredevice.hid.universalhidservice").map(|_| ());
-    if ios.is_none() {
+    if !t.a_l_image() {
         bail!("service HID absent : il faut l'image développeur de la même version d'iOS");
     }
     let hid = relier::<UniversalHidServiceClient<Rw>>(&mut t).await.context("service HID")?;
