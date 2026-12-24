@@ -1240,6 +1240,30 @@ async fn api_deverrouiller_verrouiller() {
     assert_eq!(s.boutons().last().unwrap(), VERROUILLER);
 }
 
+/// Un iPhone qui ne s'ouvre pas : la raison revient à l'appelant, et « garder déverrouillé » n'insiste pas sans fin.
+#[tokio::test]
+async fn deverrouillage_rate_dit_et_limite() {
+    let banc = Banc::nouveau("api-rate");
+    let s = fausse_session(|_| json!({"etat": "ok"})).await;
+    let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01", "port": s.port}]}));
+    let port = api(&chef).await;
+    let t = tel(&chef, 0);
+    t.regler("prêt", "");
+    s.refuse.store(true, Ordering::SeqCst);
+    let (code, v) = poster(port, "/api/deverrouiller", json!({"tel": "01", "duree": 600})).await;
+    assert_eq!((code, v["rates"][0]["nom"].clone(), v["rates"][0]["erreur"].clone()), (200, json!("01"), json!("HTTP 500")));
+    assert!(t.etat.lock().unwrap().garder_jusqua.is_some(), "un essai raté : un autre");
+    for _ in 0..4 {
+        t.suivre_usage(&chef, &json!({})).await;
+    }
+    assert_eq!(s.boutons().iter().filter(|b| *b == DEVERROUILLER).count(), 2, "deux ouvertures ratées, puis plus rien");
+
+    s.refuse.store(false, Ordering::SeqCst);
+    let (_, v) = poster(port, "/api/deverrouiller", json!({"tel": "01", "duree": 600})).await;
+    assert_eq!(v["rates"], json!([]));
+    assert_eq!(t.etat.lock().unwrap().ouvertures_ratees, 0);
+}
+
 #[tokio::test]
 async fn api_repos_et_video_defaut() {
     let banc = Banc::nouveau("api-repos");

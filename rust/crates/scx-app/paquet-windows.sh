@@ -22,7 +22,7 @@ rm -rf "$D"; mkdir -p "$D/Resources/ddi"
 cp target/$CIBLE/release/scx-app.exe "$D/ios-scrcpy.exe"
 cp target/win-statique/$CIBLE/release/scx.exe "$D/scx.exe"
 DDI=${DDI:-$HOME/.local/share/scx/ddi}
-cp "$ICI/pilote-apple.ps1" "$D/Resources/"
+cp "$ICI/pilote-apple.ps1" "$ICI/filtre-usb.ps1" "$D/Resources/"
 for f in Image.dmg Image.trustcache BuildManifest.plist; do cp "$DDI/$f" "$D/Resources/ddi/"; done
 [ -f "${WDA_NON_SIGNE:-}" ] && cp "$WDA_NON_SIGNE" "$D/Resources/wda.ipa" || { echo "WDA_NON_SIGNE manque" >&2; exit 1; }
 LC_ALL=en_US.UTF-8 makensis -V2 -INPUTCHARSET UTF8 -DVERSION="$VERSION" -DDOSSIER="$PWD/$D" -DICONE="$ICI/icons/icon.ico" -DSORTIE="$SORTIE/ios-scrcpy-windows-setup.exe" "$ICI/windows.nsi"

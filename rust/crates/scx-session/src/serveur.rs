@@ -597,7 +597,7 @@ async fn post(e: &Etat, chemin: &str, c: &Value, role: &str) -> Result<Response>
                         let s = s.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(2500)).await;
-                            if let Err(e) = s.accepter_confiance().await {
+                            if let Err(e) = s.accepter_confiance(false).await {
                                 journal(&format!("{e:#}"));
                             }
                         });
@@ -770,6 +770,14 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
         "raccourci_etat" => Ok(json_rep(StatusCode::OK, s.etat_raccourci())),
         // Wi-Fi de base de la ferme : profil posé par USB puis validé dans Réglages
         "wifi_installer" => Ok(ok_msg(s.installer_wifi(c["forcer"].as_bool() == Some(true))?)),
+        // « Faire confiance à cet ordinateur ? » : « Oui », puis le code
+        "confiance" => {
+            s.diffuseur.demander(Demande::Reveil);
+            s.accepter_confiance(true).await?;
+            Ok(ok_msg("Confiance accordée"))
+        }
+        // le code de l'iPhone, tapé seulement si l'écran le demande
+        "code" => Ok(ok_msg(s.taper_code().await?)),
         "wifi_etat" => Ok(json_rep(StatusCode::OK, s.etat_wifi())),
         "glisser" => {
             // Volets d'iOS : notifications (haut gauche), Centre de contrôle (haut droit), recherche
@@ -801,7 +809,8 @@ async fn outil(s: &Arc<Session>, c: &Value) -> Result<Response> {
             let t: String = c["texte"].as_str().unwrap_or("").chars().take(5000).collect();
             let ignores = d.taper(&t).await?;
             let n = ignores.chars().count();
-            Ok(ok_msg(if n > 0 { format!("Texte tapé ({n} caractère(s) ignoré(s))") } else { "Texte tapé".into() }))
+            let message = if n > 0 { format!("Texte tapé ({n} caractère(s) ignoré(s))") } else { "Texte tapé".into() };
+            Ok(json_rep(StatusCode::OK, json!({"ok": true, "message": message, "ignores": n})))
         }
         "tourner" => {
             let r = d.tourner(c["sens"].as_str().unwrap_or("gauche")).await?;
