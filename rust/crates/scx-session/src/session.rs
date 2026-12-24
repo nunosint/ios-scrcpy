@@ -539,7 +539,7 @@ impl Session {
         bail!("iPhone toujours verrouillé après le code : est-ce bien celui de la ferme ?")
     }
 
-    /// Le pavé du code est à l'écran, aucun chiffre tapé (lu sur une capture). Erreur s'il en reste : le code partirait
+    /// Le code est demandé à l'écran, aucun chiffre tapé (lu sur une capture). Erreur s'il en reste : le code partirait
     /// de travers et compterait comme un essai faux.
     async fn pave_vide(&self) -> Result<bool> {
         match self.champ_du_code().await {
@@ -571,7 +571,8 @@ impl Session {
             bail!("un code vient d'être tapé : réessaie dans 10 s");
         }
         *self.dernier_code.lock().unwrap() = Some(Instant::now());
-        d.envoyer(Ordre::Code(code))?;
+        // « \u{8} » : le champ peut être invisible et déjà entamé
+        d.envoyer(Ordre::Code(format!("\u{8}{code}")))?;
         for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(1200)).await;
             if self.champ_du_code().await.is_none() {
@@ -1347,7 +1348,7 @@ impl Session {
             bail!("« Oui » touché, mais la demande du code n'est pas à l'écran : rien n'a été tapé");
         }
         *self.dernier_code.lock().unwrap() = Some(Instant::now());
-        d.envoyer(Ordre::Code(code))?;
+        d.envoyer(Ordre::Code(format!("\u{8}{code}")))?;
         journal("demande de confiance : code de l'iPhone tapé");
         tokio::time::sleep(Duration::from_millis(2500)).await;
         Ok(true)

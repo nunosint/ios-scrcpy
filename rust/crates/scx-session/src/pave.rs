@@ -7,6 +7,29 @@ pub enum Champ {
     Vide,
     /// des chiffres y sont déjà : un code tapé par-dessus partirait de travers
     Entame,
+    /// la feuille d'iOS (Réglages › Touch ID et code, faire confiance à un ordinateur) : ses ronds ne se voient pas
+    Cache,
+}
+
+/// La feuille « Tapez votre code » d'iOS : un cadenas bleu centré en haut, deux ou trois lignes, puis rien (le champ et
+/// ses touches manquent à la capture).
+fn feuille(img: &image::RgbImage) -> bool {
+    let (l, h) = (img.width(), img.height());
+    let Some(((cx, _), b, n)) = crate::wifi::zone(img, (0.3, 0.09, 0.7, 0.24), crate::wifi::bleu) else { return false };
+    if n < 200 || (cx - 0.5).abs() > 0.03 || !(0.05..0.16).contains(&(b.2 - b.0)) {
+        return false;
+    }
+    let fond = img.get_pixel(l / 10, h * 9 / 10).0;
+    let uni = |x: u32, y: u32| img.get_pixel(x, y).0.iter().zip(fond).all(|(a, b)| a.abs_diff(b) < 8);
+    let (mut pareils, mut total) = (0, 0);
+    for y in (h * 42 / 100..h * 97 / 100).step_by(4) {
+        for x in (l * 3 / 100..l * 97 / 100).step_by(4) {
+            pareils += uni(x, y) as u32;
+            total += 1;
+        }
+    }
+    // le reste : la pastille d'AssistiveTouch
+    pareils * 100 > total * 92
 }
 
 struct Rond {
@@ -98,7 +121,7 @@ pub fn champ(img: &image::RgbImage) -> Option<Champ> {
             return Some(if ligne.iter().all(|r| r.creux) { Champ::Vide } else { Champ::Entame });
         }
     }
-    None
+    feuille(img).then_some(Champ::Cache)
 }
 
 #[cfg(test)]
@@ -130,6 +153,24 @@ mod essais {
         assert_eq!(champ(&ecran(5, 0, 90, 250)), None, "les points d'une page ne sont pas un code");
         assert_eq!(champ(&ecran(0, 0, 90, 250)), None);
         assert_eq!(champ(&image::RgbImage::new(750, 1334)), None, "écran éteint");
+    }
+
+    #[test]
+    fn feuille_du_code() {
+        // SE 3, « Tapez votre code » (Louane, 2026-12-24) : cadenas de 60 × 86 en haut, pastille d'AssistiveTouch à droite
+        let dessin = |cadenas: bool, plus_bas: bool| {
+            image::RgbImage::from_fn(750, 1334, |x, y| {
+                image::Rgb(match () {
+                    _ if cadenas && (345..405).contains(&x) && (173..259).contains(&y) => [0, 136, 255],
+                    _ if (625..745).contains(&x) && (223..343).contains(&y) => [160; 3],
+                    _ if plus_bas && (60..690).contains(&x) && (700..1200).contains(&y) => [230; 3],
+                    _ => [255; 3],
+                })
+            })
+        };
+        assert_eq!(champ(&dessin(true, false)), Some(Champ::Cache));
+        assert_eq!(champ(&dessin(false, false)), None, "page blanche");
+        assert_eq!(champ(&dessin(true, true)), None, "une page de Réglages avec son icône bleue");
     }
 
     /// Sur de vraies captures, gardées hors du dépôt : SCX_CAPTURES=dossier cargo test -p scx-session captures -- --ignored --nocapture
