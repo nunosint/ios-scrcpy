@@ -41,6 +41,8 @@ const OUBLI_DEBRANCHE: Duration = Duration::from_secs(600);
 const GRACE_USB: Duration = Duration::from_secs(10);
 /// s : avant de relancer après 1, 2, 3, 4+ échecs d'affilée
 const ATTENTES: [u64; 4] = [0, 15, 30, 60];
+/// « Garder déverrouillé » abandonne après ces ouvertures ratées de suite.
+const ESSAIS_OUVERTURE: u32 = 2;
 /// s : une session qui tient ça remet les compteurs à zéro
 const STABLE: Duration = Duration::from_secs(180);
 /// s : arrêt demandé poliment, puis le groupe est tué
@@ -219,6 +221,8 @@ struct Etat {
     garder_jusqua: Option<Instant>,
     /// Utilisé depuis le dernier verrouillage réussi (ou jamais verrouillé) : à verrouiller au repos
     a_verrouiller: bool,
+    /// Ouvertures ratées de suite : « garder déverrouillé » s'arrête à ESSAIS_OUVERTURE
+    ouvertures_ratees: u32,
     verrouille_a: Option<Instant>,
     verrous_rates: u32,
     lance_a: Instant,
@@ -625,6 +629,7 @@ impl Chef {
                 dernier_usage: maintenant,
                 garder_jusqua: None,
                 a_verrouiller: true,
+                ouvertures_ratees: 0,
                 verrouille_a: None,
                 verrous_rates: 0,
                 lance_a: maintenant,
@@ -1398,6 +1403,8 @@ impl Chef {
                 if tels.is_empty() {
                     return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {cible}")})).await;
                 }
+                // iPhones qui ne se sont pas ouverts, avec la raison
+                let mut rates: Vec<Value> = Vec::new();
                 match chemin {
                     "/api/deverrouiller" | "/api/verrouiller" => {
                         for t in &tels {
@@ -1409,8 +1416,14 @@ impl Chef {
                                 // après tout autre usage (300 s avant : 6 min ouvert sans personne)
                                 let repos = self.repos.lock().unwrap().as_secs_f64();
                                 let duree = requete.corps.get("duree").and_then(|d| d.as_f64()).unwrap_or(repos).clamp(0.0, 3600.0);
-                                t.etat.lock().unwrap().garder_jusqua = Some(Instant::now() + Duration::from_secs_f64(duree));
-                                t.deverrouiller(true).await;
+                                {
+                                    let mut e = t.etat.lock().unwrap();
+                                    e.garder_jusqua = Some(Instant::now() + Duration::from_secs_f64(duree));
+                                    e.ouvertures_ratees = 0;
+                                }
+                                if let Some(m) = t.deverrouiller(true).await {
+                                    rates.push(json!({"nom": t.nom(), "erreur": m}));
+                                }
                             } else {
                                 t.etat.lock().unwrap().garder_jusqua = None;
                                 t.verrouiller().await;
@@ -1440,7 +1453,7 @@ impl Chef {
                     }
                 }
                 let resumes: Vec<Value> = tels.iter().map(|t| t.resume(self)).collect();
-                http::repondre(flux, 200, &json!({"telephones": resumes})).await
+                http::repondre(flux, 200, &json!({"telephones": resumes, "rates": rates})).await
             }
             // Relancer la session d'un iPhone (arrêt propre puis redémarrage) ou sa prise USB (comme un rebranchement)
             ("POST", chemin @ ("/api/icones_lire" | "/api/icones_ecrire")) => {
@@ -2056,14 +2069,34 @@ impl Telephone {
 
     /// `force` : demandé par quelqu'un (app, API, test). L'état gardé ici peut être faux (iOS reverrouille seul,
     /// bouton latéral pressé à la main) : l'ordre part quand même, sans risque pour un iPhone déjà ouvert.
-    async fn deverrouiller(&self, force: bool) {
+    /// Rend l'erreur de l'iPhone s'il ne s'ouvre pas.
+    async fn deverrouiller(&self, force: bool) -> Option<String> {
         let _ecran = self.ecran.lock().await;
         self.etat.lock().unwrap().dernier_usage = Instant::now();
         if self.etat.lock().unwrap().deverrouille && !force {
-            return;
+            return None;
         }
-        if self.bouton("deverrouiller", 15).await {
-            self.etat.lock().unwrap().deverrouille = true;
+        let r = http::appel_session_code(self.port(), &self.jeton, "/bouton", &json!({"nom": "deverrouiller"}), Duration::from_secs(20)).await;
+        let erreur = match r {
+            Ok((200, _)) => None,
+            Ok((c, v)) => Some(v.get("erreur").and_then(|e| e.as_str()).map_or_else(|| format!("HTTP {c}"), str::to_owned)),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        let mut e = self.etat.lock().unwrap();
+        match erreur {
+            None => {
+                e.deverrouille = true;
+                e.ouvertures_ratees = 0;
+                None
+            }
+            Some(m) => {
+                // « garder déverrouillé » réessayait toutes les 3 s, sans fin (EA201E, 2026-12-24)
+                e.ouvertures_ratees += 1;
+                if e.ouvertures_ratees >= ESSAIS_OUVERTURE {
+                    e.garder_jusqua = None;
+                }
+                Some(m)
+            }
         }
     }
 

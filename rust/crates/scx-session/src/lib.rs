@@ -21,6 +21,7 @@ pub mod maitre;
 pub mod memoire;
 pub mod offre;
 pub mod outils;
+pub mod pave;
 pub mod photos;
 pub mod preparer;
 pub mod presse;

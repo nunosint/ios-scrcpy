@@ -54,6 +54,20 @@ try {
     Write-Output $partage
   }
 
+  # iPhones coupés par le filtre USB d'Apple, ou perdus par son service : relancés tout seuls (filtre-usb.ps1). Le script
+  # tourne en SYSTEM : rangé là où seul un administrateur écrit.
+  if (Test-Path "$Prog\Resources\filtre-usb.ps1") {
+    $usb = "$env:ProgramFiles\ios-scrcpy-usb"
+    New-Item -ItemType Directory -Force $usb | Out-Null
+    Copy-Item "$Prog\Resources\filtre-usb.ps1" "$usb\filtre.ps1" -Force
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$usb\filtre.ps1`""
+    $quand = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(3) -RepetitionInterval (New-TimeSpan -Minutes 2)
+    $qui = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+    $reglages = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew -Hidden
+    Register-ScheduledTask -TaskName 'ios-scrcpy filtre USB' -Description 'Relance la prise des iPhones que Windows a perdus' -Action $action -Trigger $quand -Principal $qui -Settings $reglages -Force | Out-Null
+    Write-Output 'prises des iPhones surveillées'
+  }
+
   Etape 'Ferme des iPhones'
   New-Item -ItemType Directory -Force $Ferme, "$Maison\.local\share\scx\ddi" | Out-Null
   if (-not (Test-Path "$Ferme\jeton-chef")) {

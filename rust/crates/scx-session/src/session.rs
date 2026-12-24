@@ -514,6 +514,73 @@ impl Session {
         Ok(())
     }
 
+    /// Après le code, l'iPhone s'est-il ouvert ? Mathéo restait sur son pavé et la ferme le disait ouvert (2026-12-24).
+    /// Des chiffres perdus laissent le champ entamé, sans essai compté : on efface et on retape, une fois.
+    async fn verifier_ouverture(&self, hid: &Doigt, code: String) -> Result<()> {
+        for retape in [false, true] {
+            let debut = Instant::now();
+            while debut.elapsed() < Duration::from_millis(3500) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                // muet : on ne sait pas, comme avant
+                if crate::developpeur::verrouille(&*self.provider).await != Some(true) {
+                    *self.dernier_code.lock().unwrap() = None;
+                    return Ok(());
+                }
+            }
+            if !retape && self.champ_du_code().await == Some(crate::pave::Champ::Entame) {
+                journal("déverrouillage : chiffres perdus, champ effacé, code retapé");
+                *self.dernier_code.lock().unwrap() = Some(Instant::now());
+                hid.envoyer(Ordre::Code(format!("\u{8}{code}")))?;
+                continue;
+            }
+            break;
+        }
+        journal("déverrouillage : code tapé, iPhone toujours verrouillé");
+        bail!("iPhone toujours verrouillé après le code : est-ce bien celui de la ferme ?")
+    }
+
+    /// Le pavé du code est à l'écran, aucun chiffre tapé (lu sur une capture). Erreur s'il en reste : le code partirait
+    /// de travers et compterait comme un essai faux.
+    async fn pave_vide(&self) -> Result<bool> {
+        match self.champ_du_code().await {
+            Some(crate::pave::Champ::Entame) => {
+                *self.dernier_code.lock().unwrap() = None;
+                bail!("des chiffres sont déjà saisis sur l'iPhone : rien n'a été tapé")
+            }
+            c => Ok(c.is_some()),
+        }
+    }
+
+    async fn champ_du_code(&self) -> Option<crate::pave::Champ> {
+        let png = tokio::time::timeout(Duration::from_secs(3), self.ecran.png()).await.ok()?.ok()?;
+        tokio::task::spawn_blocking(move || crate::pave::champ(&image::load_from_memory(&png).ok()?.to_rgb8())).await.ok()?
+    }
+
+    /// Tape le code de l'iPhone là où il est demandé, une seule fois. L'appelant n'a pas à le connaître.
+    pub async fn taper_code(&self) -> Result<&'static str> {
+        let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
+        let code = code_iphone();
+        if code.is_empty() {
+            bail!("la ferme n'a pas le code de cet iPhone");
+        }
+        if !self.pave_vide().await? {
+            bail!("aucune demande de code à l'écran : rien n'a été tapé");
+        }
+        let reste = self.dernier_code.lock().unwrap().map(|t| Duration::from_secs(10).saturating_sub(t.elapsed()));
+        if reste.is_some_and(|r| !r.is_zero()) {
+            bail!("un code vient d'être tapé : réessaie dans 10 s");
+        }
+        *self.dernier_code.lock().unwrap() = Some(Instant::now());
+        d.envoyer(Ordre::Code(code))?;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            if self.champ_du_code().await.is_none() {
+                return Ok("Code accepté");
+            }
+        }
+        bail!("la demande de code est toujours là : est-ce bien le code de cet iPhone ?")
+    }
+
     /// iPhone à bouton : on appuie comme à la main, et le journal d'iOS dit si le pavé s'est ouvert. Avec une empreinte
     /// enregistrée, iOS ne l'ouvre que si le capteur a déjà refusé un doigt ; sinon il attend le doigt, même quand c'est
     /// le vrai bouton qu'on presse avec un objet (SE A0401E, iOS 27.2.1, mesuré le 2026-12-20). On le dit alors, sans
@@ -538,13 +605,14 @@ impl Session {
             }
             if pave.pret(Duration::from_millis(500)).await {
                 hid.bouton("accueil").await?;
-                if !pave.affiche(Duration::from_millis(1200)).await {
+                // iOS 26.6 n'annonce pas le pavé dans son journal : la capture le montre
+                if !pave.affiche(Duration::from_millis(1200)).await && !self.pave_vide().await? {
                     // appui perdu pendant le réveil ? un dernier
                     hid.bouton("accueil").await?;
-                    if !pave.affiche(Duration::from_millis(1200)).await {
+                    if !pave.affiche(Duration::from_millis(1200)).await && !self.pave_vide().await? {
                         *self.dernier_code.lock().unwrap() = None;
-                        journal("déverrouillage : deux appuis, iOS n'ouvre pas le code");
-                        bail!("iOS attend un doigt sur le bouton : retire l'empreinte de l'iPhone (Réglages › Touch ID et code)");
+                        journal("déverrouillage : deux appuis, le pavé du code ne s'ouvre pas");
+                        bail!("le pavé du code ne s'ouvre pas : si une empreinte est enregistrée, iOS attend le doigt (Réglages › Touch ID et code)");
                     }
                 }
                 // le pavé prend le clavier
@@ -611,6 +679,9 @@ impl Session {
                 // pas deux codes en 10 s : des clics répétés sur un mauvais code finiraient par bloquer l'iPhone
                 let recent = self.dernier_code.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
                 if code.is_empty() || recent {
+                    if recent && !home && crate::developpeur::verrouille(&*self.provider).await == Some(true) {
+                        bail!("un code vient d'être tapé sans effet : réessaie dans 10 s");
+                    }
                     return Ok(());
                 }
                 *self.dernier_code.lock().unwrap() = Some(Instant::now());
@@ -623,6 +694,12 @@ impl Session {
                     // mesuré sur un SE 3 (A0401E) parti écran éteint : à 150 ms, l'invite n'est pas prête et les 4
                     // premiers chiffres se perdent. Écran déjà allumé, 150 ms suffisent.
                     tokio::time::sleep(Duration::from_millis(if eteint { 750 } else { 150 })).await;
+                }
+                // déjà ouvert : le code s'écrirait dans l'app affichée (Telegram, Roméo, 2026-12-20)
+                let ouvert = async || !home && crate::developpeur::verrouille(&*self.provider).await == Some(false);
+                if ouvert().await {
+                    *self.dernier_code.lock().unwrap() = None;
+                    return Ok(());
                 }
                 let mut touches = None;
                 if code.chars().all(|c| c.is_ascii_digit()) && self.wda_actif() && !self.touches_invisibles.load(Ordering::Relaxed) {
@@ -654,17 +731,23 @@ impl Session {
                     // le pavé est déjà là après la touche « Utiliser le code » (iPhone à bouton home)
                     if !home {
                         tokio::time::sleep(Duration::from_millis(450)).await;
+                        if ouvert().await {
+                            *self.dernier_code.lock().unwrap() = None;
+                            return Ok(());
+                        }
                     }
-                    hid.envoyer(Ordre::Code(code))?;
-                    // Si l'iPhone était déjà déverrouillé (invisible sur iOS 27), les chiffres ont pu ouvrir la
-                    // recherche : un appui sur Accueil la referme et ne gêne pas sinon. En fond.
-                    let h = hid.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(600)).await;
-                        let _ = h.bouton("accueil").await;
-                    });
+                    hid.envoyer(Ordre::Code(code.clone()))?;
+                    if home {
+                        // Si l'iPhone était déjà déverrouillé (invisible sur iOS 27), les chiffres ont pu ouvrir la
+                        // recherche : un appui sur Accueil la referme et ne gêne pas sinon. En fond.
+                        let h = hid.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                            let _ = h.bouton("accueil").await;
+                        });
+                    }
                 }
-                Ok(())
+                if home { Ok(()) } else { self.verifier_ouverture(&hid, code).await }
             }
             "verrouiller" => {
                 *self.dernier_code.lock().unwrap() = None;
@@ -1225,9 +1308,11 @@ impl Session {
     }
 
     /// « Faire confiance à cet ordinateur ? » par-dessus l'écran : « Oui », puis le code de l'iPhone. L'alerte est
-    /// reconnue à son texte, lu par WDA ; sans WDA, rien n'est touché. Rend vrai si elle a été acceptée.
-    pub async fn accepter_confiance(&self) -> Result<bool> {
-        if !self.wda_actif() || !self.wda.texte_alerte().await.is_some_and(|t| crate::wifi::demande_confiance(&t)) {
+    /// reconnue à son texte, lu par WDA. `demande` : quelqu'un la voit et le demande, ses boutons suffisent (SE sans
+    /// WDA). Rend vrai si elle a été acceptée.
+    pub async fn accepter_confiance(&self, demande: bool) -> Result<bool> {
+        let lue = self.wda_actif() && self.wda.texte_alerte().await.is_some_and(|t| crate::wifi::demande_confiance(&t));
+        if !lue && !demande {
             return Ok(false);
         }
         let d = self.doigt().ok_or_else(|| anyhow!("il faut le doigt HID de la session"))?;
@@ -1246,6 +1331,20 @@ impl Session {
         let reste = self.dernier_code.lock().unwrap().map(|t| Duration::from_secs(10).saturating_sub(t.elapsed()));
         if let Some(r) = reste.filter(|r| !r.is_zero()) {
             tokio::time::sleep(r + Duration::from_millis(200)).await;
+        }
+        // une autre alerte a pu se poser par-dessus (« Terminer de configurer l'iPhone », 28201E, 2026-12-24) : le code
+        // ne part que devant sa demande
+        let mut vu = self.pave_vide().await?;
+        for _ in 0..3 {
+            if vu {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            vu = self.pave_vide().await?;
+        }
+        // WDA lisait l'alerte et ne la lit plus : sa demande de code a pris la place
+        if !vu && !(lue && self.wda.texte_alerte().await.is_none()) {
+            bail!("« Oui » touché, mais la demande du code n'est pas à l'écran : rien n'a été tapé");
         }
         *self.dernier_code.lock().unwrap() = Some(Instant::now());
         d.envoyer(Ordre::Code(code))?;
@@ -1448,7 +1547,7 @@ impl Session {
         self.fermer_les_apps(&d).await.context("apps pas fermées, Wi-Fi laissé tel quel")?;
         self.deposer_profil_wifi(r, true).await?;
         etape_wifi(&format!("profil « {nom} » déposé"));
-        if let Err(e) = self.accepter_confiance().await {
+        if let Err(e) = self.accepter_confiance(false).await {
             journal(&format!("{e:#}"));
         }
         let fin = self.valider_profil(&d, &id).await;
@@ -1602,7 +1701,7 @@ impl Session {
                     journal("raccourci : iPhone verrouillé, déverrouillage");
                     deverrouiller().await?;
                     d.url("com.apple.shortcuts", lien).await?;
-                } else if self.accepter_confiance().await.unwrap_or(false) {
+                } else if self.accepter_confiance(false).await.unwrap_or(false) {
                     d.url("com.apple.shortcuts", lien).await?;
                 }
             }
