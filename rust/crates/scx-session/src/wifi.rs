@@ -179,7 +179,7 @@ mod tests {
 // ── Validation du profil sans WDA : l'écran est lu sur la capture CoreDevice, par couleurs ──────────────────
 // (positions en fractions de l'écran, comme les touchers du doigt HID ; mêmes repères sur tous les modèles)
 
-fn bleu(p: &image::Rgb<u8>) -> bool {
+pub(crate) fn bleu(p: &image::Rgb<u8>) -> bool {
     let [r, g, b] = p.0;
     b > 190 && r < 110 && (70..200).contains(&g) && b as i32 - r as i32 > 110
 }
@@ -190,7 +190,7 @@ fn rouge(p: &image::Rgb<u8>) -> bool {
 }
 
 /// Pixels qui passent le filtre dans la zone (fractions) : (centre, boîte x0 y0 x1 y1, nombre)
-fn zone(img: &image::RgbImage, (x0, y0, x1, y1): (f64, f64, f64, f64), f: fn(&image::Rgb<u8>) -> bool) -> Option<((f64, f64), (f64, f64, f64, f64), usize)> {
+pub(crate) fn zone(img: &image::RgbImage, (x0, y0, x1, y1): (f64, f64, f64, f64), f: fn(&image::Rgb<u8>) -> bool) -> Option<((f64, f64), (f64, f64, f64, f64), usize)> {
     let (l, h) = (img.width() as f64, img.height() as f64);
     let (px0, py0, px1, py1) = ((x0 * l) as u32, (y0 * h) as u32, ((x1 * l) as u32).min(img.width()), ((y1 * h) as u32).min(img.height()));
     let (mut n, mut sx, mut sy) = (0usize, 0f64, 0f64);
