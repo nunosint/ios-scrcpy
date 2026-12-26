@@ -38,23 +38,23 @@ impl Lecteur<'_> {
 }
 
 #[derive(Default)]
-struct Ecrivain {
+pub(crate) struct Ecrivain {
     bits: Vec<u8>,
 }
 
 impl Ecrivain {
-    fn u(&mut self, n: usize, v: u64) {
+    pub(crate) fn u(&mut self, n: usize, v: u64) {
         for i in 0..n {
             self.bits.push(((v >> (n - 1 - i)) & 1) as u8);
         }
     }
-    fn ue(&mut self, v: u64) {
+    pub(crate) fn ue(&mut self, v: u64) {
         let v = v + 1;
         let n = 64 - v.leading_zeros() as usize;
         self.u(n - 1, 0);
         self.u(n, v);
     }
-    fn octets(mut self) -> Vec<u8> {
+    pub(crate) fn octets(mut self) -> Vec<u8> {
         self.bits.push(1); // rbsp_stop_one_bit
         while self.bits.len() % 8 != 0 {
             self.bits.push(0);
@@ -76,7 +76,7 @@ fn rbsp(nal: &[u8]) -> Vec<u8> {
     out
 }
 
-fn ebsp(rbsp: &[u8]) -> Vec<u8> {
+pub(crate) fn ebsp(rbsp: &[u8]) -> Vec<u8> {
     let (mut out, mut zeros) = (Vec::with_capacity(rbsp.len() + 8), 0);
     for &x in rbsp {
         if zeros >= 2 && x <= 3 {

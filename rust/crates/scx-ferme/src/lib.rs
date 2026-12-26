@@ -2206,6 +2206,25 @@ impl Telephone {
         video
     }
 
+    /// Passé en captures (1 image/s) alors que son iOS sait filmer : juste après le montage de l'image développeur,
+    /// un iPhone en iOS 27 répond parfois « pas de flux », et il restait à 1 image/s jusqu'au débranchement.
+    fn flux_a_reessayer(&self) -> bool {
+        self.sans_flux_coredevice.load(std::sync::atomic::Ordering::Relaxed) && self.ios_majeur().is_some_and(|n| n >= 27)
+    }
+
+    /// Redemande le flux CoreDevice à la session en marche ; elle ne change rien si l'iPhone refuse encore.
+    async fn reprendre_coredevice(&self, chef: &Chef) {
+        let lancee = self.video_lancee.lock().unwrap().clone();
+        if lancee.as_deref() != Some("captures") {
+            return;
+        }
+        if let Ok((200, _)) = http::appel_session_code(self.port(), &self.jeton, "/video", &json!({"mode": "coredevice"}), Duration::from_secs(60)).await {
+            *self.video_lancee.lock().unwrap() = Some("coredevice".into());
+            self.sans_flux_coredevice.store(false, std::sync::atomic::Ordering::Relaxed);
+            chef.noter(&self.nom(), "flux CoreDevice revenu", "vidéo basculée à chaud : captures → coredevice");
+        }
+    }
+
     /// Version majeure d'iOS relevée par USB (mesures), si on la connaît.
     fn ios_majeur(&self) -> Option<u32> {
         self.mesures.lock().unwrap().get("ios")?.as_str()?.split('.').next()?.trim().parse().ok()
@@ -2681,6 +2700,7 @@ impl Telephone {
     async fn surveiller(&self, chef: &Chef, enfant: &mut Child) {
         let mut mauvais_depuis: Option<Instant> = None;
         let mut stable = false;
+        let mut essai_coredevice = Instant::now();
         loop {
             self.pause(Duration::from_secs(3)).await;
             if !self.voulu() || chef.arrete() {
@@ -2722,6 +2742,10 @@ impl Telephone {
                 if chef.verrouiller_au_repos {
                     self.suivre_usage(chef, s).await;
                 }
+                if essai_coredevice.elapsed() >= REESSAI_COREDEVICE && self.flux_a_reessayer() {
+                    essai_coredevice = Instant::now();
+                    self.reprendre_coredevice(chef).await;
+                }
                 // iOS mis à jour (26 → 27…) ou iPhone signé depuis le lancement : le bon mode n'est plus celui
                 // de la session, on la relance dans le bon
                 let lancee = self.video_lancee.lock().unwrap().clone();
@@ -2759,6 +2783,9 @@ impl Telephone {
         }
     }
 }
+
+/// iPhone en iOS 27 tombé en captures : le flux CoreDevice est redemandé à ce rythme.
+const REESSAI_COREDEVICE: Duration = Duration::from_secs(20);
 
 /// Utilisé à la main : pas de verrouillage au repos avant ce temps sans toucher l'écran.
 const MAIN: Duration = Duration::from_secs(300);

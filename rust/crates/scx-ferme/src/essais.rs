@@ -1748,6 +1748,11 @@ fn coredevice_remplace_avant_ios_27() {
     // essayé sans flux : captures, jusqu'à ce qu'il soit débranché (mise à jour d'iOS)
     tel(&chef, 1).sans_flux_coredevice.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(video_retenue(&tel(&chef, 1).arguments(&chef)), "captures");
+    // iOS 27 sait filmer : le flux lui est redemandé ; jamais à un iOS plus ancien, ni tant que rien n'a échoué
+    assert!(tel(&chef, 1).flux_a_reessayer());
+    tel(&chef, 0).sans_flux_coredevice.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(!tel(&chef, 0).flux_a_reessayer());
+    assert!(!tel(&chef, 2).flux_a_reessayer());
 }
 
 /// Un jeton passé à `scx session` ne commence jamais par « - » : clap le prendrait pour une option (vu le 10/12/2026 :

@@ -135,6 +135,9 @@ pub async fn ouvrir(t: &mut Tunnel, genre: Genre, session: uuid::Uuid) -> Result
     Ok(Media { udp, port_iphone, nous, iphone, _service: service })
 }
 
+/// Questions au service d'affichage, à 1 s d'écart, avant de conclure qu'il ne filme pas.
+const ESSAIS_ECRAN: u32 = 4;
+
 /// Le service d'affichage peut-il filmer cet iPhone ? (iOS 27+, image développeur de la même version)
 pub async fn verifier(provider: &dyn IdeviceProvider) -> Result<()> {
     let mut t = tokio::time::timeout(Duration::from_secs(30), doigt::tunnel(provider)).await.map_err(|_| anyhow!("tunnel : pas de réponse"))??;
@@ -142,9 +145,19 @@ pub async fn verifier(provider: &dyn IdeviceProvider) -> Result<()> {
         bail!("service d'affichage de CoreDevice absent : il faut iOS 27+ et l'image développeur de la même version d'iOS");
     }
     let mut s = doigt::relier::<DisplayServiceClient<Rw>>(&mut t).await.context("service d'affichage de CoreDevice")?;
-    let info = tokio::time::timeout(Duration::from_secs(15), s.get_media_support_info_action()).await.map_err(|_| anyhow!("service d'affichage : pas de réponse"))?;
-    let info = info.map_err(erreur_lisible)?;
-    if !format!("{info:?}").contains("Primary video display") {
+    // juste après le montage de l'image développeur, le service répond avant d'avoir trouvé l'écran
+    let mut filme = false;
+    for essai in 0..ESSAIS_ECRAN {
+        if essai > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let info = tokio::time::timeout(Duration::from_secs(15), s.get_media_support_info_action()).await.map_err(|_| anyhow!("service d'affichage : pas de réponse"))?;
+        filme = format!("{:?}", info.map_err(erreur_lisible)?).contains("Primary video display");
+        if filme {
+            break;
+        }
+    }
+    if !filme {
         bail!("pas de flux vidéo CoreDevice sur cet iPhone (son service d'affichage n'offre pas de vidéo avant iOS 27) : utilise --video wda");
     }
     Ok(())

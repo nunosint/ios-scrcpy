@@ -2358,8 +2358,10 @@ document.addEventListener("click", async (e) => {
 function etapeApple(o) {
   const c = etat.cle;
   const connecte = !!etat.aid.etat?.connecte;
-  const mode = etat.modeApple || (o.apple && !connecte ? "cle" : "identifiant");
-  const bascule = `<div class="bascule-apple"><button data-mode-apple="identifiant" class="${mode === "identifiant" ? "actif" : ""}">Identifiant Apple</button><button data-mode-apple="cle" class="${mode === "cle" ? "actif" : ""}">Clé d'API</button></div>`;
+  // identifiant Apple : sur Mac seulement (ailleurs, le formulaire ne pouvait qu'échouer)
+  const possible = aidPossible();
+  const mode = !possible ? "cle" : etat.modeApple || (o.apple && !connecte ? "cle" : "identifiant");
+  const bascule = !possible ? "" : `<div class="bascule-apple"><button data-mode-apple="identifiant" class="${mode === "identifiant" ? "actif" : ""}">Identifiant Apple</button><button data-mode-apple="cle" class="${mode === "cle" ? "actif" : ""}">Clé d'API</button></div>`;
   const note = applePassee() ? `<div class="note-passee">${ic("info")}<span>Étape passée : sans compte développeur, pas de WDA ; l'image passe par CoreDevice. Connecte-toi quand tu veux pour l'ajouter.</span></div>`
     : "";
   const facultatif = appleOk() ? "" : `<div class="note-passee">${ic("info")}<span><b>Facultatif.</b> Sans compte, l'iPhone s'affiche et se pilote déjà par CoreDevice (vidéo à partir d'iOS 27, sinon une capture par seconde). Un compte développeur Apple permet d'installer WDA, qui voit aussi l'écran des apps qui le masquent pendant une recopie (banques, vidéos protégées : écran noir en CoreDevice), avec des captures plus rapides. Tu peux le connecter plus tard.</span></div>`;
@@ -2978,10 +2980,14 @@ async function lireAid(tout = true) {
   }
   rendre();
 }
+const aidPossible = () => etat.aid.etat?.possible !== false;
 function blocIdentifiantApple(assistant = false) {
   const a = etat.aid, e = a.etat, occ = (k) => a.occupe === k;
   const tourne = (k, icone) => occ(k) ? ic("relance", "tourne") : ic(icone);
   if (!a.lu) { a.lu = true; setTimeout(lireAid); }
+  if (!aidPossible())
+    return `<div class="panneau aid"><div class="t">${ic("cle")}Identifiant Apple<span class="droite">Mac seulement</span></div>
+      <p class="aide-aid">La connexion par e-mail et mot de passe n'existe que dans l'app Mac. Ici, utilise une clé d'API App Store Connect (compte développeur payant).</p></div>`;
   if (assistant && !e?.connecte) {
     return `<form id="aid-connexion" class="aid-vertical">
       <div class="champ"><label>Identifiant Apple</label><input name="email" type="email" autocomplete="username" placeholder="nom@exemple.com" spellcheck="false" required ${a.occupe ? "readonly" : ""}></div>

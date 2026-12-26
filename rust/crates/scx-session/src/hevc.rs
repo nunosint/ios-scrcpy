@@ -138,6 +138,9 @@ impl Assembleur {
             return;
         }
         let t = type_nal(nal);
+        // le SPS réécrit partout : dans les réglages, et dans l'image clef qui le répète
+        let reecrit = if t == NAL_SPS { sps_sans_reordre(nal) } else { None };
+        let nal = reecrit.as_deref().unwrap_or(nal);
         let place = match t {
             NAL_VPS => Some(&mut self.vps),
             NAL_SPS => Some(&mut self.sps),
@@ -186,8 +189,11 @@ fn rbsp(nal: &[u8]) -> Vec<u8> {
 
 /// Taille de l'image décrite par un SPS, bords retirés (fenêtre de conformité).
 pub fn taille(sps: &[u8]) -> Option<(u64, u64)> {
-    let r = rbsp(sps);
-    let mut l = crate::h264::Lecteur { d: &r, p: 0 };
+    debut_sps(&mut crate::h264::Lecteur { d: &rbsp(sps), p: 0 }).map(|(taille, _)| taille)
+}
+
+/// Lit un SPS jusqu'à la fenêtre de conformité comprise : (taille, couches temporelles en plus de la première).
+fn debut_sps(l: &mut crate::h264::Lecteur) -> Option<((u64, u64), u64)> {
     l.u(4)?;
     let couches = l.u(3)?;
     l.u(1)?;
@@ -213,7 +219,41 @@ pub fn taille(sps: &[u8]) -> Option<(u64, u64)> {
         largeur = largeur.checked_sub((l.ue()? + l.ue()?) * ux)?;
         hauteur = hauteur.checked_sub((l.ue()? + l.ue()?) * uy)?;
     }
-    Some((largeur, hauteur))
+    Some(((largeur, hauteur), couches))
+}
+
+/// SPS (en-tête NAL compris) → le même, annonçant 0 image réordonnée : l'iPhone envoie ses images dans l'ordre.
+/// Quand le SPS en annonce, le décodeur de Windows les garde en réserve (4 annoncées : 4 images retenues, 134 ms à
+/// 30 i/s, bien plus quand l'écran bouge peu), et la fin d'un geste ne s'affiche qu'au geste suivant.
+pub fn sps_sans_reordre(nal: &[u8]) -> Option<Vec<u8>> {
+    let d = rbsp(nal);
+    let mut l = crate::h264::Lecteur { d: &d, p: 0 };
+    let (_, couches) = debut_sps(&mut l)?;
+    l.ue()?; // profondeur de la luminance
+    l.ue()?; // de la chrominance
+    l.ue()?; // log2_max_pic_order_cnt_lsb_minus4
+    let toutes = l.u(1)? == 1;
+    let reserve = l.p;
+    let mut e = crate::h264::Ecrivain::default();
+    let mut r = crate::h264::Lecteur { d: &d, p: 0 };
+    for _ in 0..reserve {
+        e.u(1, r.u(1)?);
+    }
+    for _ in 0..if toutes { couches + 1 } else { 1 } {
+        e.ue(l.ue()?); // sps_max_dec_pic_buffering_minus1, gardé
+        l.ue()?;
+        l.ue()?;
+        e.ue(0); // sps_max_num_reorder_pics
+        e.ue(0); // sps_max_latency_increase_plus1
+    }
+    // le reste tel quel, jusqu'au bit d'arrêt (le dernier à 1)
+    let fin = d.iter().rposition(|&o| o != 0).map(|i| i * 8 + 7 - d[i].trailing_zeros() as usize)?;
+    while l.p < fin {
+        e.u(1, l.u(1)?);
+    }
+    let mut sortie = nal.get(..2)?.to_vec();
+    sortie.extend(crate::h264::ebsp(&e.octets()));
+    Some(sortie)
 }
 
 /// « hev1.<espace><profil>.<compatibilité inversée>.<L|H><niveau>.<contraintes> » (ISO/IEC 14496-15 A.3.3.1)
@@ -265,6 +305,17 @@ mod tests {
         0x01, 0x40, 0x20, 0x05, 0xa1, 0x65, 0x95, 0x9a, 0x49, 0x32, 0xbc, 0x05, 0xa0, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20,
     ];
 
+    const SPS_VIDEOTOOLBOX: &[u8] = &[
+        0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x96,
+        0xa0, 0x02, 0x50, 0x80, 0x0a, 0x01, 0x62, 0x05, 0xee, 0x45, 0x91, 0x4b, 0xff, 0x2e, 0x7f, 0x13, 0xfa, 0xc0,
+        0x5a, 0x81, 0x01, 0x01, 0x00, 0x40,
+    ];
+    const SPS_RESERVE: &[u8] = &[
+        0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x96,
+        0xa0, 0x02, 0x50, 0x80, 0x0a, 0x01, 0x62, 0x05, 0x2e, 0xe4, 0x59, 0x14, 0xbf, 0xf2, 0xe7, 0xf1, 0x3f, 0xac,
+        0x05, 0xa8, 0x10, 0x10, 0x10, 0x04,
+    ];
+
     #[test]
     fn chaine_de_codec() {
         assert_eq!(chaine_codec(SPS).as_deref(), Some("hev1.1.6.L153.B0"));
@@ -273,6 +324,32 @@ mod tests {
     #[test]
     fn taille_du_sps() {
         assert_eq!(taille(SPS), Some((2560, 1440)));
+    }
+
+    /// (images gardées, réordonnées, latence) de la première couche
+    fn reserve(sps: &[u8]) -> (u64, u64, u64) {
+        let d = rbsp(sps);
+        let mut l = crate::h264::Lecteur { d: &d, p: 0 };
+        debut_sps(&mut l).unwrap();
+        for _ in 0..3 {
+            l.ue().unwrap();
+        }
+        l.u(1).unwrap();
+        (l.ue().unwrap(), l.ue().unwrap(), l.ue().unwrap())
+    }
+
+    #[test]
+    fn sps_sans_reserve() {
+        // flux de VideoToolbox (1184×2560) dont le SPS annonce 4 images réordonnées
+        let avant = SPS_RESERVE;
+        assert_eq!(reserve(avant), (4, 4, 0));
+        let apres = sps_sans_reordre(avant).unwrap();
+        assert_eq!(reserve(&apres), (4, 0, 0));
+        assert_eq!((taille(&apres), chaine_codec(&apres)), (taille(avant), chaine_codec(avant)));
+        // déjà à zéro : rendu à l'octet près, donc le reste du SPS est intact
+        assert_eq!(apres, SPS_VIDEOTOOLBOX);
+        assert_eq!(sps_sans_reordre(SPS_VIDEOTOOLBOX).unwrap(), SPS_VIDEOTOOLBOX);
+        assert_eq!(sps_sans_reordre(&avant[..12]), None, "tronqué : laissé tel quel");
     }
 
     #[test]

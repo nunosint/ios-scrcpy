@@ -3,6 +3,7 @@
 // (essais/donnees/api-ferme.json, le même que vérifient les essais Rust de /api/ferme).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { app, fauxTauri, donnee } from "./banc.mjs";
 
 const flotte = (ferme = donnee("api-ferme.json"), autres = []) => [{ machine: "Ce Mac", hote: "", ok: true, ferme }, ...autres];
@@ -173,4 +174,89 @@ test("setup : avancement en direct, étape « à toi », lancement envoyé à la
   delete ferme.setup; // ferme pas encore à jour
   js(`etat.flotte = ${JSON.stringify(flotte(ferme))}`);
   assert.match(js("pageSetup()"), /pas à jour/);
+});
+
+test("compte Apple : hors Mac, la clé d'API à la place d'un formulaire qui ne peut qu'échouer", async () => {
+  const { js } = await charger();
+  js("etat").aid.lu = true;
+  js("etat").aid.etat = { connecte: false, possible: true };
+  assert.match(js("etapeApple")({}), /id="aid-connexion"/, "Mac : e-mail et mot de passe");
+  js("etat").aid.etat = { connecte: false, possible: false };
+  const h = js("etapeApple")({});
+  assert.doesNotMatch(h, /aid-connexion|data-mode-apple/);
+  assert.match(h, /id="cle-id"/);
+  assert.match(js("blocIdentifiantApple")(), /Mac seulement/);
+});
+
+// Le moteur vidéo de la page de session, sans navigateur : décodeur, canevas et images factices.
+// clair(x, y) : ce que montre l'image, de 0 à 1 ; dessinMs : une carte graphique lente.
+async function jouer({ agent, clair, dessinMs = 0, images = 60, ecart = 8 }) {
+  const page = await readFile(new URL("../../crates/scx-session/session.html", import.meta.url), "utf8");
+  const code = page.slice(page.indexOf("function moteurVideo(api) {"), page.indexOf("// Dans le worker : reçoit le canevas"));
+  const L = 1136, H = 2464, recues = new Map(), retards = [];
+  let ouvertes = 0, derniere = -1;
+  const toile = (width, height, ecran) => {
+    const t = { width, height };
+    const ctx = {
+      fillRect() {},
+      drawImage(f) {
+        if (!ecran) return;
+        for (const debut = performance.now(); performance.now() - debut < dessinMs;);
+        derniere = f.timestamp / 16666;
+        retards.push(performance.now() - recues.get(derniere));
+      },
+      getImageData(x0, y0, l, h) {
+        const d = new Uint8ClampedArray(l * h * 4);
+        for (let y = 0; y < h; y++) for (let x = 0; x < l; x++) if (clair((x0 + x) / t.width, (y0 + y) / t.height)) d.fill(220, (y * l + x) * 4, (y * l + x) * 4 + 4);
+        return { data: d };
+      },
+    };
+    t.getContext = () => ctx;
+    return t;
+  };
+  const image = (timestamp) => { ouvertes++; let ferme = false; return { timestamp, displayWidth: L, displayHeight: H, clone: () => image(timestamp), close() { if (!ferme) { ferme = true; ouvertes--; } } }; };
+  class VideoDecoder {
+    static isConfigSupported = async () => ({ supported: true });
+    constructor(o) { this.o = o; this.state = "unconfigured"; this.decodeQueueSize = 0; }
+    configure() { this.state = "configured"; }
+    decode(c) { setImmediate(() => this.state === "configured" && this.o.output(image(c.timestamp))); }
+    flush() { return Promise.resolve(); }
+    close() { this.state = "closed"; }
+  }
+  const ecran = toile(1, 1, true);
+  let canal = null; // fermé à la fin : ouvert, il garde Node en vie
+  const moteur = new Function("navigator", "VideoDecoder", "EncodedVideoChunk", "setInterval", "MessageChannel", code + "; return moteurVideo;")(
+    { userAgent: agent }, VideoDecoder, class { constructor(o) { Object.assign(this, o); } }, () => 0, class { constructor() { canal = new MessageChannel(); return canal; } })(
+    { ecran, toile: (l, h) => toile(l, h, false), envoyer() {}, integre: false, apercu: false, ou: "essai", rogner: "auto" });
+  moteur.config({ codec: "hvc1.1.6.L150.B0", taille: [L, H] });
+  await new Promise((r) => setTimeout(r, 20));
+  const debut = performance.now();
+  for (let i = 0; i < images; i++) {
+    recues.set(i, debut + i * ecart);
+    moteur.video(i ? 1 : 0, new Uint8Array(4));
+    const reste = debut + (i + 1) * ecart - performance.now();
+    await new Promise((r) => (reste > 1 ? setTimeout(r, reste) : setImmediate(r)));
+  }
+  await new Promise((r) => setTimeout(r, 400));
+  moteur.fermer();
+  canal.port1.close();
+  return { taille: [ecran.width, ecran.height], retards, derniere, ouvertes };
+}
+const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+
+test("vidéo : une app sombre n'est pas zoomée", async () => {
+  const coin = (x, y) => x < 0.5 && y < 0.5, noir = () => false;
+  assert.deepEqual((await jouer({ agent: WINDOWS, clair: coin })).taille, [1136, 2461], "clair en haut à gauche seulement : l'écran entier");
+  for (const agent of [WINDOWS, MAC]) assert.deepEqual((await jouer({ agent, clair: noir })).taille, [1136, 2461], "écran noir : l'écran entier");
+  // WebKit rend en noir le tour d'une vraie image réduite : là, elle reste agrandie
+  const reduite = (x, y) => x < 0.7 && y < 0.7;
+  assert.ok((await jouer({ agent: MAC, clair: reduite })).taille[0] < 850);
+});
+
+test("vidéo : machine lente, le retard ne s'accumule pas et la dernière image est dessinée", async () => {
+  const r = await jouer({ agent: WINDOWS, clair: () => true, dessinMs: 30, images: 100 });
+  assert.equal(r.derniere, 99);
+  assert.ok(Math.max(...r.retards) < 400, `retard ${Math.round(Math.max(...r.retards))} ms`);
+  assert.ok(r.ouvertes <= 1, `${r.ouvertes} images gardées en mémoire`);
 });

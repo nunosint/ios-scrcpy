@@ -1667,5 +1667,7 @@
  "écran d'accueil : pas de réponse": "home screen: no answer",
  "écran d'accueil : {0} y est deux fois": "home screen: {0} is there twice",
  "écran pas reconnu (lu : {0})": "screen not recognised (read: {0})",
- "étape inconnue : {0}": "unknown step: {0}"
+ "étape inconnue : {0}": "unknown step: {0}",
+ "Mac seulement": "Mac only",
+ "La connexion par e-mail et mot de passe n'existe que dans l'app Mac. Ici, utilise une clé d'API App Store Connect (compte développeur payant).": "Signing in with an email and password only exists in the Mac app. Here, use an App Store Connect API key (paid developer account)."
 }
