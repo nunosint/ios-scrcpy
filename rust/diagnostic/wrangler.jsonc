@@ -1,0 +1,14 @@
+{
+  // Mise en ligne : npx wrangler deploy (depuis ce dossier), après npx wrangler d1 execute ios-scrcpy-diagnostic --remote --file base.sql
+  "name": "ios-scrcpy-diagnostic",
+  "main": "serveur.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "diag.nunosint.fr", "custom_domain": true }],
+  "triggers": { "crons": ["17 3 * * *"] },
+  "observability": { "enabled": false },
+  "vars": { "CLE_ORDRES": "CJb3sUvX0a9HxK8RAFlatLrIT0C6fvRGsZHgGz6ZDqc=" },
+  "d1_databases": [{ "binding": "DB", "database_name": "ios-scrcpy-diagnostic", "database_id": "26b39cb4-1b1a-416f-bdbd-9ba0e5c98d98" }],
+  "ratelimits": [{ "name": "FREIN", "namespace_id": "8701", "simple": { "limit": 120, "period": 60 } }]
+}

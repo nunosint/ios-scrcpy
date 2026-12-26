@@ -92,6 +92,13 @@ Windows 10 ou 11, 64 bits. Cette version est nouvelle : signale ce qui coince.
 
 ---
 
+## Aide à distance (facultative)
+
+Au premier lancement, l'app demande si le développeur peut recevoir ses journaux pour comprendre un problème. **Sans
+accord, rien n'est envoyé.** Les codes, mots de passe et textes tapés sont retirés, l'envoi est chiffré, et effacé au
+bout de 14 jours. Pas d'image de l'écran des iPhones. On change d'avis dans Paramètres › Général. Détails et code :
+[rust/diagnostic](rust/diagnostic/README.md).
+
 ## Ajouter un serveur
 
 Pour brancher beaucoup d'iPhones sur un PC qui reste allumé :

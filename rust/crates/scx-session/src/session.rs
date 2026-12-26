@@ -2140,6 +2140,7 @@ pub async fn lancer(mut o: Options) -> Result<()> {
         autre => bail!("la session Rust fait --video wda, coredevice ou captures ; « {autre} » reste dans ios_scrcpy.py"),
     }
     let video_wda = o.video == "wda";
+    journal(&format!("=== session scx {} · {} {} · vidéo {} · {} i/s, qualité {} · le {} ===", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, o.video, o.ips, o.qualite, jour_local()));
     let local = matches!(o.ecoute.as_str(), "127.0.0.1" | "localhost");
     if !local && o.jeton.is_none() && !o.sans_jeton {
         o.jeton = Some(jeton_hasard());
