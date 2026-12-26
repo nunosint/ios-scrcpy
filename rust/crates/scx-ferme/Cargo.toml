@@ -9,10 +9,22 @@ license.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 libc.workspace = true
+plist.workspace = true
 ring.workspace = true
 scx-apple = { path = "../scx-apple" }
 scx-device = { path = "../scx-device" }
 scx-signature = { path = "../scx-signature" }
 serde_json.workspace = true
 tokio.workspace = true
+
+# Lecture des écrans d'iPhone par le Setup, sur la machine même
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSString"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "VNDefines"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }

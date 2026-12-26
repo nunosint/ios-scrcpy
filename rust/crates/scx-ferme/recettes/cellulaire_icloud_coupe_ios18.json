@@ -1,0 +1,8 @@
+{
+  "nom": "Cellulaire : iCloud Drive et sauvegarde coupés",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=MOBILE_DATA_SETTINGS_ID"},
+    {"interrupteur": ["iCloud Drive"], "allume": false}
+  ]
+}

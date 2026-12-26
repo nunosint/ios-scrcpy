@@ -1,0 +1,16 @@
+{
+  "nom": "Suivi entre apps refusé",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=Privacy&path=USER_TRACKING"},
+    {"interrupteur": ["~croisement des données d'activité", "~données d'activité partagées", "~demandes de suivi", "~Allow Apps to Request"], "allume": false, "premier": true},
+    {"attendre": 1000}
+  ],
+  "regles": [
+    {"quand": ["~Demander aux apps d'arr|~Ask Apps to Stop"], "max": 2, "faire": [{"toucher": ["~Demander aux apps d'arr", "~Ask Apps to Stop"]}, {"attendre": 1500}]}
+  ],
+  "fini": [],
+  "finiSauf": ["~Demander aux apps d'arr|~Ask Apps to Stop"],
+  "patience": 15,
+  "apres": [{"fermer": "com.apple.Preferences"}, {"url": "prefs:root=Privacy&path=USER_TRACKING"}, {"interrupteur": ["~croisement des données d'activité", "~données d'activité partagées", "~demandes de suivi", "~Allow Apps to Request"], "allume": false, "premier": true}]
+}

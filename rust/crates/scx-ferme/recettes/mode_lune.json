@@ -1,0 +1,16 @@
+{
+  "nom": "Ne pas déranger activé",
+  "etapes": [
+    {"menuAssistance": true},
+    {"toucher": ["contrôle", "Center"]},
+    {"attendre": 1000},
+    {"point": [0.34, 0.503]},
+    {"attendre": 1200}
+  ],
+  "regles": [
+    {"quand": ["Ne pas déranger|Do Not Disturb"], "sauf": ["Activé|On"], "faire": [{"toucher": ["Ne pas déranger", "Do Not Disturb"], "premier": true}]}
+  ],
+  "fini": ["Ne pas déranger|Do Not Disturb", "Activé|On"],
+  "patience": 10,
+  "apres": [{"accueil": true}, {"accueil": true}]
+}

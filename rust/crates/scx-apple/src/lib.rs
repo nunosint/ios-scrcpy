@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod identifiant;
+pub mod magasin;
 #[cfg(test)]
 mod essais;
 

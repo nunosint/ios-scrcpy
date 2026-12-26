@@ -1,0 +1,12 @@
+{
+  "nom": "AssistiveTouch coupé",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=ACCESSIBILITY&path=TOUCH_REACHABILITY_TITLE"},
+    {"attendreTexte": "AssistiveTouch"},
+    {"toucher": ["AssistiveTouch"], "zone": [0.1, 0.35], "premier": true},
+    {"attendreTexte": "~menu parent|~Top Level Menu"},
+    {"interrupteur": ["AssistiveTouch"], "allume": false},
+    {"accueil": true}
+  ]
+}

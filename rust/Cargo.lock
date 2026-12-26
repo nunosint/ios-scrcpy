@@ -4497,6 +4497,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-vision"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
+dependencies = [
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-web-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6033,7 +6044,7 @@ dependencies = [
 
 [[package]]
 name = "scx"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6055,7 +6066,7 @@ dependencies = [
 
 [[package]]
 name = "scx-app"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6080,7 +6091,7 @@ dependencies = [
 
 [[package]]
 name = "scx-apple"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6105,7 +6116,7 @@ dependencies = [
 
 [[package]]
 name = "scx-device"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6119,23 +6130,30 @@ dependencies = [
 
 [[package]]
 name = "scx-ferme"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "anyhow",
  "chrono",
  "getrandom 0.3.4",
+ "image",
  "libc",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-vision",
+ "plist",
  "ring",
  "scx-apple",
  "scx-device",
  "scx-signature",
  "serde_json",
  "tokio",
+ "windows",
 ]
 
 [[package]]
 name = "scx-iphone"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "block2",
  "libc",
@@ -6149,7 +6167,7 @@ dependencies = [
 
 [[package]]
 name = "scx-session"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "anyhow",
  "axum",
@@ -6173,7 +6191,7 @@ dependencies = [
 
 [[package]]
 name = "scx-signature"
-version = "2.1.52"
+version = "2.1.53"
 dependencies = [
  "anyhow",
  "apple-codesign",

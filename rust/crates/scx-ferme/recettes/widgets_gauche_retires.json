@@ -1,0 +1,19 @@
+{
+  "nom": "Vue de gauche sans widgets",
+  "etapes": [
+    {"accueil": true},
+    {"attendre": 1000},
+    {"accueil": true},
+    {"attendre": 1000},
+    {"glisser": [0.15, 0.62, 0.9, 0.62]},
+    {"attendre": 1200}
+  ],
+  "regles": [
+    {"quand": ["~Supprimer l|~Remove", "Annuler|Cancel", "Supprimer|Remove"], "max": 30, "faire": [{"toucher": ["Supprimer", "Remove"], "zone": [0.45, 0.8]}, {"attendre": 800}]},
+    {"quand": ["Supprimer le widget|Remove Widget|Supprimer la pile|Remove Stack"], "sauf": ["Annuler|Cancel"], "max": 30, "faire": [{"toucher": ["Supprimer le widget", "Remove Widget", "Supprimer la pile", "Remove Stack"]}]},
+    {"quand": [], "sauf": ["OK|Done", "Supprimer le widget|Remove Widget|Supprimer la pile|Remove Stack"], "max": 35, "faire": [{"appui": [0.3, 0.2]}]}
+  ],
+  "patience": 15,
+  "apres": [{"accueil": true}, {"attendre": 800}, {"accueil": true}],
+  "finiVide": true
+}

@@ -9,6 +9,7 @@
 
 mod processus;
 mod proxy4g;
+mod setup;
 mod adoption;
 mod site;
 mod https;
@@ -20,6 +21,9 @@ mod usb;
 pub mod http;
 #[cfg(test)]
 mod essais;
+
+/// Lecture d'un écran d'iPhone, pour les essais (exemple « lire_ecran »).
+pub use setup::lire_capture;
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
@@ -161,6 +165,8 @@ pub struct Chef {
     profil_wda: Mutex<Value>,
     adopter_nouveaux: bool,
     verrou_config: tokio::sync::Mutex<()>,
+    /// Setup des iPhones (réglages, iOS, apps, écran d'accueil)
+    setup: setup::Setup,
     arret: AtomicBool,
     arret_signal: Notify,
 }
@@ -573,6 +579,7 @@ impl Chef {
             adopter_nouveaux: config.get("adopter_nouveaux").and_then(|v| v.as_bool()).unwrap_or(false)
                 || config.get("adopter_nouveaux").and_then(|v| v.as_str()) == Some("demander"),
             verrou_config: tokio::sync::Mutex::new(()),
+            setup: setup::Setup::nouveau(&base),
             arret: AtomicBool::new(false),
             arret_signal: Notify::new(),
             dossier_journaux,
@@ -1178,6 +1185,7 @@ impl Chef {
             "empreinte": env!("SCX_EMPREINTE"),
             "arrivees": *self.historique.lock().unwrap(),
             "machine": charge_machine(),
+            "setup": self.setup.resume(),
             // version web de l'app servie par la ferme (/app/), jeton à ajouter : #jeton=…
             "site": self.site,
             "systeme": std::env::consts::OS,
@@ -1504,6 +1512,7 @@ impl Chef {
                 self.noter(&t.nom(), "prise USB relancée depuis l'app", &texte);
                 return http::repondre(flux, if ok { 200 } else { 500 }, &json!({"ok": ok, "message": if ok { "Prise USB relancée : l'iPhone se reconnecte".to_owned() } else { texte }})).await;
             }
+            (_, chemin) if chemin.starts_with("/api/setup") => setup::servir(self, &requete, flux).await,
             ("POST", "/api/repos") => {
                 let Some(sec) = requete.corps.get("secondes").and_then(|v| v.as_f64()).filter(|v| (0.0..=86400.0).contains(v)) else {
                     return http::repondre(flux, 400, &json!({"erreur": "délai invalide (0 à 86400 s)"})).await;

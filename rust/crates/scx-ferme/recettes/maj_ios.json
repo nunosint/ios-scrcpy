@@ -1,0 +1,17 @@
+{
+  "nom": "Mise à jour d'iOS",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=General&path=SOFTWARE_UPDATE_LINK"},
+    {"attendre": 5000}
+  ],
+  "fini": ["~est à jour|~is up to date|~Téléchargement|~Préparation|~Temps restant|~Estimation|~mise à jour demandée|~en file d'attente|~Downloading|~Preparing|~Update Requested|~Vérification de la mise|~Verifying"],
+  "finiSauf": ["Tapez votre code|Enter Passcode|~votre code d'accès"],
+  "echec": ["~Impossible de rechercher|~Unable to Check", "~espace de stockage insuffisant|~Not Enough Storage"],
+  "patience": 60,
+  "regles": [
+    {"quand": ["Tapez votre code|Enter Passcode|~votre code d'accès"], "faire": [{"secret": "code_iphone"}, {"attendre": 5000}]},
+    {"quand": ["~Conditions générales|~Terms and Conditions"], "max": 2, "faire": [{"aToi": "iOS affiche ses conditions : lis-les et accepte-les sur l'iPhone.", "tantQue": "~Conditions générales|~Terms and Conditions"}]},
+    {"quand": ["Mettre à jour|Mettre à jour maintenant|Installer|Installer maintenant|Télécharger et installer|Update Now|Install Now|Download and Install"], "max": 2, "faire": [{"toucher": ["Mettre à jour", "Mettre à jour maintenant", "Installer", "Installer maintenant", "Télécharger et installer", "Update Now", "Install Now", "Download and Install"], "zone": [0.1, 1]}, {"attendre": 4500}]}
+  ]
+}

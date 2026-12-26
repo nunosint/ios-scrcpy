@@ -1,0 +1,9 @@
+{
+  "nom": "AirDrop coupé",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=General"},
+    {"toucher": ["AirDrop"], "defiler": true},
+    {"toucher": ["Réception désactivée", "Receiving Off"], "defiler": true}
+  ]
+}

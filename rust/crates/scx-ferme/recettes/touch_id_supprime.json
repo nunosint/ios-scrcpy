@@ -1,0 +1,18 @@
+{
+  "nom": "Empreintes Touch ID supprimées",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=TOUCHID_PASSCODE"},
+    {"attendre": 1500}
+  ],
+  "regles": [
+    {"quand": ["~votre code|~your passcode"], "sauf": ["~Ajouter une empreinte|~Add a Fingerprint", "~Déverrouiller l'iPhone|~iPhone Unlock"], "faire": [{"secret": "code_iphone"}, {"attendre": 2500}]},
+    {"quand": ["Supprimer l'empreinte|Delete Fingerprint"], "max": 5, "faire": [{"toucher": ["Supprimer l'empreinte", "Delete Fingerprint"]}, {"attendre": 2000}]},
+    {"quand": ["Empreinte 1|Empreinte 2|Empreinte 3|Empreinte 4|Empreinte 5|Finger 1|Finger 2|Finger 3|Finger 4|Finger 5"], "max": 5, "faire": [{"toucher": ["Empreinte 1", "Empreinte 2", "Empreinte 3", "Empreinte 4", "Empreinte 5", "Finger 1", "Finger 2", "Finger 3", "Finger 4", "Finger 5"], "premier": true}, {"attendre": 1500}]},
+    {"quand": ["Touch ID et code|Touch ID & Passcode"], "sauf": ["~Ajouter une empreinte|~Add a Fingerprint"], "max": 3, "faire": [{"glisser": [0.5, 0.75, 0.5, 0.4]}, {"attendre": 1000}]},
+    {"quand": ["~est requis lorsque Touch ID|~required when Touch ID"], "sauf": ["Empreinte 1|Empreinte 2|Empreinte 3|Empreinte 4|Empreinte 5|Finger 1|Finger 2|Finger 3|Finger 4|Finger 5"], "max": 4, "faire": [{"glisser": [0.5, 0.45, 0.5, 0.6]}, {"attendre": 1000}]}
+  ],
+  "fini": ["~Ajouter une empreinte|~Add a Fingerprint"],
+  "finiSauf": ["Empreinte 1|Empreinte 2|Empreinte 3|Empreinte 4|Empreinte 5|Finger 1|Finger 2|Finger 3|Finger 4|Finger 5", "~est requis lorsque Touch ID|~required when Touch ID"],
+  "patience": 20
+}

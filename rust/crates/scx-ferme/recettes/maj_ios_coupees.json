@@ -1,0 +1,12 @@
+{
+  "nom": "Mises à jour d'iOS : manuelles",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=General&path=SOFTWARE_UPDATE_LINK"},
+    {"attendre": 3000},
+    {"toucher": ["MÀJ automatiques", "Automatic Updates"]},
+    {"interrupteur": ["Installation automatique", "Automatically Install"], "allume": false, "premier": true},
+    {"interrupteur": ["Téléchargement automatique", "Automatically Download"], "allume": false},
+    {"interrupteur": ["Installation automatique", "Automatically Install"], "allume": false}
+  ]
+}

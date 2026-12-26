@@ -1,0 +1,8 @@
+{
+  "nom": "Bluetooth coupé",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=Bluetooth"},
+    {"interrupteur": ["Bluetooth"], "allume": false}
+  ]
+}

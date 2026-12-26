@@ -1,0 +1,9 @@
+{
+  "nom": "En veille coupé",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:"},
+    {"toucher": ["En veille", "StandBy"], "defiler": true},
+    {"interrupteur": ["En veille", "StandBy"], "allume": false}
+  ]
+}

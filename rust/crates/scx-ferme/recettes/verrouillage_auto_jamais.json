@@ -1,0 +1,9 @@
+{
+  "nom": "Verrouillage automatique : jamais",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=DISPLAY"},
+    {"toucher": ["Verrouillage automatique", "Auto-Lock"], "defiler": true},
+    {"toucher": ["Jamais", "Never"], "defiler": true}
+  ]
+}

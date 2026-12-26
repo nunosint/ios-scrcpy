@@ -261,6 +261,8 @@ function rendreNav() {
   h += `<div class="ligne-nav">${lien(`data-vue="flotte"`, etat.vue === "flotte" && !etat.machine, ic("grille"), "Toute la flotte", tels.length)}${fleche("flotte")}</div>` + listeNav("flotte", tels, plusieurs);
   const pannesNav = tels.filter((t) => ton(t) === "bad").length;
   h += lien(`data-vue="traiter"`, etat.vue === "traiter", ic("suivi"), "Suivi", aTraiter || undefined, pannesNav > 0);
+  const setups = machinesOk().map((m) => m.ferme.setup).filter((s) => s?.en_cours), aToi = setups.some((s) => s.tels.some((t) => t.etat === "a_toi"));
+  if (machinesSetup().length) h += lien(`data-vue="setup"`, etat.vue === "setup", ic("cle_molette"), "Setup", setups.length ? (aToi ? "à toi" : avanceSetup(setups[0]) + " %") : undefined, aToi);
   h += `<h6>Machines</h6>`;
   for (const m of etat.flotte) {
     // ce Mac : affiché dès que sa ferme est activée (même pendant son démarrage), sinon caché
@@ -323,6 +325,7 @@ function rendreOngletsMobile(aTraiter, alerte) {
     `<a ${attrs} class="${actif ? "actif" : ""}">${ic(icone)}<span>${esc(texte)}</span>${n ? `<i class="badge ${alerte ? "alerte" : ""}">${n}</i>` : ""}</a>`;
   const h = o(`data-vue="flotte"`, ["flotte", "tel"].includes(etat.vue), "grille", "Flotte")
     + o(`data-vue="traiter"`, ["traiter", "arrivee"].includes(etat.vue), "suivi", "Suivi", aTraiter)
+    + (machinesSetup().length ? o(`data-vue="setup"`, etat.vue === "setup", "cle_molette", "Setup") : "")
     + o(`data-vue="tutoriels"`, etat.vue === "tutoriels", "livre", "Tutoriels")
     + o(`data-vue="parametres" data-onglet-vise="general"`, ["parametres", "assistant"].includes(etat.vue), "reglages", "Réglages");
   if (barre._html !== h) { barre.innerHTML = h; barre._html = h; }
@@ -817,6 +820,184 @@ function pageTraiter() {
   h += pannes.length ? `<div class="grille">${pannes.map(carteTel).join("")}</div>` : `<div class="panneau"><div class="vide">Rien en panne.</div></div>`;
   return h;
 }
+
+// ---------------------------------------------------------------- setup
+// Réglages, mise à jour d'iOS, apps et écran d'accueil : joués par la ferme, un iPhone à la fois, suivis ici en direct.
+const SU = etat.setup = {
+  machine: localStorage.getItem("setupMachine") || "", lu: {}, erreur: "", tels: new Set(), ouverts: new Set(), images: {}, occupe: "",
+  choix: { maj: false, reglages: true, apps: true, ecran: true, refaire: false, ...JSON.parse(localStorage.getItem("setupChoix") || "{}") },
+  resultats: null, terme: "",
+};
+const machinesSetup = () => machinesOk().filter((m) => m.ferme.setup?.disponible);
+const machineSetup = () => machinesSetup().find((m) => m.machine === SU.machine) || machinesSetup().find((m) => m.ferme.setup.en_cours)
+  || [...machinesSetup()].sort((a, b) => (b.ferme.telephones || []).length - (a.ferme.telephones || []).length)[0];
+const FAIT_SETUP = ["fini", "echec", "arrete"];
+const avanceSetup = (s) => { const total = s.tels.reduce((n, t) => n + t.total, 0) || 1; return Math.round(100 * s.tels.reduce((n, t) => n + (FAIT_SETUP.includes(t.etat) ? t.total : t.faits + t.echecs), 0) / total); };
+const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? "s" : ""}`;
+
+async function lireSetup() {
+  const m = machineSetup();
+  if (!m || lireSetup.enCours) return;
+  lireSetup.enCours = true;
+  try { SU.lu[m.machine] = { ...(await invoke("setup", { machine: m.machine, action: "lire", corps: null })), recu: Date.now() / 1000 }; SU.erreur = ""; }
+  catch (e) { SU.erreur = String(e); }
+  lireSetup.enCours = false;
+  if (etat.vue === "setup") rendre();
+}
+async function agirSetup(action, corps = {}) {
+  const m = machineSetup();
+  if (!m) return null;
+  try {
+    const r = await invoke("setup", { machine: m.machine, action, corps });
+    if (r?.modele && SU.lu[m.machine]) SU.lu[m.machine].modele = r.modele;
+    return r || {};
+  } catch (e) { toast(String(e), 7000); lireSetup(); return null; }
+}
+// Un changement du modèle : montré tout de suite, puis rangé sur la ferme
+async function changerModele(f) {
+  const s = SU.lu[machineSetup()?.machine];
+  if (!s) return;
+  const modele = structuredClone(s.modele);
+  f(modele); s.modele = modele; rendre();
+  await agirSetup("modele", { modele }); rendre();
+}
+
+const ICONE_ETAPE = { attend: `<span class="pt-dem"></span>`, en_cours: ic("relance", "tourne"), a_toi: ic("alerte"), fait: ic("coche"), deja: ic("coche"), saute: `<span class="tiret">–</span>`, echec: ic("croix") };
+const ETAT_SETUP = { attend: ["neutre", "En attente"], en_cours: ["info", "En cours"], a_toi: ["warn", "À toi"], fini: ["ok", "Terminé"], echec: ["bad", "À revoir"], arrete: ["neutre", "Arrêté"] };
+const depuisSetup = (s, debut, fin) => duree(Math.max(0, (fin || s.maintenant + (Date.now() / 1000 - s.recu)) - debut));
+
+function ligneSetup(s, t, machine) {
+  const [cls, texte] = ETAT_SETUP[t.etat] || ETAT_SETUP.attend, ouvert = SU.ouverts.has(t.udid), actif = ["en_cours", "a_toi"].includes(t.etat);
+  const n = FAIT_SETUP.includes(t.etat) && t.etat !== "arrete" ? t.total : t.faits + t.echecs;
+  const sous = actif && t.etape ? `<span>${esc(t.etape)}</span>${t.detail ? ` · <span>${esc(t.detail)}</span>` : ""} · <span data-brut>${depuisSetup(s, t.etape_debut)}</span>` : t.message ? `<span>${esc(t.message)}</span>` : "";
+  let h = `<div class="tel-setup ${t.etat}"><a class="tete-setup" data-setup-ouvrir="${esc(t.udid)}"><b data-brut>${esc(t.nom)}</b><span class="pastille ${cls}">${texte}</span>
+    <span class="sous-setup">${sous}</span><span class="n" data-brut>${n}/${t.total}</span>${ic("chevron", ouvert ? "ouvert" : "")}</a>
+    <div class="jauge ${t.etat === "echec" ? "bad" : t.etat === "fini" ? "ok" : ""}"><i style="width:${Math.round(100 * n / (t.total || 1))}%"></i></div>`;
+  if (t.etat === "a_toi") h += `<div class="bandeau warn">${ic("alerte")}<div><span>${esc(t.detail || "Il a besoin de toi")}</span> <span>La suite reprend toute seule.</span></div><a class="voir" data-m="${esc(machine)}" data-tel="${esc(t.nom)}">Ouvrir l'iPhone</a></div>`;
+  if (ouvert) {
+    h += `<ol class="etapes-setup">${(t.etapes || []).map((e) => {
+      const cle = `${t.udid}/${e.cle}`, img = SU.images[cle];
+      return `<li class="${e.etat}">${ICONE_ETAPE[e.etat] || ""}<div><span>${esc(e.nom)}</span>${e.etat === "deja" ? `<small>déjà fait</small>` : e.detail ? `<small>${esc(e.detail)}</small>` : ""}${e.image ? `<a class="voir-image" data-setup-image="${esc(cle)}">${img ? "Masquer l'écran" : "Voir l'écran"}</a>` : ""}${img ? `<img src="${img}" alt="">` : ""}</div>
+        <time data-brut>${e.debut && e.etat !== "attend" && e.etat !== "deja" && e.etat !== "saute" ? depuisSetup(s, e.debut, e.fin) : ""}</time></li>`;
+    }).join("")}</ol>`;
+  }
+  return h + `</div>`;
+}
+function avancementSetup(s, machine) {
+  if (!s.tels.length) return "";
+  const finis = s.tels.filter((t) => FAIT_SETUP.includes(t.etat)).length, p = avanceSetup(s);
+  const actif = s.tels.some((t) => ["en_cours", "a_toi"].includes(t.etat));
+  return `<h2>${s.en_cours ? "En ce moment" : "Dernier passage"}</h2><div class="panneau avance-setup"><div class="t"><span class="grand-setup" data-brut>${p} %</span><span data-brut>${finis}/${s.tels.length} iPhone${s.tels.length > 1 ? "s" : ""}</span>
+      <span class="droite">${s.arret ? "Arrêt en cours…" : ""}<span data-brut>${depuisSetup(s, s.debut, s.fin)}</span></span>
+      ${s.en_cours ? `<button class="btn petit" data-setup="passer" ${actif ? "" : "disabled"}>Passer l'étape</button><button class="btn petit danger" data-setup="arreter" ${s.arret ? "disabled" : ""}>${ic("carre")}Arrêter</button>` : ""}</div>
+    <div class="jauge"><i style="width:${p}%"></i></div></div>
+    ${s.erreur ? `<div class="bandeau bad">${ic("alerte")}<span>${esc(s.erreur)}</span></div>` : ""}
+    <div class="tels-setup">${s.tels.map((t) => ligneSetup(s, t, machine)).join("")}</div>`;
+}
+function pageSetup() {
+  const m = machineSetup(), possibles = machinesSetup();
+  const tete = (droite = "") => `<div class="entete" data-tauri-drag-region><div data-tauri-drag-region><h1 data-tauri-drag-region>Setup</h1><p class="sous">Réglages, mise à jour d'iOS, apps et écran d'accueil, posés un iPhone à la fois</p></div><div class="actions-flotte">${droite}</div></div>`;
+  if (!m) {
+    if (!etat.lu) return tete() + `<div class="vide">Connexion aux machines…</div>`;
+    const vieilles = machinesOk().filter((x) => !x.ferme.setup).length;
+    return tete() + `<div class="panneau"><div class="vide">${vieilles ? "Le serveur n'est pas à jour : le setup arrive avec sa prochaine mise à jour." : "Le setup lit l'écran des iPhones : il faut un serveur sous Windows ou macOS."}</div></div>`;
+  }
+  const s = SU.lu[m.machine];
+  const choixMachine = possibles.length > 1 ? `<label class="liste">${ic("serveur")}<select id="setup-machine">${possibles.map((x) => `<option ${x.machine === m.machine ? "selected" : ""}>${esc(x.machine)}</option>`).join("")}</select>${ic("chevron")}</label>` : "";
+  if (!s) return tete(choixMachine) + `<div class="vide">${SU.erreur ? esc(SU.erreur) : "Lecture du setup…"}</div>`;
+  const mod = s.modele, c = SU.choix, tels = m.ferme.telephones || [];
+  const inter = (cle, titre, texte) => `<div class="pref"><div><b>${titre}</b><p>${texte}</p></div><button class="interrupteur ${c[cle] ? "on" : ""}" data-setup-choix="${cle}" role="switch" aria-checked="${!!c[cle]}"><i></i></button></div>`;
+  const nbRegl = mod.reglages.length, faits = (t) => { const f = s.faits[cleDe(t.udid)] || {}; return mod.reglages.filter((r) => f["reglage." + r]).length; };
+  const choisis = tels.filter((t) => SU.tels.has(t.udid)), quelqueChose = c.maj || (c.reglages && nbRegl) || (c.apps && mod.apps.length) || (c.ecran && mod.ecran);
+  let h = tete(choixMachine) + avancementSetup(s, m.machine);
+  // 1. les iPhones
+  h += `<h2>1. Les iPhones</h2><div class="panneau"><div class="t"><span>${choisis.length > 1 ? `${choisis.length} iPhones choisis` : `${choisis.length} iPhone choisi`}</span><span class="droite"><a data-setup-tels="tous">Tous</a><a data-setup-tels="reste">Pas encore faits</a><a data-setup-tels="aucun">Aucun</a></span></div>
+    <div class="puces-setup">${tels.map((t) => { const n = faits(t), la = t.etat === "prêt"; return `<button class="puce-setup ${SU.tels.has(t.udid) ? "on" : ""}" data-setup-tel="${esc(t.udid)}" title="${esc(libelle(t))}"><span class="pt ${la ? "ok" : "off"}"></span><b data-brut>${esc(t.nom)}</b><small data-brut>${t.mesures?.ios ? `iOS ${esc(t.mesures.ios)} · ` : ""}${n}/${nbRegl}</small></button>`; }).join("") || `<div class="vide">Aucun iPhone sur cette machine.</div>`}</div></div>`;
+  // 2. quoi faire
+  h += `<h2>2. Quoi faire</h2><div class="panneau prefs">
+    ${inter("maj", "Mettre iOS à jour", "Seulement en Wi-Fi, jamais en 4G. L'iPhone redémarre et se rouvre tout seul.")}
+    ${inter("reglages", "Réglages", `${pluriel(nbRegl, "réglage")} dans le modèle`)}
+    ${inter("apps", "Apps", mod.apps.length ? `${pluriel(mod.apps.length, "app")} dans le modèle, celles déjà installées sont passées. Le mot de passe Apple reste à toi.` : "Aucune app dans le modèle")}
+    ${inter("ecran", "Écran d'accueil", mod.ecran ? "Apps rangées comme sur le modèle" : "Pas encore de modèle : copie un iPhone déjà prêt, plus bas")}
+    ${inter("refaire", "Refaire les réglages déjà faits", "Coupé : seul ce qui manque est fait.")}</div>
+    <div class="lancer-setup"><button class="btn bleu" data-setup="lancer" ${choisis.length && quelqueChose && !s.en_cours && SU.occupe !== "lancer" ? "" : "disabled"}>${ic("lecture")}<span>${choisis.length ? `Lancer sur ${pluriel(choisis.length, "iPhone")}` : "Choisis des iPhones"}</span></button></div>`;
+  // 3. le modèle
+  const groupes = [...new Set(s.catalogue.map((r) => r.groupe))];
+  h += `<h2>3. Le modèle</h2>${groupes.map((g) => `<div class="panneau prefs"><div class="titre-groupe">${esc(g)}</div>${s.catalogue.filter((r) => r.groupe === g).map((r) => { const on = mod.reglages.includes(r.cle); return `<div class="pref serre"><div><b>${esc(r.nom)}</b>${r.note ? `<p>${esc(r.note)}</p>` : ""}</div><button class="interrupteur ${on ? "on" : ""}" data-setup-reglage="${r.cle}" role="switch" aria-checked="${on}"><i></i></button></div>`; }).join("")}
+    ${g === "Réseau" ? `<div class="pref"><div><b>Wi-Fi des téléchargements</b><p>L'iPhone le rejoint avant une mise à jour ou une app. Il doit déjà connaître son mot de passe.</p><div class="ligne-lien champ"><input id="setup-wifi" placeholder="Nom du réseau (SSID)" value="${esc(mod.wifi)}" spellcheck="false" autocomplete="off"><button class="btn" data-setup="wifi">Enregistrer</button></div></div></div>` : ""}</div>`).join("")}`;
+  const auChoix = (mod.au_choix || []).flat();
+  h += `<div class="panneau prefs"><div class="titre-groupe">Apps</div><div class="apps-setup">${mod.apps.map((a) => `<span class="app-setup"><b data-brut>${esc(a.nom)}</b>${auChoix.includes(a.bundle) ? `<small>une au choix</small>` : ""}<button data-setup-retirer-app="${esc(a.bundle)}" title="Retirer">${ic("croix")}</button></span>`).join("") || `<span class="muet">Aucune app</span>`}</div>
+    <div class="ligne-lien champ"><input id="setup-recherche" placeholder="Chercher sur l'App Store" value="${esc(SU.terme)}" spellcheck="false" autocomplete="off"><button class="btn" data-setup="chercher" ${SU.occupe === "chercher" ? "disabled" : ""}>${SU.occupe === "chercher" ? ic("relance", "tourne") : ic("loupe")}Chercher</button></div>
+    ${SU.resultats ? `<div class="resultats-setup">${SU.resultats.map((a, i) => { const la = mod.apps.some((x) => x.bundle === a.bundle); return `<div><b data-brut>${esc(a.nom)}</b><small data-brut>${esc(a.editeur || a.bundle)}</small><button class="btn petit" data-setup-ajouter="${i}" ${la ? "disabled" : ""}>${la ? "Ajoutée" : "Ajouter"}</button></div>`; }).join("") || `<span class="muet">Aucune app trouvée</span>`}</div>` : ""}</div>`;
+  const prets = tels.filter((t) => t.etat === "prêt");
+  h += `<div class="panneau prefs"><div class="titre-groupe">Écran d'accueil</div><div class="pref"><div><b>Copier un iPhone déjà prêt</b><p>${mod.ecran ? `Modèle actuel : ${pluriel((mod.ecran.pages || []).length, "page")}, ${pluriel((mod.ecran.dock || []).length, "app")} dans le dock. ` : ""}Ses apps de l'App Store et leur rangement deviennent le modèle.</p></div>
+    <span class="copier-setup"><label class="liste">${ic("tel")}<select id="setup-source"><option value="">Choisir un iPhone</option>${prets.map((t) => `<option value="${esc(t.udid)}">${esc(t.nom)}</option>`).join("")}</select>${ic("chevron")}</label><button class="btn" data-setup="copier" ${SU.occupe === "copier" ? "disabled" : ""}>${SU.occupe === "copier" ? ic("relance", "tourne") : ic("copier")}Copier</button></span></div></div>`;
+  return h;
+}
+document.addEventListener("click", async (e) => {
+  const el = etat.vue === "setup" && e.target.closest("[data-setup],[data-setup-ouvrir],[data-setup-image],[data-setup-tels],[data-setup-tel],[data-setup-choix],[data-setup-reglage],[data-setup-retirer-app],[data-setup-ajouter]");
+  if (!el || el.disabled) return;
+  const d = el.dataset, m = machineSetup(), s = SU.lu[m?.machine];
+  if (!s) return;
+  const bascule = (x, v) => (x.has(v) ? x.delete(v) : x.add(v));
+  if (d.setupOuvrir) { bascule(SU.ouverts, d.setupOuvrir); return rendre(); }
+  if (d.setupTel) { bascule(SU.tels, d.setupTel); return rendre(); }
+  if (d.setupTels) {
+    const manque = (t) => { const f = s.faits[cleDe(t.udid)] || {}; return s.modele.reglages.some((r) => !f["reglage." + r]); };
+    SU.tels = new Set((m.ferme.telephones || []).filter((t) => d.setupTels === "tous" || (d.setupTels === "reste" && manque(t))).map((t) => t.udid));
+    return rendre();
+  }
+  if (d.setupChoix) { SU.choix[d.setupChoix] = !SU.choix[d.setupChoix]; localStorage.setItem("setupChoix", JSON.stringify(SU.choix)); return rendre(); }
+  if (d.setupImage) {
+    if (SU.images[d.setupImage]) delete SU.images[d.setupImage];
+    else try { SU.images[d.setupImage] = await invoke("setup_image", { machine: m.machine, tel: d.setupImage }); } catch (err) { toast(String(err)); }
+    return rendre();
+  }
+  if (d.setupReglage) {
+    const k = d.setupReglage, on = !s.modele.reglages.includes(k);
+    if (on && k === "touch_id_supprime" && !(await confirmer({ titre: "Supprimer les empreintes ?", texte: "Les doigts enregistrés sont effacés de chaque iPhone. Pour les remettre, il faudra reposer le doigt dessus.", bouton: "Ajouter au modèle", danger: true }))) return;
+    // deux réglages contraires : le dernier choisi l'emporte
+    const contraire = { apparence_clair: "apparence_sombre", apparence_sombre: "apparence_clair", toucher: "assistivetouch_coupe", assistivetouch_coupe: "toucher" }[k];
+    return changerModele((x) => { x.reglages = x.reglages.filter((r) => r !== k && !(on && r === contraire)); if (on) x.reglages.push(k); });
+  }
+  if (d.setupRetirerApp) return changerModele((x) => { x.apps = x.apps.filter((a) => a.bundle !== d.setupRetirerApp); });
+  if (d.setupAjouter !== undefined) { const a = SU.resultats[+d.setupAjouter]; return changerModele((x) => { x.apps.push({ nom: a.nom, id: a.id, bundle: a.bundle }); }); }
+  if (d.setup === "wifi") { const nom = document.getElementById("setup-wifi").value.trim(); await changerModele((x) => { x.wifi = nom; }); return toast(nom ? `Wi-Fi « ${nom} » enregistré` : "Wi-Fi retiré du modèle"); }
+  if (d.setup === "chercher") return chercherAppSetup();
+  if (d.setup === "copier") {
+    const udid = document.getElementById("setup-source").value;
+    if (!udid) return toast("Choisis d'abord un iPhone");
+    if ((s.modele.ecran || s.modele.apps.length) && !(await confirmer({ titre: "Remplacer le modèle ?", texte: "La liste des apps et l'écran d'accueil du modèle sont remplacés par ceux de cet iPhone.", bouton: "Remplacer" }))) return;
+    SU.occupe = "copier"; rendre();
+    if (await agirSetup("copier", { tel: udid })) toast("Modèle copié");
+    SU.occupe = ""; return rendre();
+  }
+  if (d.setup === "passer") { await agirSetup("passer"); return lireSetup(); }
+  if (d.setup === "arreter") { await agirSetup("arreter"); toast("Arrêt : l'iPhone en cours est reverrouillé"); return lireSetup(); }
+  if (d.setup === "lancer") {
+    const tels = (m.ferme.telephones || []).filter((t) => SU.tels.has(t.udid)), c = SU.choix;
+    const quoi = [c.maj && "mise à jour d'iOS", c.reglages && s.modele.reglages.length && "réglages", c.apps && s.modele.apps.length && "apps", c.ecran && s.modele.ecran && "écran d'accueil"].filter(Boolean).map((x) => tr(x)).join(", ");
+    if (!(await confirmer({ titre: tr(`Lancer sur ${pluriel(tels.length, "iPhone")} ?`), texte: `<span data-brut>${esc(quoi)}</span><br><span>Un iPhone à la fois : il s'ouvre, puis se reverrouille avant le suivant.</span>${c.maj ? `<br><span>Ceux qui ne sont pas à jour vont redémarrer.</span>` : ""}`, bouton: "Lancer" }))) return;
+    SU.occupe = "lancer"; rendre();
+    const r = await agirSetup("lancer", { tels: tels.map((t) => t.udid), reglages: c.reglages, apps: c.apps, maj: c.maj, ecran: c.ecran && !!s.modele.ecran, refaire: c.refaire });
+    SU.occupe = "";
+    if (r) { SU.tels.clear(); SU.ouverts.clear(); SU.images = {}; document.getElementById("page").scrollTop = 0; }
+    return lireSetup();
+  }
+});
+async function chercherAppSetup() {
+  SU.terme = document.getElementById("setup-recherche").value.trim();
+  if (!SU.terme) { SU.resultats = null; return rendre(); }
+  SU.occupe = "chercher"; rendre();
+  const r = await agirSetup("apps", { terme: SU.terme });
+  SU.resultats = r?.apps || null; SU.occupe = ""; rendre();
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "setup-recherche") chercherAppSetup(); });
+document.addEventListener("change", (e) => {
+  if (e.target.id !== "setup-machine") return;
+  SU.machine = e.target.value; localStorage.setItem("setupMachine", SU.machine);
+  SU.tels.clear(); SU.ouverts.clear(); SU.resultats = null; lireSetup(); rendre();
+});
 
 // ---------------------------------------------------------------- nouvel iPhone
 const ETAPES = [
@@ -2324,7 +2505,7 @@ document.addEventListener("click", (ev) => {
 });
 
 // ---------------------------------------------------------------- rendu
-const PAGES = { flotte: pageFlotte, traiter: pageTraiter, arrivee: pageArrivee, tel: pageTel, serveurs: pageServeurs, apple: pageApple, codes: pageCodes, assistant: pageAssistant, tutoriels: pageTutoriels, parametres: pageParametres, apple: () => { etat.onglet = "apple"; etat.vue = "parametres"; return pageParametres(); }, codes: () => { etat.onglet = "codes"; etat.vue = "parametres"; return pageParametres(); }, serveurs: () => { etat.onglet = "serveurs"; etat.vue = "parametres"; return pageParametres(); } };
+const PAGES = { flotte: pageFlotte, traiter: pageTraiter, setup: pageSetup, arrivee: pageArrivee, tel: pageTel, serveurs: pageServeurs, apple: pageApple, codes: pageCodes, assistant: pageAssistant, tutoriels: pageTutoriels, parametres: pageParametres, apple: () => { etat.onglet = "apple"; etat.vue = "parametres"; return pageParametres(); }, codes: () => { etat.onglet = "codes"; etat.vue = "parametres"; return pageParametres(); }, serveurs: () => { etat.onglet = "serveurs"; etat.vue = "parametres"; return pageParametres(); } };
 // Mise à jour de la flotte sans toucher aux écrans des cartes : même cartes dans le même ordre, chacune
 // garde son écran (iframe), le reste est remplacé. Faux si la page a changé de forme (tout est redessiné).
 // Met la flotte à jour sans la reconstruire : les cartes en direct gardent leur iframe (une iframe recréée ou
@@ -2490,6 +2671,12 @@ function rendre() {
   majReglagesMachine();
   const page = document.getElementById("page");
   const actif = document.activeElement;
+  // avancement relu chaque seconde : mis à jour sur place, sans perdre un champ en cours de frappe
+  if (etat.vue === "setup" && page.dataset.rendu === "setup") {
+    const html = pageSetup();
+    if (page._html !== html) { const t = document.createElement("div"); t.innerHTML = html; morph(page, t); page._html = html; }
+    return;
+  }
   const cherche = actif?.id === "recherche-flotte" && etat.vue === "flotte" && page.dataset.rendu === "flotte";
   if (!cherche && actif && page.contains(actif) && (["INPUT", "SELECT"].includes(actif.tagName) || actif.isContentEditable)) return; // saisie en cours
   if (etat.vue === "tel") {
@@ -2696,6 +2883,7 @@ function aller(vue, extra = {}) {
   document.getElementById("page").scrollTop = 0;
   if (vue === "apple") lireApple(true);
   if (vue === "assistant") lireOutils();
+  if (vue === "setup") lireSetup();
   if (vue === "tel") {
     noterRecent(etat.machine + "/" + etat.tel);
     lireInfos(); ouvrirDirect();
@@ -4239,6 +4427,7 @@ if (WINDOWS) invoke("menu_icone", { ouvrir: tr("Ouvrir ios-scrcpy"), quitter: tr
 setInterval(lireFlotte, 3000);
 setInterval(rafraichirVignettes, 1500);
 setInterval(majComptes, 1000);
+setInterval(() => { if (etat.vue === "setup" && !document.hidden && (machineSetup()?.ferme.setup.en_cours || Date.now() / 1000 - (SU.lu[machineSetup()?.machine]?.recu || 0) > 5)) lireSetup(); }, 1000);
 setInterval(() => etat.vue === "apple" && lireApple(false), 10000);
 setInterval(() => etat.vue === "tel" && lireInfos(), 60000);
 // Connectivité en direct : relue toutes les CONNECT_PAS ms tant que son panneau est ouvert sur la fiche affichée

@@ -1,0 +1,8 @@
+{
+  "nom": "True Tone coupé",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=DISPLAY"},
+    {"interrupteur": ["True Tone"], "allume": false}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "nom": "Texte le plus petit",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=DISPLAY&path=TEXT_SIZE"},
+    {"attendreTexte": "Taille du texte|Text Size"},
+    {"tailleTexte": 0}
+  ]
+}

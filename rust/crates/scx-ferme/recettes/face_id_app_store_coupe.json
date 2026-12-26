@@ -1,0 +1,14 @@
+{
+  "nom": "Face ID coupé pour l'App Store seulement",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=PASSCODE"},
+    {"attendre": 1500}
+  ],
+  "regles": [
+    {"quand": ["~votre code|~your passcode"], "sauf": ["~Utiliser Face ID pour|~Use Face ID For"], "faire": [{"secret": "code_iphone"}, {"attendre": 2500}]}
+  ],
+  "fini": ["~Tunes Store et App Store|~Tunes & App Store"],
+  "patience": 20,
+  "apres": [{"interrupteur": ["~Tunes Store et App Store", "~Tunes & App Store"], "allume": false}, {"toucher": ["~Tunes Store et App Store", "~Tunes & App Store"], "x": 0.88}, {"attendreTexte": "~Mot de passe du compte Apple|~Apple Account Password"}, {"point": [0.102, 0.109]}, {"attendre": 1500}, {"interrupteur": ["~Tunes Store et App Store", "~Tunes & App Store"], "allume": false}, {"accueil": true}]
+}

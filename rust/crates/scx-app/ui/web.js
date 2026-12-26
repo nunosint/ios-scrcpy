@@ -377,6 +377,8 @@
     proxy_4g: (a) => json("proxy_4g", { tel: a.tel, actif: a.actif, verifier: a.verifier }, undefined, a.machine),
     renommer: (a) => json("renommer", { tel: a.tel, nom: a.nom }, undefined, a.machine),
     infos: (a) => json("infos", undefined, { tel: a.tel }, a.machine),
+    setup: (a) => json(a.action === "lire" ? "setup" : `setup_${a.action}`, a.action === "lire" ? undefined : a.corps, undefined, a.machine),
+    setup_image: async (a) => lireBlob(await octets("setup_image", a.tel, a.machine)),
     vignette: async (a) => lireBlob(await octets("vignette", a.tel, a.machine)),
     async capture_tel(a) {
       const lien = document.createElement("a");
