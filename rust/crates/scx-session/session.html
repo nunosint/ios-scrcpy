@@ -274,7 +274,7 @@ function duMoteur(m) {
 // Le moteur vidéo : le même code dans le worker et, en repli, sur le fil de la page.
 function moteurVideo(api) {
   const ecran = api.ecran, ctx = ecran.getContext('2d', { alpha: false });
-  const compte = { recues: 0, decodees: 0, sorties: 0, dessinees: 0, sautees: 0, clefs: 0 };
+  const compte = { recues: 0, decodees: 0, sorties: 0, dessinees: 0, sautees: 0, clefs: 0, depassees: 0 };
   let codec = '', derniereClef = 0, nouvellesImages = 0;
   const envoiDecodeur = new Map();
   let retardDec = { total: 0, n: 0, max: 0 }, dessinMs = { total: 0, n: 0, max: 0 };
@@ -327,6 +327,10 @@ function lireSombre() {
   }
   // HEVC de CoreDevice : sous un mouvement rapide, l'iPhone réduit parfois l'image dans le coin haut-gauche
 // (le reste en gris 128) : on repère le rectangle utile et on l'étire.
+// L'image réduite sur fond NOIR n'existe que sous WebKit (l'app Mac) : Chromium (Windows, Chrome, Octo) rend ce fond
+// en gris 128, mesuré par rognage(). Y chercher du noir prenait une app sombre pour une
+// image réduite, et zoomait ×2 sur son coin haut-gauche.
+const fondNoir = !/Chrom(e|ium)\//.test(navigator.userAgent);
 const sonde = api.toile(1, 1), sondeCtx = sonde.getContext('2d', { willReadFrequently: true });
 
 // Le rectangle utile d'une image : la vidéo de l'iPhone arrive complétée de noir à droite et en bas, et sa
@@ -341,11 +345,11 @@ function contenu(frame) {
   // Pendant un mouvement, l'iPhone envoie parfois l'écran réduit en haut à gauche, le reste noir (vu sous WebKit,
   // dans l'app) : cette image-là est mesurée seule, et sa mesure n'entre ni dans le cache ni dans la médiane
   // (gardée, elle zoomait ×2 les images pleines qui suivent, jusqu'au mouvement suivant).
-  const reduite = imageReduite(frame);
+  const reduite = fondNoir && imageReduite(frame);
   if (!reduite && utileCache && utileCache[2] === L && utileCache[3] === H && utileCache[0] >= L * 0.9 && utileCache[1] >= H * 0.9
       && performance.now() - utileMesureA < 1500)
     return utileCache;
-  let l = L, h = H;
+  let l = L, h = H, butee = false;
   try {
     // Une petite copie suffit : on cherche depuis le bord la première colonne (puis ligne) qui n'est pas noire.
     const W = 200, Hs = Math.max(8, Math.round(W * H / L));
@@ -357,6 +361,8 @@ function contenu(frame) {
     while (x > W * 0.5) { let clair = 0; for (let y = 0; y < Hs; y++) if (!noir(x, y)) clair++; if (clair > Hs * 0.06) break; x--; }
     let y = Hs - 1;
     while (y > Hs * 0.5) { let clair = 0; for (let i = 0; i < W; i++) if (!noir(i, y)) clair++; if (clair > W * 0.06) break; y--; }
+    // arrivé à la moitié sans rien trouver : l'écran est noir, ce n'est pas une mesure
+    butee = x <= W * 0.5 || y <= Hs * 0.5;
     l = Math.min(L, Math.ceil((x + 1) / W * L));
     h = Math.min(H, Math.ceil((y + 1) / Hs * H));
   } catch (e) { l = L; h = H; signaler('mesure impossible : ' + e); }
@@ -364,11 +370,12 @@ function contenu(frame) {
   // ne l'a pas vient d'un contenu sombre à droite ou en bas (écran de démarrage d'une app, vidéo) pris pour la
   // bande noire, et zoomait l'écran. Elle est ignorée ; sans mesure valable, l'image entière.
   const formeEcran = (a, b) => [0.4615, 0.5625].some((r) => Math.abs(a / b / r - 1) < 0.015);
-  if (!formeEcran(l, h)) {
+  const petite = l < L * 0.9 && h < H * 0.9;
+  if (!formeEcran(l, h) || butee || (petite && !fondNoir)) {
     const t0 = performance.now();
     if (utileCache && utileCache[2] === L && utileCache[3] === H) {
       utileMesureA = t0;
-      signaler(`image ${L}×${H}, mesure ${l}×${h} ignorée (pas la forme d'un écran), retenu ${utileCache[0]}×${utileCache[1]}`);
+      signaler(`image ${L}×${H}, mesure ${l}×${h} ignorée (écran sombre), retenu ${utileCache[0]}×${utileCache[1]}`);
       return utileCache;
     }
     l = L; h = H;
@@ -377,7 +384,7 @@ function contenu(frame) {
   // trop en bas passaient la tolérance, l'image affichée était plus haute que l'écran et les touches tombaient
   // au-dessus du doigt (barre d'espace → lettres), d'autant plus qu'on descendait.
   if (formeEcran(l, h)) { const r = l / h < 0.51 ? 1080 / 2340 : 750 / 1334; h = Math.min(H, Math.round(l / r)); }
-  if (l < L * 0.9 && h < H * 0.9) return [l, h, L, H];
+  if (petite) return [l, h, L, H];
   // La médiane des dernières mesures : ni le bruit de l'encodeur dans le noir (qui agrandit), ni un écran
   // momentanément sombre en bas (qui rétrécit) ne font bouger l'affichage.
   const t = performance.now();
@@ -500,6 +507,34 @@ function rognageMesure(frame, utileL, utileH) {
   // Rattrapage : la série rejouée à l'arrivée (jusqu'à ~150 images) remplit la file du décodeur ; on la décode
   // entière au lieu de la jeter (jeter = réclamer une image clef, floue sur les grands écrans)
   let rattrapage = true;
+  // Seule la dernière image décodée est dessinée. Sur un PC lent, le décodeur sortait les images plus vite qu'elles
+  // ne se dessinaient : elles attendaient leur tour hors de sa file (decodeQueueSize restait à 0, rien ne sautait) et
+  // le retard montait sans fin, 1,8 s en 2 s de mouvement à 40 ms par dessin. Le dessin passe derrière les images déjà
+  // sorties (même file de tâches) : il y en a toujours un par tour, l'écran ne se fige pas.
+  // Le dessin ne prend jamais plus de la moitié du temps : le reste va à la lecture du flux et au décodage.
+  let aPeindre = null, peintureDemandee = false, peintA = 0, coutPeinture = 0, coutAvant = 0, minutePeinture = null;
+  const tour = new MessageChannel();
+  tour.port1.onmessage = () => {
+    peintureDemandee = false;
+    clearTimeout(minutePeinture); minutePeinture = null;
+    const frame = aPeindre; aPeindre = null;
+    if (!frame) return;
+    const t0 = performance.now();
+    try { afficherFrame(frame); } finally { frame.close(); }
+    peintA = performance.now();
+    const dt = peintA - t0;
+    coutPeinture = Math.min(dt, coutAvant); coutAvant = dt; // deux de suite : une mesure du cadrage, seule, ne freine rien
+    dessinMs.total += dt; dessinMs.n++; dessinMs.max = Math.max(dessinMs.max, dt);
+  };
+  function proposer(frame) {
+    if (aPeindre) { aPeindre.close(); compte.depassees++; }
+    aPeindre = frame;
+    if (peintureDemandee) return;
+    const attente = coutPeinture > 4 ? Math.min(coutPeinture, 150) - (performance.now() - peintA) : 0;
+    if (attente > 0) { if (!minutePeinture) minutePeinture = setTimeout(demanderPeinture, attente); return; }
+    demanderPeinture();
+  }
+  function demanderPeinture() { if (!peintureDemandee) { peintureDemandee = true; tour.port2.postMessage(0); } }
   function nouveauDecodeur() {
     rattrapage = true;
     try { decodeur && decodeur.close(); } catch (e) {}
@@ -513,11 +548,7 @@ function rognageMesure(frame, utileL, utileH) {
           const d = performance.now() - envoi;
           retardDec.total += d; retardDec.n++; retardDec.max = Math.max(retardDec.max, d);
         }
-        // Jamais de dessin sauté : ne rien dessiner fige l'écran, puis tout est rejoué d'un coup.
-        const t0 = performance.now();
-        afficherFrame(frame);
-        const dt = performance.now() - t0; dessinMs.total += dt; dessinMs.n++; dessinMs.max = Math.max(dessinMs.max, dt);
-        frame.close();
+        proposer(frame);
       },
       error: e => { api.envoyer({ dire: 'Décodage : ' + e.message }); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
     });
@@ -620,7 +651,7 @@ function rognageMesure(frame, utileL, utileH) {
     c.getContext('2d').drawImage(ecran, 0, 0, c.width, c.height);
     return c.convertToBlob ? c.convertToBlob({ type: 'image/jpeg', quality: 0.75 }) : new Promise(r => c.toBlob(r, 'image/jpeg', 0.75));
   }
-  function fermer() { try { decodeur && decodeur.state !== 'closed' && decodeur.close(); } catch (e) {} }
+  function fermer() { if (aPeindre) { aPeindre.close(); aPeindre = null; } try { decodeur && decodeur.state !== 'closed' && decodeur.close(); } catch (e) {} }
   // Images dessinées : dites à la page au plus toutes les 250 ms ; compteurs du suivi chaque seconde
   setInterval(() => { if (nouvellesImages) { api.envoyer({ dessinees: nouvellesImages }); nouvellesImages = 0; } }, 250);
   setInterval(() => {
@@ -630,7 +661,7 @@ function rognageMesure(frame, utileL, utileH) {
     // Retard vu par la page (dans l'app, sans ?diag) : une ligne au journal de la session, seulement quand ça
     // coince (images sautées, file du décodeur pleine, ou bien moins d'images dessinées que reçues)
     if (api.integre && (compte.sautees > 0 || (decodeur && decodeur.decodeQueueSize > 4) || (compte.recues >= 10 && compte.dessinees < compte.recues * 0.7)))
-      signaler(`retard (${api.ou}, ${api.apercu ? 'carte' : 'fiche'}) : reçues ${compte.recues}, dessinées ${compte.dessinees}, sautées ${compte.sautees}, `
+      signaler(`retard (${api.ou}, ${api.apercu ? 'carte' : 'fiche'}) : reçues ${compte.recues}, dessinées ${compte.dessinees}, sautées ${compte.sautees}, dépassées ${compte.depassees}, `
         + `file ${decodeur ? decodeur.decodeQueueSize : -1}, décodeur ${retardDec.n ? Math.round(retardDec.total / retardDec.n) : '-'}/${Math.round(retardDec.max)} ms, `
         + `dessin ${dessinMs.n ? Math.round(dessinMs.total / dessinMs.n) : '-'}/${Math.round(dessinMs.max)} ms, ${Math.round(performance.now() / 1000)} s`);
     // Cadence de la fiche (dans l'app) : toutes les 10 s, images reçues et dessinées par seconde, comptées sur les

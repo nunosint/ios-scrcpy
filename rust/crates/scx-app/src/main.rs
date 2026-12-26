@@ -1729,7 +1729,9 @@ use scx_apple::identifiant as aid;
 
 #[tauri::command]
 fn apple_id_etat() -> Value {
-    aid::etat_local()
+    let mut v = aid::etat_local();
+    v["possible"] = serde_json::json!(cfg!(target_os = "macos")); // ailleurs, pas de données d'appareil pour Apple
+    v
 }
 
 /// Connexion : le mot de passe ne fait que passer. Quand Apple veut un code, l'app reçoit l'évènement
