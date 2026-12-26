@@ -154,7 +154,7 @@ fn pour_journal(c: &Value) -> String {
     let mut c = c.clone();
     if let Some(o) = c.as_object_mut() {
         for (cle, v) in o.iter_mut() {
-            if ["texte", "text", "code", "mot_de_passe", "mdp", "password", "jeton", "presse_papiers", "contenu"].contains(&cle.as_str()) {
+            if ["texte", "text", "code", "mot_de_passe", "mdp", "password", "jeton", "presse_papiers", "contenu", "url"].contains(&cle.as_str()) {
                 *v = json!(format!("({} car.)", v.as_str().map_or(0, |t| t.chars().count())));
             }
         }
@@ -214,7 +214,13 @@ async fn principal(State(e): State<Etat>, req: Request) -> Response {
             }
             let octets = axum::body::to_bytes(corps, 2 << 20).await.unwrap_or_default();
             let corps: Value = if octets.is_empty() { json!({}) } else { serde_json::from_slice(&octets).unwrap_or(json!({})) };
-            match post(&e, &chemin, &corps, role).await {
+            let debut = std::time::Instant::now();
+            let r = post(&e, &chemin, &corps, role).await;
+            // un geste qui traîne se voit au journal, comme le retard de l'image
+            if debut.elapsed() > Duration::from_millis(700) {
+                journal(&format!("{chemin} : {} ms", debut.elapsed().as_millis()));
+            }
+            match r {
                 Ok(r) => r,
                 Err(err) => {
                     journal(&format!("{chemin} : {err:#}"));
@@ -461,7 +467,7 @@ async fn post(e: &Etat, chemin: &str, c: &Value, role: &str) -> Result<Response>
         }
         "/taille" => Ok(ok()),
         "/diag" => {
-            journal(&format!("page : {}", c["texte"].to_string().chars().take(400).collect::<String>()));
+            journal(&format!("page : {}", c["texte"].as_str().unwrap_or("").replace(['\n', '\r'], " ").chars().take(1000).collect::<String>()));
             Ok(ok())
         }
         "/note" => {

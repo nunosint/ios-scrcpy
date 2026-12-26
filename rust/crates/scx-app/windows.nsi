@@ -70,7 +70,25 @@ Var ESSAIS
   ${EndIf}
 !macroend
 
+; Fermer la fenêtre range l'app près de l'heure : elle tourne encore, et « Lancer ios-scrcpy » à la fin ne ferait que
+; montrer l'ancienne version (une seule app à la fois). Fermée d'ici, sa ferme le voit et s'arrête proprement. Cherchée
+; par son nom : après une installation par-dessus, l'ancienne tourne depuis un fichier renommé.
+!macro FERMER NOM
+  nsExec::Exec 'cmd /c tasklist /NH /FI "IMAGENAME eq ${NOM}" | find /I "${NOM}"'
+  Pop $0
+  ${If} $0 == 0
+    MessageBox MB_OKCANCEL|MB_ICONINFORMATION "ios-scrcpy est encore ouvert, près de l'heure. Il va être fermé pour installer la nouvelle version.$\r$\n$\r$\nios-scrcpy is still running, next to the clock. It will be closed to install the new version." /SD IDOK IDOK +2
+    Quit
+    nsExec::Exec 'taskkill /F /IM "${NOM}"'
+    Pop $0
+    Sleep 1000
+  ${EndIf}
+!macroend
+
 Section
+  ${IfNot} ${Silent}
+    !insertmacro FERMER "ios-scrcpy.exe"
+  ${EndIf}
   ; /SERVICE : installé par SSH sur un serveur, dont la ferme est relancée juste après : rien à attendre
   StrCpy $ESSAIS 60
   ${GetParameters} $R0

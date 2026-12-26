@@ -1674,3 +1674,11 @@ html.windows { color-scheme: dark; scrollbar-color: rgb(255 255 255 / 18%) trans
   .tete-setup .n { margin-left: auto; } .copier-setup { flex-wrap: wrap; } .lancer-setup .btn { width: 100%; }
   .puces-setup { grid-template-columns: 1fr 1fr; }
 }
+
+/* Aide à distance : la question du lancement, et son panneau dans les Paramètres */
+.modale.modale-diag { width: min(520px, 92vw); max-height: 86vh; overflow: auto; }
+.modale-diag p { margin-bottom: 12px; }
+.modale-diag .petit-diag { font-size: 12.5px; margin-bottom: 20px; }
+.liste-diag { margin: 0 0 14px; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.5; max-width: 560px; }
+.liste-diag li { margin: 6px 0; }
+.pref .liste-diag { margin: 6px 0 4px; }

@@ -550,7 +550,7 @@ function rognageMesure(frame, utileL, utileH) {
         }
         proposer(frame);
       },
-      error: e => { api.envoyer({ dire: 'Décodage : ' + e.message }); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
+      error: e => { api.envoyer({ dire: 'Décodage : ' + e.message }); signaler(`décodeur en erreur : ${e.name} ${e.message}`); attenteClef = true; setTimeout(nouveauDecodeur, 200); },
     });
     decodeur.configure(reglage);
     attenteClef = true;
@@ -585,12 +585,18 @@ function rognageMesure(frame, utileL, utileH) {
         try {
           const essai = { ...reglage, codec: forme };
           const r = await VideoDecoder.isConfigSupported(essai);
-          if (r.supported) { reglage = essai; codec = forme; nouveauDecodeur(); return; }
+          if (r.supported) { reglage = essai; codec = forme; nouveauDecodeur(); direDecodeur(essai); return; }
         } catch (e) { /* forme refusée : on essaie la suivante */ }
       }
       api.envoyer({ dire: 'Codec ' + codec + ' non pris en charge par cette fenêtre' });
       nouveauDecodeur();
     })();
+  }
+  // Au journal : le décodage peut-il se faire par la carte graphique, ou le processeur fait-il tout ?
+  async function direDecodeur(essai) {
+    if (!api.integre || api.apercu) return;
+    const oui = async (hardwareAcceleration) => { try { return (await VideoDecoder.isConfigSupported({ ...essai, hardwareAcceleration })).supported ? 'oui' : 'non'; } catch (e) { return 'non'; } };
+    signaler(`décodeur ${essai.codec} ${essai.codedWidth || '?'}×${essai.codedHeight || '?'} (${api.ou}) : carte graphique ${await oui('prefer-hardware')}, processeur ${await oui('prefer-software')}`);
   }
   function video(type, corps) {
     compte.recues++;
@@ -666,17 +672,24 @@ function rognageMesure(frame, utileL, utileH) {
         + `dessin ${dessinMs.n ? Math.round(dessinMs.total / dessinMs.n) : '-'}/${Math.round(dessinMs.max)} ms, ${Math.round(performance.now() / 1000)} s`);
     // Cadence de la fiche (dans l'app) : toutes les 10 s, images reçues et dessinées par seconde, comptées sur les
     // secondes où l'écran bougeait (immobile, l'iPhone n'envoie rien)
+    // une seconde qui en dure trois : le fil (ou tout l'ordinateur) s'est arrêté
+    const la = performance.now(); cadence.arret = Math.max(cadence.arret, la - seconde - 1000); seconde = la;
+    for (const [de, vers] of [[retardDec, cadence.dec], [dessinMs, cadence.dessin]]) { vers.total += de.total; vers.n += de.n; vers.max = Math.max(vers.max, de.max); }
+    cadence.sautees += compte.sautees; cadence.depassees += compte.depassees;
     if (api.integre && !api.apercu && compte.recues > 0) {
       cadence.s++; cadence.recues += compte.recues; cadence.dessinees += compte.dessinees; cadence.max = Math.max(cadence.max, compte.dessinees);
     }
     if (api.integre && !api.apercu && performance.now() - cadence.depuis >= 10000) {
-      if (cadence.s >= 2) signaler(`cadence (fiche, ${api.ou}) : ${Math.round(cadence.recues / cadence.s)} reçues/s, ${Math.round(cadence.dessinees / cadence.s)} dessinées/s, max ${cadence.max}/s, sur ${cadence.s} s de mouvement`);
-      cadence = { s: 0, recues: 0, dessinees: 0, max: 0, depuis: performance.now() };
+      if (cadence.s >= 2) signaler(`cadence (fiche, ${api.ou}) : ${Math.round(cadence.recues / cadence.s)} reçues/s, ${Math.round(cadence.dessinees / cadence.s)} dessinées/s, max ${cadence.max}/s, sur ${cadence.s} s de mouvement ; `
+        + `décodeur ${cadence.dec.n ? Math.round(cadence.dec.total / cadence.dec.n) : '-'}/${Math.round(cadence.dec.max)} ms, dessin ${cadence.dessin.n ? Math.round(cadence.dessin.total / cadence.dessin.n) : '-'}/${Math.round(cadence.dessin.max)} ms, `
+        + `sautées ${cadence.sautees}, dépassées ${cadence.depassees}, arrêt du fil ${Math.round(cadence.arret)} ms`);
+      cadence = cadenceNeuve();
     }
     retardDec = { total: 0, n: 0, max: 0 }; dessinMs = { total: 0, n: 0, max: 0 };
     for (const k in compte) compte[k] = 0;
   }, 1000);
-  let cadence = { s: 0, recues: 0, dessinees: 0, max: 0, depuis: performance.now() };
+  const cadenceNeuve = () => ({ s: 0, recues: 0, dessinees: 0, max: 0, sautees: 0, depassees: 0, arret: 0, dec: { total: 0, n: 0, max: 0 }, dessin: { total: 0, n: 0, max: 0 }, depuis: performance.now() });
+  let cadence = cadenceNeuve(), seconde = performance.now();
   // La vue de l'app se montre : la dernière image redessinée (une vue cachée peut ne pas l'avoir affichée,
   // et un écran immobile n'en envoie pas d'autre : la fiche restait noire)
   function repeindre() {

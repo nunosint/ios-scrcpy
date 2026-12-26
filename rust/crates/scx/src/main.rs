@@ -488,6 +488,12 @@ fn afficher_apps(apps: &serde_json::Value, json: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     scx_device::systeme::preparer();
+    // un plantage laisse une ligne datée dans le journal de la ferme ou de la session, pas seulement un arrêt muet
+    let avant = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        eprintln!("[{}] PLANTAGE de scx {} : {p}", chrono::Local::now().format("%F %T"), env!("CARGO_PKG_VERSION"));
+        avant(p);
+    }));
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(executer())
 }
 

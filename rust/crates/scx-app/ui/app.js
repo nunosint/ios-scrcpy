@@ -2,7 +2,7 @@
 "use strict";
 
 const tauri = window.__TAURI__;
-try { tauri.app.getVersion().then((v) => { etat.version = v; }); } catch (e) {}
+try { tauri.app.getVersion().then((v) => { etat.numeroVersion = v; }); } catch (e) {}
 document.documentElement.classList.toggle("sans-animations", localStorage.getItem("pref:animations") === "non");
 // Version web (la ferme sert l'app sous /app/, web.js) : mêmes pages, commandes passées à l'API de la ferme
 const WEB = !tauri && !!window.scxWeb;
@@ -22,7 +22,29 @@ const tactile = matchMedia("(pointer: coarse)").matches;
 
 const vueEcran = { url: "", ouverte: false, cle: "", image: false, coin: -1, attenteCliche: null, depuis: 0, montree: false };
 const ecranFiche = () => document.querySelector(".cadre .place-ecran, .cadre iframe");
-const invoke = (cmd, args) => (tauri ? tauri.core.invoke(cmd, args) : WEB ? window.scxWeb.invoke(cmd, args) : Promise.reject("hors de l'app ios-scrcpy"));
+// Journal de l'app (~/.config/scx/app.log) : gardé sur l'ordinateur, envoyé seulement si l'aide à distance est acceptée
+const noter = (texte) => { if (tauri) tauri.core.invoke("journal_app", { texte: String(texte) }).catch(() => {}); };
+// Chaque commande qui échoue ou traîne y laisse une ligne : son nom et l'iPhone visé, jamais les autres arguments
+// (mots de passe, codes). Une même erreur répétée (ferme arrêtée, lue toutes les 2 s) n'y est qu'une fois par minute.
+const echecsNotes = new Map();
+function noterCommande(cmd, args, depuis, erreur) {
+  const ms = Math.round(performance.now() - depuis);
+  if (!erreur && ms < 3000) return;
+  const quoi = [cmd, ...["machine", "tel", "action", "op", "mode"].map((k) => args?.[k]).filter((x) => typeof x === "string")].join(" ");
+  const cle = quoi + (erreur ?? ""), avant = echecsNotes.get(cle);
+  if (avant && depuis - avant < 60000) return;
+  if (echecsNotes.size > 200) echecsNotes.clear();
+  echecsNotes.set(cle, depuis);
+  noter(`commande ${quoi} : ${erreur !== undefined ? `échec, ${erreur}` : "lente"} (${ms} ms)`);
+}
+function invoke(cmd, args) {
+  if (!tauri) return WEB ? window.scxWeb.invoke(cmd, args) : Promise.reject("hors de l'app ios-scrcpy");
+  const depuis = performance.now(), r = tauri.core.invoke(cmd, args);
+  r.then(() => noterCommande(cmd, args, depuis), (e) => noterCommande(cmd, args, depuis, String(e)));
+  return r;
+}
+addEventListener("error", (e) => noter(`erreur ${e.message} à ${String(e.filename || "").split("/").pop()}:${e.lineno}:${e.colno} ${e.error?.stack || ""}`));
+addEventListener("unhandledrejection", (e) => noter(`erreur sans suite : ${e.reason?.stack || e.reason}`));
 const ouvrirLien = (url) => (tauri ? tauri.opener.openUrl(url) : window.open(url));
 
 // ---------------------------------------------------------------- icônes au trait
@@ -809,7 +831,7 @@ function pageParametres() {
     <div class="pref"><div><b>Notifications effacées</b><p>Fait revenir dans la cloche les notifications que tu as effacées.</p></div><button class="btn" data-notifs-revenir>${ic("cloche")}Rétablir</button></div>
     <div class="pref"><div><b>Préférences par défaut</b><p>Remet les interrupteurs ci-dessus et la largeur du menu de gauche comme au premier lancement.</p></div><button class="btn" data-prefs-defaut>${ic("relance")}Réinitialiser</button></div>
   `;
-  h += `</div><div class="panneau prefs"><div class="pref"><div><b>Version</b><p>ios-scrcpy ${esc(etat.version || "—")}</p></div></div></div></div>`;
+  h += `</div>${panneauDiag()}<div class="panneau prefs">${prefVersion()}</div></div>`;
   return h;
 }
 function pageTraiter() {
@@ -2908,6 +2930,7 @@ function aller(vue, extra = {}) {
 let minuteurToast;
 function toast(texte, ms = 4000, action = null) {
   const t = document.getElementById("toast");
+  noter(`message affiché : ${texte}`);
   t.textContent = texte; t.hidden = false; t.classList.remove("part");
   if (action) {
     const b = document.createElement("button");
@@ -4680,13 +4703,98 @@ document.addEventListener("click", async (ev) => {
   lireFlotte();
 }, true);
 
-// Nouvelle version sur GitHub : au démarrage puis toutes les 6 h ; le bouton n'apparaît qu'à ce moment-là
-async function verifierMaj() {
-  if (!tauri) return;
-  try { etat.maj = await invoke("verifier_maj"); } catch { return; }
-  if (etat.maj?.disponible) rendreNav();
+// Nouvelle version sur GitHub : au démarrage, toutes les 30 min, et quand la fenêtre revient. Sous Windows, fermer l'app
+// la range près de l'heure sans la quitter : elle ne se croyait « rouverte » qu'au bout de 6 h, et le bouton manquait.
+async function verifierMaj(demandee = false) {
+  if (!tauri || verifierMaj.enCours || (!demandee && Date.now() - (verifierMaj.lu || 0) < 10 * 60000)) return;
+  verifierMaj.enCours = true; verifierMaj.lu = Date.now();
+  if (demandee) { etat.majErreur = ""; rendre(); }
+  try { etat.maj = await invoke("verifier_maj"); etat.majErreur = ""; }
+  catch (e) { etat.majErreur = String(e); verifierMaj.lu = 0; }
+  verifierMaj.enCours = false;
+  rendreNav();
+  if (etat.vue === "parametres") rendre();
 }
-setTimeout(verifierMaj, 4000); setInterval(verifierMaj, 6 * 3600 * 1000);
+setTimeout(verifierMaj, 4000); setInterval(verifierMaj, 30 * 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) verifierMaj(); });
+addEventListener("focus", () => verifierMaj());
+document.addEventListener("click", (e) => { if (e.target.closest("[data-chercher-maj]")) verifierMaj(true); });
+function prefVersion() {
+  const m = etat.maj, dit = verifierMaj.enCours ? "Recherche d'une nouvelle version…"
+    : etat.majErreur ? `Impossible de savoir s'il y a une nouvelle version : ${esc(etat.majErreur)}`
+    : m?.disponible ? `La ${esc(m.version)} est sortie.` : m ? "C'est la dernière version." : "";
+  const bouton = !tauri || etat.majApp ? "" : m?.disponible ? `<button class="btn bleu" data-maj>${ic("fleche-bas")}Mettre à jour</button>`
+    : `<button class="btn" data-chercher-maj ${verifierMaj.enCours ? "disabled" : ""}>${ic("relance")}Rechercher</button>`;
+  return `<div class="pref"><div><b>Version</b><p>ios-scrcpy ${esc(etat.numeroVersion || "—")}${dit ? `<br>${dit}` : ""}</p></div>${bouton}</div>`;
+}
+
+// ---------------------------------------------------------------- aide à distance
+// Journaux envoyés au développeur (chiffrés) et vérifications qu'il demande : seulement si la personne l'accepte.
+// La question est posée une fois, au lancement ; la réponse se change dans Paramètres › Général.
+const DEMANDES_DIAG = { etat: "état de la ferme et de l'ordinateur", interface: "affichage de l'app", iphones: "état des iPhones branchés", version: "version de l'app", video: "mode d'image d'un iPhone changé", relancer_session: "session d'un iPhone relancée" };
+const ENVOYE_DIAG = `<ul class="liste-diag"><li>Envoyé : les journaux de l'app et de la ferme de cet ordinateur (erreurs, vitesse de l'image, noms des iPhones), son modèle et sa carte graphique.</li>
+  <li>Le développeur peut aussi demander des vérifications, changer le mode d'image d'un iPhone ou relancer sa session. L'app te le dit à chaque fois.</li>
+  <li>Jamais : l'écran des iPhones, ce que tu tapes, tes codes, mots de passe, comptes ou fichiers.</li></ul>`;
+async function lireDiag() { try { etat.diag = await invoke("diagnostic_etat"); } catch { etat.diag = null; } }
+async function choisirDiag(oui) {
+  try { etat.diag = await invoke("diagnostic_choisir", { oui }); if (oui) rapportInterface(); }
+  catch (e) { toast(String(e), 9000); await lireDiag(); }
+  if (etat.vue === "parametres") rendre();
+}
+function demanderDiag() {
+  if (document.getElementById("modale-diag")) return;
+  const fond = document.createElement("div");
+  fond.className = "modale-fond"; fond.id = "modale-diag";
+  fond.innerHTML = `<div class="modale modale-diag" role="dialog" aria-modal="true"><h3>Autoriser l'aide à distance ?</h3>
+    <p>Si quelque chose ne marche pas, le développeur d'ios-scrcpy pourra voir pourquoi, sans que tu aies rien à lui envoyer.</p>
+    ${ENVOYE_DIAG}
+    <p class="petit-diag">Chiffré, effacé au bout de 14 jours. Tu peux changer d'avis à tout moment dans Paramètres › Général. L'app marche pareil si tu refuses.</p>
+    <div class="actions"><button class="btn" data-diag-choix="non">Refuser</button><button class="btn prim" data-diag-choix="oui">Autoriser</button></div></div>`;
+  document.body.appendChild(fond);
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-diag-choix]");
+  if (!b) return;
+  document.getElementById("modale-diag")?.remove();
+  choisirDiag(b.dataset.diagChoix === "oui");
+});
+function panneauDiag() {
+  const d = etat.diag;
+  if (!tauri || !d) return "";
+  const oui = d.choix === "oui";
+  const suivi = !oui ? "" : `<p>Numéro à donner au développeur : <b class="selectionnable" data-brut>${esc(d.numero)}</b></p>
+    <p>${d.erreur ? `Dernier envoi raté : ${esc(d.erreur)}` : d.dernier_envoi ? `Dernier envoi : ${new Date(d.dernier_envoi * 1000).toLocaleTimeString()}` : "Premier envoi en cours…"}</p>
+    ${(d.demandes || []).slice(0, 5).map((x) => `<p>${new Date(x.heure * 1000).toLocaleTimeString()} · ${esc(DEMANDES_DIAG[x.op] || x.op)}${x.tel ? ` · ${esc(x.tel)}` : ""}</p>`).join("")}`;
+  return `<div class="panneau prefs"><div class="pref"><div><b>Aide à distance</b>${ENVOYE_DIAG}${suivi}</div>
+    <button class="interrupteur ${oui ? "on" : ""}" data-diag-choix="${oui ? "non" : "oui"}" role="switch" aria-checked="${oui}"><i></i></button></div></div>`;
+}
+// Ce que voit la page : la carte graphique qui dessine, le décodage vidéo par le matériel, l'écran
+async function rapportInterface() {
+  const r = { fenetre: `${innerWidth}×${innerHeight}`, ecran: `${screen.width}×${screen.height}`, pixels: devicePixelRatio, fils: navigator.hardwareConcurrency, vue: etat.vue, agent: navigator.userAgent };
+  try {
+    const gl = document.createElement("canvas").getContext("webgl"), x = gl?.getExtension("WEBGL_debug_renderer_info");
+    r.carte = gl ? gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : "pas de WebGL";
+  } catch (e) { r.carte = String(e); }
+  for (const [nom, codec] of [["hevc", "hvc1.1.6.L153.B0"], ["h264", "avc1.640033"]]) {
+    r[nom] = {};
+    for (const mode of ["prefer-hardware", "prefer-software"]) {
+      try { r[nom][mode] = typeof VideoDecoder === "function" ? !!(await VideoDecoder.isConfigSupported({ codec, codedWidth: 1136, codedHeight: 2464, hardwareAcceleration: mode })).supported : "WebCodecs absent"; }
+      catch (e) { r[nom][mode] = String(e.message || e); }
+    }
+  }
+  noter(`affichage : ${JSON.stringify(r)}`);
+  const tels = telephones().map((t) => [t.machine, t.nom, t.etat, t.video, t.ios].filter(Boolean).join(" · "));
+  if (tels.length) noter(`iPhones : ${tels.join(" | ")}`);
+}
+tauri?.event?.listen("diag_interface", rapportInterface);
+tauri?.event?.listen("diag_demande", async (e) => {
+  toast(`Aide à distance : ${DEMANDES_DIAG[e.payload?.op] || e.payload?.op}`, 6000);
+  await lireDiag(); if (etat.vue === "parametres") rendre();
+});
+setInterval(() => { if (etat.vue === "parametres" && etat.diag?.choix === "oui") lireDiag().then(rendre); }, 10000);
+if (tauri) lireDiag().then(() => { if (etat.diag && !etat.diag.choix) demanderDiag(); });
+setTimeout(rapportInterface, 8000);
+
 // Mise à jour de l'app elle-même : téléchargée, vérifiée, remplacée, puis rouverte (la ferme de ce Mac repart avec)
 tauri?.event?.listen("maj_app", (e) => { if (etat.majApp) { etat.majApp = { texte: e.payload?.texte || "", pct: Math.max(etat.majApp.pct, e.payload?.pct ?? 0) }; rendreNav(); } });
 document.addEventListener("click", async (e) => {

@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 
 mod acces_site;
 mod conso;
+mod aide;
 #[cfg(windows)]
 mod icone;
 mod lectures;
@@ -1566,33 +1567,55 @@ fn chrono_local() -> String {
     chrono::Local::now().format("%Y-%m-%d à %H.%M.%S").to_string()
 }
 
-/// Dernière version publiée sur GitHub (dépôt public) : rien si c'est la nôtre ou plus ancienne, si le dépôt
-/// est privé ou sans version publiée, ou sans réseau. Le lien mène au fichier pour ce système s'il existe.
+/// Dernière version publiée sur GitHub : (numéro, noms des fichiers). La page web sert de secours : l'API refuse après
+/// 60 demandes par heure et par adresse, partagées avec tous ceux qui sortent par la même (VPN, proxy, 4G).
+async fn derniere_version() -> Result<(String, Option<Vec<String>>), String> {
+    let client = reqwest::Client::new();
+    let api = async {
+        let r = client.get("https://api.github.com/repos/nunosint/ios-scrcpy/releases/latest").header("User-Agent", "ios-scrcpy")
+            .header("Accept", "application/vnd.github+json").timeout(Duration::from_secs(8)).send().await.map_err(|e| e.without_url().to_string())?;
+        if !r.status().is_success() {
+            return Err(format!("HTTP {}", r.status().as_u16()));
+        }
+        let v: Value = r.json().await.map_err(|e| e.to_string())?;
+        let tag = v["tag_name"].as_str().filter(|t| !t.is_empty()).ok_or("réponse sans version")?.trim_start_matches('v').to_owned();
+        Ok::<_, String>((tag, Some(v["assets"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str().map(str::to_owned)).collect())))
+    };
+    let refus = match api.await {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let r = client.get("https://github.com/nunosint/ios-scrcpy/releases/latest").header("User-Agent", "ios-scrcpy").timeout(Duration::from_secs(12)).send().await
+        .map_err(|e| format!("GitHub injoignable : {}", e.without_url()))?;
+    // la page redirige vers …/releases/tag/vX.Y.Z
+    version_de_page(r.url().path()).map(|v| (v, None)).ok_or_else(|| format!("GitHub ne donne pas la dernière version (API : {refus} ; page : HTTP {})", r.status().as_u16()))
+}
+fn version_de_page(chemin: &str) -> Option<String> {
+    let v = chemin.rsplit_once("/releases/tag/")?.1.trim_start_matches('v');
+    (!v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| v.to_owned())
+}
+fn plus_recente(tag: &str, actuelle: &str) -> bool {
+    let nombres = |x: &str| x.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    nombres(tag) > nombres(actuelle)
+}
+fn lien_publie(version: &str, fichier: &str) -> String {
+    format!("https://github.com/nunosint/ios-scrcpy/releases/download/v{version}/{fichier}")
+}
+
+/// Une version plus récente que la nôtre est-elle publiée ? Err : la raison pour laquelle on ne sait pas.
 #[tauri::command]
 async fn verifier_maj() -> Result<Value, String> {
-    let r = reqwest::Client::new()
-        .get("https://api.github.com/repos/nunosint/ios-scrcpy/releases/latest")
-        .header("User-Agent", "ios-scrcpy")
-        .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !r.status().is_success() {
-        return Ok(json!({"disponible": false}));
+    let actuelle = env!("CARGO_PKG_VERSION");
+    let (tag, fichiers) = derniere_version().await.inspect_err(|e| aide::noter(&format!("mise à jour : {e}")))?;
+    let disponible = plus_recente(&tag, actuelle);
+    aide::noter(&format!("mise à jour : version {actuelle}, dernière publiée {tag}"));
+    if !disponible {
+        return Ok(json!({"disponible": false, "actuelle": actuelle}));
     }
-    let v: Value = r.json().await.map_err(|e| e.to_string())?;
-    let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or_default().trim_start_matches('v').to_owned();
-    let nombres = |x: &str| x.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    if tag.is_empty() || nombres(&tag) <= nombres(env!("CARGO_PKG_VERSION")) {
-        return Ok(json!({"disponible": false}));
-    }
-    let ext = if cfg!(target_os = "macos") { "-mac.zip" } else if cfg!(windows) { INSTALLATEUR_WINDOWS } else { ".AppImage" };
-    let fichier = v.get("assets").and_then(|a| a.as_array()).and_then(|a| {
-        a.iter().filter_map(|x| x.get("browser_download_url").and_then(|u| u.as_str())).find(|u| u.ends_with(ext)).map(str::to_owned)
-    });
-    let page = v.get("html_url").and_then(|u| u.as_str()).unwrap_or("https://github.com/nunosint/ios-scrcpy/releases/latest");
-    Ok(json!({"disponible": true, "version": tag, "actuelle": env!("CARGO_PKG_VERSION"), "url": fichier.as_deref().unwrap_or(page), "page": page}))
+    let page = format!("https://github.com/nunosint/ios-scrcpy/releases/tag/v{tag}");
+    let paquet = if cfg!(target_os = "macos") { "ios-scrcpy-mac.zip" } else { INSTALLATEUR_WINDOWS };
+    let publie = cfg!(any(target_os = "macos", windows)) && fichiers.is_none_or(|f| f.iter().any(|n| n == paquet));
+    Ok(json!({"disponible": true, "version": tag, "actuelle": actuelle, "url": if publie { lien_publie(&tag, paquet) } else { page.clone() }, "page": page}))
 }
 
 /// Le fichier d'installation Windows d'une version publiée
@@ -1631,16 +1654,12 @@ async fn mettre_a_jour_app(app: tauri::AppHandle) -> Result<Value, String> {
     let client = reqwest::Client::new();
     let demander = |url: &str| client.get(url).header("User-Agent", "ios-scrcpy");
     dire("recherche de la version", 0);
-    let v: Value = demander("https://api.github.com/repos/nunosint/ios-scrcpy/releases/latest")
-        .header("Accept", "application/vnd.github+json").timeout(Duration::from_secs(15)).send().await
-        .and_then(|r| r.error_for_status()).map_err(|e| format!("GitHub : {e}"))?
-        .json().await.map_err(|e| e.to_string())?;
-    let version = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or_default().trim_start_matches('v').to_owned();
-    let lien = |nom: &str| v.get("assets").and_then(|a| a.as_array()).and_then(|a| a.iter().find(|x| x.get("name").and_then(|n| n.as_str()) == Some(nom)))
-        .and_then(|x| x.get("browser_download_url")).and_then(|u| u.as_str()).map(str::to_owned);
-    let (Some(url_zip), Some(url_sommes)) = (lien(paquet), lien("SHA256SUMS.txt")) else {
+    let (version, fichiers) = derniere_version().await?;
+    if fichiers.is_some_and(|f| [paquet, "SHA256SUMS.txt"].iter().any(|n| !f.iter().any(|x| x == n))) {
         return Err(format!("la version {version} n'a pas {paquet} et SHA256SUMS.txt"));
-    };
+    }
+    let (url_zip, url_sommes) = (lien_publie(&version, paquet), lien_publie(&version, "SHA256SUMS.txt"));
+    aide::noter(&format!("mise à jour vers {version} : téléchargement"));
     let dossier = if cfg!(windows) { std::env::temp_dir().join("ios-scrcpy-maj") } else { maison().join("Library/Caches/com.nunosint.scx/maj-app") };
     let _ = std::fs::remove_dir_all(&dossier);
     std::fs::create_dir_all(&dossier).map_err(|e| e.to_string())?;
@@ -2327,6 +2346,7 @@ fn main() {
     if poste::preparer() {
         return;
     }
+    aide::ouvrir_journal();
     let _ = rustls::crypto::ring::default_provider().install_default();
     fermer_tunnels_orphelins();
     let app = tauri::Builder::default();
@@ -2342,6 +2362,8 @@ fn main() {
             demarrer_ferme_locale();
             // le site du Mac : cette app en version web, toutes les machines (téléphone, autre ordinateur)
             tauri::async_runtime::spawn(site_mac::servir(app.handle().clone()));
+            // aide à distance : journaux envoyés au développeur, seulement si la personne l'a acceptée
+            tauri::async_runtime::spawn(aide::tourner(app.handle().clone()));
             // SCX_VUE=apple|traiter|serveurs|tutoriels : ouvre l'app sur cette page (essais, liens).
             let vue = std::env::var("SCX_VUE").unwrap_or_default();
             let fenetre = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
@@ -2369,7 +2391,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![conso::forfaits, conso::forfait_ajouter, conso::forfait_lire, conso::forfait_code, conso::forfait_relier, conso::forfait_retirer, arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, proxy_4g, setup, setup_image, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, proxy_4g, setup, setup_image, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj, aide::diagnostic_etat, aide::diagnostic_choisir, aide::journal_app,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message, clavier_app, menu_icone
@@ -2380,6 +2402,7 @@ fn main() {
             use tauri::Manager;
             // Les tunnels SSH du direct s'arrêtent avec l'app (sinon ils restent ouverts pour rien).
             if let tauri::RunEvent::Exit = ev {
+                aide::noter("app quittée");
                 arreter_ferme_locale();
                 if let Ok(mut d) = app.state::<Etat>().directs.try_lock() {
                     for (_, (_, ssh)) in d.iter_mut() {
@@ -2436,6 +2459,15 @@ mod essais {
         assert!(plus_recent(&vieux, &absent));
         assert!(!plus_recent(&absent, &neuf));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn version_publiee() {
+        assert_eq!(version_de_page("/nunosint/ios-scrcpy/releases/tag/v2.1.55").as_deref(), Some("2.1.55"));
+        assert_eq!(version_de_page("/nunosint/ios-scrcpy/releases"), None);
+        assert_eq!(version_de_page("/login"), None);
+        assert!(plus_recente("2.1.55", "2.1.54") && plus_recente("2.2.0", "2.1.99") && plus_recente("2.1.100", "2.1.99"));
+        assert!(!plus_recente("2.1.54", "2.1.54") && !plus_recente("2.1.9", "2.1.54"));
     }
 
     #[test]
