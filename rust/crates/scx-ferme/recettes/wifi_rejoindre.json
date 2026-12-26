@@ -1,0 +1,17 @@
+{
+  "nom": "Connexion au Wi-Fi",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=WIFI"},
+    {"attendreTexte": "~{wifi}"},
+    {"attendre": 1500},
+    {"toucher": ["{wifi}"], "premier": true},
+    {"attendre": 8000}
+  ],
+  "regles": [
+    {"quand": ["Mot de passe|Password", "Rejoindre|Join"], "faire": [{"aToi": "Le mot de passe du Wi-Fi est demandé : tape-le sur l'iPhone.", "tantQue": "Rejoindre|Join"}]}
+  ],
+  "fini": ["~{wifi}"],
+  "finiSauf": ["Rejoindre|Join"],
+  "patience": 20
+}

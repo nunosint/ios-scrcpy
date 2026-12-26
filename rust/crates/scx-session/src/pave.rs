@@ -63,15 +63,23 @@ pub fn champ(img: &image::RgbImage) -> Option<Champ> {
         }
     }
     let r = l * 4 / 100;
-    let mut encre = vec![false; l * hz];
+    let mut ecarts = vec![0i64; l * hz];
     for y in 0..hz {
         let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(hz));
         for x in 0..l {
             let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(l));
             let s = somme[y1 * (l + 1) + x1] + somme[y0 * (l + 1) + x0] - somme[y0 * (l + 1) + x1] - somme[y1 * (l + 1) + x0];
-            encre[y * l + x] = (gris[y * l + x] - s / ((y1 - y0) * (x1 - x0)) as i64).abs() > 22;
+            ecarts[y * l + x] = (gris[y * l + x] - s / ((y1 - y0) * (x1 - x0)) as i64).abs();
         }
     }
+    // un liseré du fond d'écran qui touche un rond ne fait qu'une tache avec lui (Mathéo, 2026-12-24 : 4 ronds vus sur
+    // 6) : les ronds se lisent alors à leur blanc franc, ou à leur noir franc sur un fond clair
+    let masques: [&dyn Fn(usize) -> bool; 3] = [&|i| ecarts[i] > 22, &|i| gris[i] > 225, &|i| gris[i] < 40];
+    masques.iter().find_map(|m| rangee(&(0..l * hz).map(m).collect::<Vec<_>>(), l, hz)).or_else(|| feuille(img).then_some(Champ::Cache))
+}
+
+/// La rangée de 4 ou 6 ronds dans les points marqués.
+fn rangee(encre: &[bool], l: usize, hz: usize) -> Option<Champ> {
     let mut ronds = Vec::new();
     let mut vu = vec![false; l * hz];
     let mut pile = Vec::new();
@@ -121,7 +129,7 @@ pub fn champ(img: &image::RgbImage) -> Option<Champ> {
             return Some(if ligne.iter().all(|r| r.creux) { Champ::Vide } else { Champ::Entame });
         }
     }
-    feuille(img).then_some(Champ::Cache)
+    None
 }
 
 #[cfg(test)]
@@ -153,6 +161,18 @@ mod essais {
         assert_eq!(champ(&ecran(5, 0, 90, 250)), None, "les points d'une page ne sont pas un code");
         assert_eq!(champ(&ecran(0, 0, 90, 250)), None);
         assert_eq!(champ(&image::RgbImage::new(750, 1334)), None, "écran éteint");
+    }
+
+    #[test]
+    fn ronds_touches_par_le_fond() {
+        let mut i = ecran(6, 0, 45, 255);
+        for (x, y, p) in i.enumerate_pixels_mut() {
+            let d = x as i32 - (330 - (y as i32 - 293));
+            if (-200..=-140).contains(&d) && p.0[0] < 200 {
+                *p = image::Rgb([150; 3]);
+            }
+        }
+        assert_eq!(champ(&i), Some(Champ::Vide), "liseré du fond d'écran sur le premier rond");
     }
 
     #[test]

@@ -589,13 +589,19 @@ impl Session {
     async fn deverrouiller_touch_id(&self, hid: &Doigt) -> Option<Result<()>> {
         let mut pave = crate::invite::Pave::lancer(self.provider.clone());
         let eteint = self.ecran_eteint_coredevice().await != Some(false);
-        if !crate::developpeur::verrouille(&*self.provider).await? {
-            return Some(if eteint { hid.bouton("accueil").await } else { Ok(()) });
+        // Jeanne (SE 3, iOS 27.2.1, 2026-12-26) répond « pas verrouillé » devant son pavé : ce « non » ne suffit pas,
+        // l'écran tranche. Un « oui » est sûr.
+        let verrouille = crate::developpeur::verrouille(&*self.provider).await?;
+        if !verrouille && !eteint && self.champ_du_code().await.is_none() {
+            return Some(Ok(()));
         }
         let code = code_iphone();
         let recent = self.dernier_code.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
         if code.is_empty() || recent {
             return Some(if eteint { hid.bouton("accueil").await } else { Ok(()) });
+        }
+        if !verrouille {
+            return Some(self.ouvrir_a_l_ecran(hid, &mut pave, eteint, code).await);
         }
         *self.dernier_code.lock().unwrap() = Some(Instant::now());
         let suite = async {
@@ -637,6 +643,35 @@ impl Session {
             bail!("iPhone toujours verrouillé après le code : est-ce bien celui de la ferme ?")
         };
         Some(suite.await)
+    }
+
+    /// iOS se dit ouvert mais l'écran était éteint, ou montre un pavé : allumer, ouvrir, et ne taper le code que devant
+    /// un champ vide. Sans pavé après deux appuis, il était vraiment ouvert.
+    async fn ouvrir_a_l_ecran(&self, hid: &Doigt, pave: &mut crate::invite::Pave, eteint: bool, code: String) -> Result<()> {
+        if eteint {
+            hid.bouton("accueil").await?;
+            // plus près, iOS y voit un double appui (Wallet)
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            hid.bouton("accueil").await?;
+            pave.affiche(Duration::from_millis(1200)).await;
+        }
+        if !self.pave_vide().await? {
+            return Ok(());
+        }
+        // le pavé prend le clavier
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        *self.dernier_code.lock().unwrap() = Some(Instant::now());
+        hid.envoyer(Ordre::Code(code))?;
+        let debut = Instant::now();
+        while debut.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if self.champ_du_code().await.is_none() {
+                *self.dernier_code.lock().unwrap() = None;
+                return Ok(());
+            }
+        }
+        journal("déverrouillage : code tapé, le pavé est toujours là");
+        bail!("iPhone toujours verrouillé après le code : est-ce bien celui de la ferme ?")
     }
 
     pub async fn bouton(&self, nom: &str) -> Result<()> {
@@ -773,7 +808,7 @@ impl Session {
                     bail!("l'écran reste allumé après deux appuis sur le bouton latéral");
                 }
                 // un appui sur le bouton latéral d'un iPhone déjà éteint le rallumerait
-                if self.wda.ecran_eteint().await {
+                if self.ecran_noir().await {
                     return Ok(());
                 }
                 // appui HID, puis WDA, puis HID encore : seul l'écran éteint compte. /wda/lock répond 500 sur iOS 27
@@ -785,13 +820,13 @@ impl Session {
                         bail!("iPhone pris en main : laissé allumé");
                     }
                     if essai == 1 {
-                        let _ = self.wda.bouton("verrouiller").await;
+                        let _ = tokio::time::timeout(Duration::from_secs(5), self.wda.bouton("verrouiller")).await;
                     } else {
                         hid.bouton("verrouiller").await?;
                     }
                     for _ in 0..6 {
                         tokio::time::sleep(Duration::from_millis(500)).await;
-                        if self.wda.ecran_eteint().await {
+                        if self.ecran_noir().await {
                             return Ok(());
                         }
                     }
@@ -839,6 +874,15 @@ impl Session {
         let png = tokio::time::timeout(Duration::from_secs(3), self.ecran.png()).await.ok()?.ok()?;
         let i = image::load_from_memory(&png).ok()?;
         Some(i.to_luma8().pixels().map(|p| p.0[0]).max().unwrap_or(0) < 12)
+    }
+
+    /// Écran éteint, d'après WDA, ou d'après CoreDevice si WDA se tait : bloqué par la feuille de mot de passe de
+    /// l'App Store, il gardait la question 30 s et l'appui ne partait jamais (Louka et Mathéo, 2026-12-24).
+    async fn ecran_noir(&self) -> bool {
+        match tokio::time::timeout(Duration::from_secs(3), self.wda.ecran_eteint()).await {
+            Ok(b) => b,
+            Err(_) => self.ecran_eteint_coredevice().await == Some(true),
+        }
     }
 
     /// L'iPhone dort-il ? Sans capture (liaison coupée), d'après notre dernier verrouillage.

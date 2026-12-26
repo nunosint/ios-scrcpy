@@ -1,0 +1,8 @@
+{
+  "nom": "Pourcentage de la batterie affiché",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=BATTERY_USAGE"},
+    {"interrupteur": ["Pourcentage de la batterie", "Pourcentage batterie", "Battery Percentage"], "allume": true}
+  ]
+}

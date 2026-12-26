@@ -1802,6 +1802,27 @@ fn montrer_fichier(chemin: String) -> Result<(), String> {
     poste::montrer(&chemin)
 }
 
+/// Setup des iPhones d'une machine : état complet (« lire ») ou action (voir setup::servir dans scx-ferme).
+#[tauri::command]
+async fn setup(etat: tauri::State<'_, Etat>, machine: String, action: String, corps: Option<Value>) -> Result<Value, String> {
+    let m = self::machine(&machine)?;
+    match action.as_str() {
+        "lire" => etat.appel(&m, reqwest::Method::GET, "setup", None).await,
+        "modele" | "lancer" | "arreter" | "passer" | "apps" | "copier" => {
+            etat.appel(&m, reqwest::Method::POST, &format!("setup_{action}"), Some(corps.unwrap_or_else(|| json!({})))).await
+        }
+        _ => Err("action inconnue".into()),
+    }
+}
+
+/// L'écran d'un iPhone au moment où une étape du setup a échoué (tel : « UDID/étape »), en data: URL.
+#[tauri::command]
+async fn setup_image(etat: tauri::State<'_, Etat>, machine: String, tel: String) -> Result<String, String> {
+    use base64::Engine;
+    let (type_, octets) = etat.octets(&self::machine(&machine)?, "setup_image", &tel).await?;
+    Ok(format!("data:{type_};base64,{}", base64::engine::general_purpose::STANDARD.encode(octets)))
+}
+
 /// Relance USB automatique d'un iPhone branché qui se vide, sous un seuil de batterie.
 #[tauri::command]
 async fn relance_decharge(etat: tauri::State<'_, Etat>, machine: String, active: bool, seuil: f64) -> Result<Value, String> {
@@ -2346,7 +2367,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![conso::forfaits, conso::forfait_ajouter, conso::forfait_lire, conso::forfait_code, conso::forfait_relier, conso::forfait_retirer, arrivee, redemander_confiance, icones_lire, icones_ecrire, 
             flotte, geste, vignette, infos, serveurs, ajouter_serveur, retirer_serveur, apple, outils,
-            configurer_apple, creer_certificat, definir_code, proxy_4g, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
+            configurer_apple, creer_certificat, definir_code, proxy_4g, setup, setup_image, renommer, retirer_tel, signer_tel, signer_auto, wda_maj_auto, raccourci_creer, raccourci_icloud, wifi_ferme, wifi_proxy, mode_dev_auto, oublier_debranches, version_app, mettre_a_jour_serveur, mettre_a_jour_app, lien_web, apple_modifier, direct, video, video_tous, video_defaut, reglages_video, repos, relance_decharge, serveur_action, allumer_machine, configurer_reveil, passer_tailscale, installer_tailscale, tailscale_etat, installer_serveur, ferme_locale, ferme_locale_etat, installer_python, installer_pilote_apple, trace_ui, outil_tel, capture_tel, montrer_fichier, verifier_maj,
             apple_id_etat, apple_id_connecter, apple_id_2fa, apple_id_deconnecter, apple_id_equipes, apple_id_choisir_equipe,
             apple_id_certificats, apple_id_creer_certificat, apple_id_appareils, apple_id_inscrire_et_profil,
             ecran_placer, ecran_fermer, ecran_message, clavier_app, menu_icone

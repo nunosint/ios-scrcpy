@@ -1,0 +1,13 @@
+{
+  "nom": "Actualisation en arrière-plan : Wi-Fi seulement",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=General&path=AUTO_CONTENT_DOWNLOAD"},
+    {"toucher": ["Actualiser en arrière-plan", "Background App Refresh"], "zone": [0.12, 0.3], "premier": true},
+    {"toucher": ["Wi-Fi"]},
+    {"attendre": 800},
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=General&path=AUTO_CONTENT_DOWNLOAD"},
+    {"attendreTexte": "Wi-Fi"}
+  ]
+}

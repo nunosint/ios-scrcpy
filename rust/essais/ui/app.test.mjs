@@ -150,3 +150,27 @@ test("recherche sur téléphone : sans accents ni casse, tous les mots, serveur,
   for (const q of ["matheo", "MATH", "math octogw2", "octogw2 math", "12 mini", "debranche", "ios 27", "0010abcd", "00008101-0010"]) assert.ok(trouve(q), q);
   for (const q of ["lucile", "math lucile", "octogw3", "iphone 15", "01e"]) assert.ok(!trouve(q), q);
 });
+
+test("setup : avancement en direct, étape « à toi », lancement envoyé à la ferme", async () => {
+  const ferme = donnee("api-ferme.json"), tel = ferme.telephones[0];
+  const etape = { cle: "app.a", nom: "Exemple", etat: "a_toi", detail: "Tape le mot de passe", debut: 1766699990, fin: 0, image: false };
+  const resume = { udid: tel.udid, nom: tel.nom, etat: "a_toi", message: "", total: 2, faits: 1, echecs: 0, etape: etape.nom, detail: etape.detail, etape_debut: etape.debut };
+  ferme.setup = { ...ferme.setup, en_cours: true, debut: 1766699000, tels: [resume] };
+  const lu = { ...ferme.setup, tels: [{ ...resume, etapes: [{ ...etape, cle: "reglage.batterie", nom: "Batterie", etat: "fait", detail: "" }, etape] }], faits: {},
+    modele: { reglages: ["batterie"], apps: [{ nom: "Exemple", id: 1, bundle: "a" }], wifi: "", ecran: null, au_choix: [] },
+    catalogue: [{ cle: "batterie", groupe: "Affichage", note: "", nom: "Batterie" }] };
+  const { js, tauri } = await charger({ flotte: flotte(ferme), reponses: { setup: (a) => (a.action === "lire" ? lu : { ok: true }) } });
+  await js("lireSetup()");
+  let h = js("pageSetup()");
+  assert.match(h, /50 %/);
+  assert.match(h, /Tape le mot de passe[\s\S]*Ouvrir l'iPhone/);
+  assert.match(h, /data-setup="lancer" disabled/, "déjà en cours : pas de deuxième lancement");
+  assert.ok(!h.includes("etapes-setup"), "étapes repliées");
+  js(`SU.ouverts.add(${JSON.stringify(tel.udid)})`);
+  assert.match(js("pageSetup()"), /etapes-setup/);
+  await js(`agirSetup("arreter")`);
+  assert.deepEqual(structuredClone(tauri.appels.filter(([c]) => c === "setup").at(-1)[1]), { machine: "Ce Mac", action: "arreter", corps: {} });
+  delete ferme.setup; // ferme pas encore à jour
+  js(`etat.flotte = ${JSON.stringify(flotte(ferme))}`);
+  assert.match(js("pageSetup()"), /pas à jour/);
+});

@@ -31,6 +31,13 @@ farm. The app has an English interface; this documentation is in French.*
 - **Elle se répare seule** : sessions relancées, redémarrages suivis, un seul iPhone démarré à la fois.
 - **Accessible partout** : le site de la ferme marche aussi sur téléphone, et de n'importe où avec Tailscale.
 
+### Setup des iPhones
+- **Tout préparer depuis l'app** : réglages (écran, réseau, sécurité), mise à jour d'iOS, apps de l'App Store et écran
+  d'accueil, sur les iPhones que tu choisis.
+- **Avancement en direct** : chaque iPhone, chaque étape, et l'écran où ça a bloqué.
+- **Prudent** : un iPhone ouvert à la fois, aucun téléchargement en 4G, et le mot de passe Apple reste à toi.
+- Il faut un serveur sous Windows ou macOS (l'écran des iPhones est lu sur place).
+
 ### Réseau des iPhones
 - **Connectivité en direct** : Wi-Fi ou cellulaire, adresses, VPN, proxy, batterie, température.
 - **Interrupteurs** : mode Avion, Wi-Fi, données cellulaires, Bluetooth, économie d'énergie, partage de connexion,

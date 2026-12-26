@@ -1,0 +1,9 @@
+{
+  "nom": "Cellulaire : mode Faibles données",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=MOBILE_DATA_SETTINGS_ID"},
+    {"toucher": ["Options"]},
+    {"interrupteur": ["Mode Faibles données", "Low Data Mode"], "allume": true}
+  ]
+}

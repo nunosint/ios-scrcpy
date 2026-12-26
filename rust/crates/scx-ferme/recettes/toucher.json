@@ -1,0 +1,12 @@
+{
+  "nom": "Accès facile coupé, AssistiveTouch activé",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=ACCESSIBILITY&path=TOUCH_REACHABILITY_TITLE"},
+    {"interrupteur": ["Accès facile", "Reachability"], "allume": false},
+    {"toucher": ["AssistiveTouch"], "zone": [0.1, 0.35], "premier": true},
+    {"attendreTexte": "~menu parent|~Top Level Menu"},
+    {"interrupteur": ["AssistiveTouch"], "allume": true},
+    {"accueil": true}
+  ]
+}

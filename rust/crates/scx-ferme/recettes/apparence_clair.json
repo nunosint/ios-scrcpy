@@ -1,0 +1,8 @@
+{
+  "nom": "Apparence claire",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=DISPLAY"},
+    {"toucher": ["Clair", "Light"], "premier": true}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "nom": "Wi-Fi : pas de connexion auto",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=WIFI"},
+    {"attendreTexte": "~{wifi}"},
+    {"toucher": ["~{wifi}"], "premier": true, "x": 0.89},
+    {"attendreTexte": "~Connexion auto|~Auto-Join"},
+    {"interrupteur": ["~Connexion auto", "~Auto-Join"], "allume": false}
+  ]
+}

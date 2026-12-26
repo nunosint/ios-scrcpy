@@ -1,0 +1,15 @@
+{
+  "nom": "Rotation verrouillée",
+  "etapes": [
+    {"menuAssistance": true},
+    {"toucher": ["contrôle", "Center"]},
+    {"attendre": 1000},
+    {"point": [0.2, 0.394]}
+  ],
+  "regles": [
+    {"quand": ["~portrait déverrouillée|~Lock: Off"], "faire": [{"point": [0.2, 0.394]}]}
+  ],
+  "fini": ["~portrait verrouillée|~Lock: On"],
+  "patience": 10,
+  "apres": [{"accueil": true}, {"accueil": true}]
+}

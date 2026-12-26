@@ -1,0 +1,15 @@
+{
+  "nom": "Assistant d'après mise à jour passé",
+  "etapes": [{"accueil": true}, {"attendre": 5000}],
+  "regles": [
+    {"quand": ["~Mise à jour logicielle terminée|~Software Update Complete", "Continuer|Continue"], "max": 2, "faire": [{"toucher": ["Continuer", "Continue"], "zone": [0.7, 1]}, {"attendre": 3000}]},
+    {"quand": ["~Réseau Wi-Fi", "Continuer|Continue"], "max": 2, "faire": [{"toucher": ["Continuer", "Continue"], "zone": [0.7, 1]}, {"attendre": 5000}]},
+    {"quand": ["~Terminer de configurer|~Finish Setting Up", "Plus tard|Later"], "max": 2, "faire": [{"toucher": ["Plus tard", "Later"]}, {"attendre": 1500}, {"accueil": true}, {"attendre": 1500}]},
+    {"quand": ["Liquid Glass", "Continuer|Continue"], "max": 2, "faire": [{"toucher": ["Continuer", "Continue"], "zone": [0.85, 1]}, {"attendre": 4000}]},
+    {"quand": ["Démarrer|Get Started"], "max": 2, "faire": [{"toucher": ["Démarrer", "Get Started"], "zone": [0.7, 1]}, {"attendre": 3000}]}
+  ],
+  "fini": [],
+  "patience": 60,
+  "finiSauf": ["Continuer|Continue", "~Terminer de configurer|~Finish Setting Up", "Démarrer|Get Started", "~Mise à jour logicielle terminée|~Software Update Complete"],
+  "apres": [{"accueil": true}, {"attendre": 1500}]
+}

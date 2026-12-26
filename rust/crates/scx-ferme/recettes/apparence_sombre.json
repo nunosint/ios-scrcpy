@@ -1,0 +1,8 @@
+{
+  "nom": "Apparence sombre",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=DISPLAY"},
+    {"toucher": ["Sombre", "Dark"], "premier": true}
+  ]
+}

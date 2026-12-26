@@ -1,0 +1,18 @@
+{
+  "nom": "Accessoires filaires : toujours autoriser",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=Privacy"},
+    {"toucher": ["~Accessoires filaires", "~Wired Accessories"], "defiler": true},
+    {"attendreTexte": "Toujours autoriser|Always Allow"},
+    {"toucher": ["Toujours autoriser", "Always Allow"]},
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=Privacy"},
+    {"glisser": [0.5, 0.8, 0.5, 0.2]},
+    {"glisser": [0.5, 0.8, 0.5, 0.2]},
+    {"glisser": [0.5, 0.8, 0.5, 0.2]},
+    {"glisser": [0.5, 0.8, 0.5, 0.2]},
+    {"verifier": "~Accessoires filaires|~Wired Accessories", "sinon": "la ligne « Accessoires filaires » n'est pas à l'écran : réglage non vérifié"},
+    {"verifier": "Autoriser|Autoriser (|Autoriser >|Allow|Allow (|Allow >|~filaires Autoriser|~Toujours autoriser|~Always Allow", "sinon": "« Accessoires filaires » n'affiche pas « Autoriser »"}
+  ]
+}

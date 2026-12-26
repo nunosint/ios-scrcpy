@@ -1,0 +1,28 @@
+{
+  "nom": "Installation depuis l'App Store",
+  "etapes": [
+    {"fermer": "com.apple.AppStore"},
+    {"url": "itms-apps://apps.apple.com/app/id{id_app}", "app": "com.apple.AppStore"}
+  ],
+  "finiApp": "{bundle}",
+  "echec": ["~n'est pas disponible dans votre pays|~App Not Available"],
+  "patience": 240,
+  "regles": [
+    {"quand": ["~avec le bouton latéral|~with Side Button"], "max": 2, "faire": [{"aToi": "Confirme l'installation d'un double appui sur le bouton latéral de l'iPhone, ou lance d'abord le réglage « Face ID coupé pour l'App Store ».", "tantQue": "~avec le bouton latéral|~with Side Button"}]},
+    {"quand": ["~Connexion impossible|~Cannot Connect"], "max": 2, "faire": [{"fermer": "com.apple.Preferences"}, {"url": "prefs:root=WIFI", "app": "com.apple.Preferences"}, {"attendreTexte": "~{wifi}"}, {"attendre": 1500}, {"toucher": ["{wifi}"], "premier": true}, {"attendre": 10000}, {"fermer": "com.apple.AppStore"}, {"url": "itms-apps://apps.apple.com/app/id{id_app}", "app": "com.apple.AppStore"}, {"attendre": 4000}]},
+    {"quand": ["~Continuer à utiliser le mot de passe"], "max": 2, "faire": [{"toucher": ["~Continuer à utiliser le mot de passe"]}, {"attendre": 2500}]},
+    {"quand": ["~Restez au courant|~offres spéciales|~Stay in the Loop", "Plus tard|Not Now"], "max": 2, "faire": [{"toucher": ["Plus tard", "Not Now"]}, {"attendre": 1500}]},
+    {"quand": ["~Enregistrer le mot de passe|~Save Password", "Plus tard|Not Now"], "max": 4, "faire": [{"toucher": ["Plus tard", "Not Now"]}, {"attendre": 1500}]},
+    {"quand": ["Annonces personnalisées|Personalized Ads", "Refuser|Turn Off Personalized Ads"], "max": 2, "faire": [{"glisser": [0.5, 0.7, 0.5, 0.2]}, {"glisser": [0.5, 0.7, 0.5, 0.2]}, {"toucher": ["Refuser", "Turn Off Personalized Ads"]}, {"attendre": 2000}]},
+    {"quand": ["~Se connecter pour|~Sign In to|~Sign in to", "~E-mail ou numéro|~Email or Phone"], "faire": [{"aToi": "Connecte le compte Apple sur l'iPhone.", "tantQue": "~E-mail ou numéro|~Email or Phone"}]},
+    {"quand": ["~Touch ID|~Face ID", "Pas maintenant|Plus tard|Not Now"], "max": 2, "faire": [{"toucher": ["Pas maintenant", "Plus tard", "Not Now"]}]},
+    {"quand": ["~mode de paiement|~moyen de paiement|~informations de facturation|~Vérification requise|~Verification Required"], "max": 2, "faire": [{"aToi": "L'App Store demande une vérification ou un moyen de paiement : fais-le sur l'iPhone.", "tantQue": "~mode de paiement|~moyen de paiement|~informations de facturation|~Vérification requise|~Verification Required"}]},
+    {"quand": ["~Conditions générales|~Terms and Conditions"], "max": 2, "faire": [{"aToi": "L'App Store affiche ses conditions : lis-les et accepte-les sur l'iPhone.", "tantQue": "~Conditions générales|~Terms and Conditions"}]},
+    {"quand": ["~après 15 minutes|~After 15 Minutes"], "faire": [{"toucher": ["~après 15 minutes", "~After 15 Minutes"]}]},
+    {"quand": ["Mot de passe|Password"], "max": 3, "faire": [{"aToi": "L'App Store demande le mot de passe du compte Apple : tape-le sur l'iPhone.", "tantQue": "~afin d'autoriser|~to authorize|Mot de passe|Password"}]},
+    {"quand": ["Ne pas autoriser|Don't Allow"], "faire": [{"toucher": ["Ne pas autoriser", "Don't Allow"]}]},
+    {"quand": ["~Nouveautés|~Bienvenue|~Welcome", "Continuer|Continue"], "max": 2, "faire": [{"toucher": ["Continuer", "Continue"]}]},
+    {"quand": ["Installer|Install"], "faire": [{"toucher": ["Installer", "Install"]}, {"attendre": 2500}], "max": 3, "sauf": ["~Enregistrer le mot de passe|~Save Password"]},
+    {"quand": ["Obtenir|Get"], "faire": [{"toucher": ["Obtenir", "Get"], "premier": true, "zone": [0.04, 0.75]}, {"attendre": 2500}], "max": 3, "sauf": ["~Enregistrer le mot de passe|~Save Password"]}
+  ]
+}

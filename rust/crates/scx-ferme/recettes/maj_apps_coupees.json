@@ -1,0 +1,11 @@
+{
+  "nom": "Mises à jour des apps : manuelles",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:"},
+    {"toucher": ["Apps"], "defiler": true},
+    {"toucher": ["App Store"], "defiler": true},
+    {"attendreTexte": "~Installez automatiquement|~Automatically install"},
+    {"interrupteur": ["~Installez automatiquement", "~Automatically install"], "allume": false}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "nom": "iPhone au nom qu'il a dans la ferme",
+  "etapes": [
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=General&path=About"},
+    {"toucher": ["Nom", "Name"], "zone": [0.1, 0.4]},
+    {"attendreTexte": "Nom|Name"},
+    {"point": [0.87, 0.176]},
+    {"taper": "{nom_ferme}\n"},
+    {"attendre": 1500},
+    {"fermer": "com.apple.Preferences"},
+    {"url": "prefs:root=General&path=About"},
+    {"attendreTexte": "Nom|Name"},
+    {"verifier": "~{nom_ferme}"}
+  ]
+}
