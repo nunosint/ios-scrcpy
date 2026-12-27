@@ -248,7 +248,7 @@ pub fn lignes_arbre(e: &Value, profondeur: usize, sortie: &mut Vec<String>) {
 mod tests {
     #[test]
     fn apps_fermees_avant_le_wifi() {
-        assert!(super::a_fermer("fr.appexemple3") && super::a_fermer("com.apple.TestFlight"));
+        assert!(super::a_fermer("com.exemple.app") && super::a_fermer("com.apple.TestFlight"));
         assert!(!super::a_fermer("com.surfshark.vpnclient.ios") && !super::a_fermer("com.nunosint.iphonecontrol.wda.xctrunner"));
     }
 

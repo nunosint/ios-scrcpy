@@ -2169,14 +2169,14 @@ impl Telephone {
                 e.a_verrouiller = true;
                 e.verrous_rates = 0;
                 // touché en le branchant (code, « Se fier ») : pas tenu en main, il s'éteint au repos comme les autres
-                // (Exemple, branché, déverrouillé et reposé, restait allumé 5 min, 2026-12-20)
+                // (un iPhone branché, déverrouillé et reposé restait allumé 5 min, 2026-12-20)
                 let contact = maintenant.checked_sub(Duration::from_secs(m)).unwrap_or(maintenant);
                 if contact > e.lance_a + BRANCHEMENT {
                     return;
                 }
                 e.dernier_usage = e.dernier_usage.max(contact);
             }
-            // branché à l'instant puis reposé : 15 s après le dernier toucher, pas une minute (Exemple, 2026-12-20)
+            // branché à l'instant puis reposé : 15 s après le dernier toucher, pas une minute (2026-12-20)
             let repos = if e.branche_a.is_some_and(|b| e.dernier_usage < b + BRANCHEMENT) { repos.min(REPOS_BRANCHE) } else { repos };
             if garder || repos.is_zero() || !(e.deverrouille || e.a_verrouiller) || maintenant.saturating_duration_since(e.dernier_usage) < repos {
                 return;
@@ -2387,7 +2387,7 @@ impl Telephone {
             commande.env("IPHONE_CODE_FICHIER", f);
         }
         // le WDA que la ferme signe : sans lui, la session prenait d'abord ~/.config/ios-scrcpy/wda.ipa, parfois un
-        // ancien où l'iPhone qu'on vient de signer n'est pas (Exemple, 2026-12-15). --ipa-wda passe toujours devant.
+        // ancien où l'iPhone qu'on vient de signer n'est pas (2026-12-15). --ipa-wda passe toujours devant.
         commande.env("IOS_SCRCPY_WDA_IPA", &chef.reglages.ipa_wda);
         if chef.https.is_some() {
             commande.env("SCX_HOTE_PUBLIC", &chef.hote_public);

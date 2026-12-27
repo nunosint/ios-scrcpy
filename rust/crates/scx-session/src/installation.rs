@@ -200,7 +200,7 @@ pub async fn verifier_wda_installe(
             return Ok(());
         }
         // une app neuve ne s'ouvre qu'après l'accord du serveur d'Apple : sur une 4G faible il n'arrive pas, et un
-        // iPhone qui marchait n'a plus de WDA (Exemple, 2026-12-16)
+        // iPhone qui marchait n'a plus de WDA (2026-12-16)
         if iphone.sur_wifi().await == Some(false) {
             journal("WDA pas à jour, gardé : l'iPhone n'est pas sur un Wi-Fi");
             return Ok(());

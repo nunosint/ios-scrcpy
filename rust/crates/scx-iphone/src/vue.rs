@@ -444,7 +444,7 @@ pub fn exemple(maintenant: u64) -> Etat {
     crate::machines::noter(&mut machines, Some("serveur2"), Some("2.1.5"), maintenant - 3 * 86_400);
     crate::machines::noter(&mut machines, Some("serveur1"), Some("2.1.7"), maintenant - 240);
     Etat {
-        nom: "iPhone de Exemple".into(),
+        nom: "iPhone de test".into(),
         modele: "iPhone17,1".into(),
         ios: "26.1".into(),
         batterie: Some(82),
@@ -524,7 +524,7 @@ mod essais {
         assert_eq!(Page::de("inconnue"), None);
         let r = rendre(&e, Page::Iphone, T);
         assert!(r.page.contains(r#"<div class="tuiles">"#) && r.page.matches(r#"<div class="tuile">"#).count() == 4);
-        assert!(r.page.contains("<h1>iPhone de Exemple</h1>") && r.page.contains("iPhone 16 Pro"));
+        assert!(r.page.contains("<h1>iPhone de test</h1>") && r.page.contains("iPhone 16 Pro"));
         assert!(r.page.contains(r#"<div class="bandeau ok">"#) && r.page.contains("Piloté par serveur1"));
         assert!(r.page.contains(r#"82 <small>%</small>"#) && r.page.contains(r#"<i style="width:82%">"#));
         assert!(r.page.contains("47,2 <span>Go</span> <span>libres sur</span> 238 <span>Go</span>"), "{}", r.page);

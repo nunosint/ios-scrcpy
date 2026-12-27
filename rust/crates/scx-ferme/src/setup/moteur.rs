@@ -355,7 +355,7 @@ impl<A: Appareil> Moteur<'_, A> {
     }
 
     /// « Désactiver le Bluetooth ? » (iOS 27) : la page grisée derrière la question fait passer l'interrupteur pour
-    /// éteint (Exemple, 2026-12-26). On répond, et rien n'est dit fait tant qu'une question reste à l'écran.
+    /// éteint (2026-12-26). On répond, et rien n'est dit fait tant qu'une question reste à l'écran.
     async fn confirmer(&self, avant: &Ecran, voulu: bool) -> Result<Ecran> {
         let question = |e: &Ecran| e.montre("Annuler|Cancel") && !avant.montre("Annuler|Cancel");
         let mut e = self.a.lire().await?;

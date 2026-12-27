@@ -1,7 +1,7 @@
 //! iOS 27 ferme tous les services USB d'un iPhone (« device is locked ») quand il n'a pas été vraiment déverrouillé
-//! depuis 25 h (mesuré le 2026-12-17) : lockdownd le vérifie à chaque service (hasDeviceBeenUnlockedWithinNumberOfHours). Mesuré sur Exemple
+//! depuis 25 h (mesuré le 2026-12-17) : lockdownd le vérifie à chaque service (hasDeviceBeenUnlockedWithinNumberOfHours). Mesuré sur un iPhone
 //! le 2026-12-15 ; le code tapé dans l'invite d'XCTest ne compte pas. Rien ne se voit tant que la session vit : c'est
-//! son redémarrage qui tombe (Exemple et Exemple, à la mise à jour de 12:46). Plus d'image, plus de tunnel, donc plus
+//! son redémarrage qui tombe (deux iPhones, à la mise à jour de 12:46). Plus d'image, plus de tunnel, donc plus
 //! de doigt pour taper le code. Mais WDA, tenu par son gardien, se joint par usbmux sans ces services : il allume
 //! l'écran, ouvre le pavé et touche le code. Après un vrai redémarrage WDA ne répond pas : il faut une personne.
 

@@ -514,7 +514,7 @@ impl Session {
         Ok(())
     }
 
-    /// Après le code, l'iPhone s'est-il ouvert ? Exemple restait sur son pavé et la ferme le disait ouvert (2026-12-24).
+    /// Après le code, l'iPhone s'est-il ouvert ? Un iPhone restait sur son pavé et la ferme le disait ouvert (2026-12-24).
     /// Des chiffres perdus laissent le champ entamé, sans essai compté : on efface et on retape, une fois.
     async fn verifier_ouverture(&self, hid: &Doigt, code: String) -> Result<()> {
         for retape in [false, true] {
@@ -589,7 +589,7 @@ impl Session {
     async fn deverrouiller_touch_id(&self, hid: &Doigt) -> Option<Result<()>> {
         let mut pave = crate::invite::Pave::lancer(self.provider.clone());
         let eteint = self.ecran_eteint_coredevice().await != Some(false);
-        // Exemple (SE 3, iOS 27.2.1, 2026-12-26) répond « pas verrouillé » devant son pavé : ce « non » ne suffit pas,
+        // un iPhone (SE 3, iOS 27.2.1, 2026-12-26) répond « pas verrouillé » devant son pavé : ce « non » ne suffit pas,
         // l'écran tranche. Un « oui » est sûr.
         let verrouille = crate::developpeur::verrouille(&*self.provider).await?;
         if !verrouille && !eteint && self.champ_du_code().await.is_none() {
@@ -706,7 +706,7 @@ impl Session {
                     tokio::time::sleep(Duration::from_millis(if eteint { 1100 } else { 400 })).await;
                     hid.bouton("accueil").await?;
                 } else {
-                    // Exemple (iPhone 12 mini, 2026-12-13) écran éteint depuis 4 min : glissé à 300 ms perdu, l'écran
+                    // un iPhone (12 mini, 2026-12-13) écran éteint depuis 4 min : glissé à 300 ms perdu, l'écran
                     // s'allumait encore ; le code partait sur l'écran verrouillé. 900 ms écran éteint.
                     tokio::time::sleep(Duration::from_millis(if eteint { 900 } else { 300 })).await;
                     hid.envoyer(Ordre::Glisser { x1: 0.5, y1: 0.96, x2: 0.5, y2: 0.45, ms: 200 })?;
@@ -731,7 +731,7 @@ impl Session {
                     // premiers chiffres se perdent. Écran déjà allumé, 150 ms suffisent.
                     tokio::time::sleep(Duration::from_millis(if eteint { 750 } else { 150 })).await;
                 }
-                // déjà ouvert : le code s'écrirait dans l'app affichée (Telegram, Exemple, 2026-12-20)
+                // déjà ouvert : le code s'écrirait dans l'app affichée (2026-12-20)
                 let ouvert = async || !home && crate::developpeur::verrouille(&*self.provider).await == Some(false);
                 if ouvert().await {
                     *self.dernier_code.lock().unwrap() = None;
@@ -813,7 +813,7 @@ impl Session {
                 }
                 // appui HID, puis WDA, puis HID encore : seul l'écran éteint compte. /wda/lock répond 500 sur iOS 27
                 // même quand il a marché (il attend /wda/locked, toujours faux). Écran resté allumé : une erreur, pour
-                // que la ferme réessaie (Exemple restée ouverte 87 min après un échec rendu « ok », 2026-12-15).
+                // que la ferme réessaie (un iPhone resté ouvert 87 min après un échec rendu « ok », 2026-12-15).
                 for essai in 0..3 {
                     // quelqu'un le tient : insister s'ajouterait à ses propres appuis (Siri)
                     if essai > 0 && self.toucher.touche_depuis(debut) {
@@ -877,7 +877,7 @@ impl Session {
     }
 
     /// Écran éteint, d'après WDA, ou d'après CoreDevice si WDA se tait : bloqué par la feuille de mot de passe de
-    /// l'App Store, il gardait la question 30 s et l'appui ne partait jamais (Exemple et Exemple, 2026-12-24).
+    /// l'App Store, il gardait la question 30 s et l'appui ne partait jamais (2026-12-24).
     async fn ecran_noir(&self) -> bool {
         match tokio::time::timeout(Duration::from_secs(3), self.wda.ecran_eteint()).await {
             Ok(b) => b,
@@ -892,7 +892,7 @@ impl Session {
 
     /// iOS allume l'écran quand une vidéo CoreDevice s'ouvre, et la recopie l'empêche ensuite de s'éteindre. Une
     /// relance seule (liaison muette 5 s) laissait donc l'iPhone allumé alors que la ferme le croyait verrouillé
-    /// (Exemple, 23 min, 2026-12-16). Appelé quand il dormait avant l'ouverture : il est rendormi, sauf si quelqu'un
+    /// (23 min, 2026-12-16). Appelé quand il dormait avant l'ouverture : il est rendormi, sauf si quelqu'un
     /// s'en sert entre-temps.
     pub fn rendormir_apres_ouverture(self: Arc<Self>) {
         tokio::spawn(async move {
@@ -907,7 +907,7 @@ impl Session {
                     return;
                 }
                 // éteint, la capture revient en 0,1 s ; allumé avec la vidéo ouverte, elle dépasse souvent nos 3 s
-                // (Exemple : 3 à 10 s) : sans réponse, il est tenu pour allumé
+                // (3 à 10 s) : sans réponse, il est tenu pour allumé
                 if self.ecran_eteint_coredevice().await == Some(true) {
                     continue;
                 }
@@ -1028,7 +1028,7 @@ impl Session {
             None => self.iphone.runners_wda().await?.into_iter().next().ok_or_else(|| anyhow!("aucun WDA installé sur l'iPhone"))?,
         };
         // WDA muet après INVITE_CODE : iOS demande le code pour XCTest (« Saisissez le code de l'iPhone pour XCTest »,
-        // Enable UI Automation), en feuille sans pavé visible quand le clavier HID est branché (Exemple, 2026-12-14).
+        // Enable UI Automation), en feuille sans pavé visible quand le clavier HID est branché (2026-12-14).
         // 1) le code tapé au clavier HID dans cette feuille, rien touché à l'écran ; 2) toujours muet : déverrouillage
         // (il referme la feuille) et WDA relancé, le code retapé si besoin. Plus de passage par Réglages ›
         // Développement (2.1.21 à 2.1.28) : il refermait la feuille sans y répondre, et les iPhones relançaient
@@ -1037,7 +1037,7 @@ impl Session {
             journal(&format!("lancement de WDA : {bundle}"));
             let agi = AtomicBool::new(false);
             let invite_vue = AtomicBool::new(false);
-            // lancement fini en erreur : plus rien n'attend le code, on relance tout de suite (Exemple a attendu 25 s,
+            // lancement fini en erreur : plus rien n'attend le code, on relance tout de suite (un iPhone a attendu 25 s,
             // code retapé trois fois dans le vide, 2026-12-20)
             let echoue = AtomicBool::new(false);
             let guetteur = crate::invite::Guetteur::lancer(self.provider.clone());
@@ -1046,7 +1046,7 @@ impl Session {
                 let mut vu = Instant::now();
                 // dès que l'invite est là (journal de l'iPhone, invite.rs) ; sinon, WDA muet après INVITE_CODE
                 // (un iPhone branché à l'instant ne demande le code que 12 à 18 s après le lancement : tapé avant, il
-                // tombe à côté, Exemple 2026-12-20)
+                // tombe à côté, 2026-12-20)
                 while !guetteur.etat().a_taper() && debut.elapsed() < if guetteur.lit() { INVITE_JOURNAL } else { INVITE_CODE } {
                     // l'invite attendue : rien d'autre ne la retarde
                     if !guetteur.etat().attendu() && vu.elapsed() > Duration::from_secs(1) {
@@ -1090,7 +1090,7 @@ impl Session {
                 }
                 // Pas deux codes en 10 s : des codes répétés finiraient par bloquer l'iPhone. Mais quand iOS dit attendre
                 // celui-ci, le dernier était celui du déverrouillage : 2 s, le temps qu'il finisse (glissé, code,
-                // Accueil). Exemple, déverrouillé puis passé en WDA, attendait 5 s pour rien (2026-12-17).
+                // Accueil). Un iPhone déverrouillé puis passé en WDA attendait 5 s pour rien (2026-12-17).
                 let ecart = Duration::from_secs(if guetteur.etat().attendu() { 2 } else { 10 });
                 let reste = self.dernier_code.lock().unwrap().map(|t| ecart.saturating_sub(t.elapsed()));
                 if let Some(r) = reste.filter(|r| !r.is_zero()) {

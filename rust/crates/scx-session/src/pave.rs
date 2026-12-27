@@ -72,7 +72,7 @@ pub fn champ(img: &image::RgbImage) -> Option<Champ> {
             ecarts[y * l + x] = (gris[y * l + x] - s / ((y1 - y0) * (x1 - x0)) as i64).abs();
         }
     }
-    // un liseré du fond d'écran qui touche un rond ne fait qu'une tache avec lui (Exemple, 2026-12-24 : 4 ronds vus sur
+    // un liseré du fond d'écran qui touche un rond ne fait qu'une tache avec lui (2026-12-24 : 4 ronds vus sur
     // 6) : les ronds se lisent alors à leur blanc franc, ou à leur noir franc sur un fond clair
     let masques: [&dyn Fn(usize) -> bool; 3] = [&|i| ecarts[i] > 22, &|i| gris[i] > 225, &|i| gris[i] < 40];
     masques.iter().find_map(|m| rangee(&(0..l * hz).map(m).collect::<Vec<_>>(), l, hz)).or_else(|| feuille(img).then_some(Champ::Cache))
@@ -177,7 +177,7 @@ mod essais {
 
     #[test]
     fn feuille_du_code() {
-        // SE 3, « Tapez votre code » (Exemple, 2026-12-24) : cadenas de 60 × 86 en haut, pastille d'AssistiveTouch à droite
+        // SE 3, « Tapez votre code » (2026-12-24) : cadenas de 60 × 86 en haut, pastille d'AssistiveTouch à droite
         let dessin = |cadenas: bool, plus_bas: bool| {
             image::RgbImage::from_fn(750, 1334, |x, y| {
                 image::Rgb(match () {

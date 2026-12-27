@@ -27,7 +27,7 @@ async fn ouvrir(public: u16, local: u16) -> Result<()> {
     let args = ["serve", "--bg", &format!("--https={public}"), &format!("http://127.0.0.1:{local}")];
     let mut sortie = tokio::process::Command::new("tailscale").args(args).kill_on_drop(true).output().await.context("tailscale absent")?;
     // Tailscale refuse deux changements de config à la fois (« Another client is changing the serve config; please
-    // try again ») : le site et les iPhones s'ouvrent ensemble au démarrage (serveur1, 2026-12-13). Jusqu'à 5 essais.
+    // try again ») : le site et les iPhones s'ouvrent ensemble au démarrage (2026-12-13). Jusqu'à 5 essais.
     for essai in 0..5 {
         if sortie.status.success() {
             break;

@@ -22,7 +22,7 @@ pub const ATTEND_CODE: &str = "attend le code tapé à la main : repart dès qu'
 pub const CODE_ACCEPTE: &str = "code tapé, iOS accepte";
 
 /// iOS refuse l'USB tant qu'une personne n'a pas tapé le code. On redemande toutes les 700 ms au lieu de s'arrêter :
-/// la ferme ne relançait qu'au bout d'une minute un iPhone déjà déverrouillé (Exemple, 2026-12-20). Débranché, ou
+/// la ferme ne relançait qu'au bout d'une minute un iPhone déjà déverrouillé (2026-12-20). Débranché, ou
 /// rien au bout de 5 min : la session s'arrête et la ferme la relance aussitôt.
 pub async fn attendre_le_code(provider: &dyn idevice::provider::IdeviceProvider) -> Result<()> {
     journal(ATTEND_CODE);
@@ -42,7 +42,7 @@ pub async fn attendre_le_code(provider: &dyn idevice::provider::IdeviceProvider)
 }
 
 /// Redémarré, puis déverrouillé une fois : l'USB répond, mais iOS ne laisse poser l'image que tant que l'iPhone est
-/// ouvert. Un essai de temps en temps tombait toujours sur un iPhone reverrouillé (Exemple, 2026-12-22) : on guette le
+/// ouvert. Un essai de temps en temps tombait toujours sur un iPhone reverrouillé (2026-12-22) : on guette le
 /// déverrouillage (lockdown, 40 ms) et on pose l'image aussitôt. Débranché, ou rien au bout de 5 min : la session
 /// s'arrête et la ferme la relance aussitôt.
 pub async fn attendre_image(iphone: &scx_device::Iphone, images: &Path) -> Result<()> {

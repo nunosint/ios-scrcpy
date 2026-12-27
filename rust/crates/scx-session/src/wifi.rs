@@ -313,7 +313,7 @@ pub fn carte_du_profil(img: &image::RgbImage, deja_installes: bool) -> Option<(f
 }
 
 /// Alerte d'iOS 27 à un seul bouton gris sur toute sa largeur (« Disposition des icônes » : OK) : où le toucher.
-/// Mesuré sur le SE 4E5F60 : bouton (202,202,204) de 79 % de la largeur sur 7 % de la hauteur, panneau (234,234,235).
+/// Mesuré sur un SE : bouton (202,202,204) de 79 % de la largeur sur 7 % de la hauteur, panneau (234,234,235).
 /// Lignes où le gris neutre couvre au moins 55 % de la largeur, sur 4 à 10 % de la hauteur, avec le panneau clair
 /// juste au-dessus (les cartes de la page, grisées par l'alerte, ont du gris foncé au-dessus).
 pub fn alerte_bouton_gris(img: &image::RgbImage) -> Option<(f64, f64)> {
@@ -353,7 +353,7 @@ fn vert_interrupteur(p: &image::Rgb<u8>) -> bool {
     g > 170 && r < 110 && b < 150 && g as i32 - r as i32 > 90
 }
 
-/// Piste éteinte : (197,197,199) sur le SE 4E5F60, (233,233,234) sur Exemple (iPhone XS, iOS 27, 2026-12-14). Pas la
+/// Piste éteinte : (197,197,199) sur un SE, (233,233,234) sur un autre (iPhone XS, iOS 27, 2026-12-14). Pas la
 /// marge de la page (242,242,247) ni le blanc de la carte.
 fn gris_interrupteur(p: &image::Rgb<u8>) -> bool {
     let [r, g, b] = p.0;
@@ -361,7 +361,7 @@ fn gris_interrupteur(p: &image::Rgb<u8>) -> bool {
 }
 
 /// Le premier interrupteur de la page, de haut en bas (sur iOS 27, celui de l'automatisation de l'IU) : (allumé,
-/// centre). Mesuré sur le SE 4E5F60 : piste grise (197,197,199) éteint, verte (52,200,90) allumé. Une piste, c'est
+/// centre). Mesuré sur un SE : piste grise (197,197,199) éteint, verte (52,200,90) allumé. Une piste, c'est
 /// un bloc à droite de 10 à 25 % de la largeur sur 2,5 à 7 % de la hauteur (plus longue suite de pixels de piste
 /// de chaque ligne), rempli à 40 % au moins (la pastille blanche en prend une part), posé sur une carte de Réglages :
 /// blanche (ou gris foncé en mode sombre) juste à sa gauche, d'une autre couleur que la marge de la page. Ni un chevron, ni un séparateur, ni la batterie de la

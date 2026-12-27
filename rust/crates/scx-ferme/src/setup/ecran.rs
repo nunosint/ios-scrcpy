@@ -169,7 +169,7 @@ impl Ecran {
     }
 
     /// La grande horloge de l'écran verrouillé, centrée sous la barre d'état : iOS n'écrit pas toujours l'invite du bas
-    /// (Exemple, 2026-12-26 : l'écran passait pour ouvert).
+    /// (2026-12-26 : l'écran passait pour ouvert).
     fn horloge(&self) -> bool {
         self.textes.iter().any(|t| {
             let mut p = t.texte.trim().split(':');
