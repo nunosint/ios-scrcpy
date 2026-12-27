@@ -127,16 +127,71 @@ pub struct Signee {
     pub iphones: usize,
 }
 
-/// Re-signe une IPA (ex. WDA) : nouveau profil embarqué, droits tirés du profil, certificat de scx.
-pub fn signer_ipa(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u8]) -> Result<Signee> {
-    let infos = plist_du_profil(profil)?;
-    let equipe = infos
+const VPN: &str = "com.apple.developer.networking.networkextension";
+
+/// Les droits d'un bundle, d'après son profil : ceux de WDA, plus le tunnel (et le trousseau commun à l'app et à son
+/// extension) si le profil le permet.
+fn droits(infos: &plist::Dictionary, equipe: &str, identifiant: &str) -> Result<String> {
+    let permis = infos.get("Entitlements").and_then(|e| e.as_dictionary());
+    let couvre = permis.and_then(|p| p.get("application-identifier")).and_then(|v| v.as_string()).is_none_or(|a| {
+        let a = a.strip_prefix(&format!("{equipe}.")).unwrap_or(a);
+        a == identifiant || a.strip_suffix('*').is_some_and(|d| identifiant.starts_with(d))
+    });
+    if !couvre {
+        bail!("ce profil n'est pas celui de {identifiant}");
+    }
+    let tunnel = permis
+        .and_then(|p| p.get(VPN))
+        .and_then(|v| v.as_array())
+        .is_some_and(|l| l.iter().any(|x| x.as_string() == Some("packet-tunnel-provider")));
+    // le premier groupe est celui où l'app range ce qu'elle garde : le même pour l'app et son extension
+    let (groupe, vpn) = if tunnel {
+        let app = identifiant.strip_suffix(".extension").unwrap_or(identifiant);
+        (app, format!("<key>{VPN}</key><array><string>packet-tunnel-provider</string></array>\n"))
+    } else {
+        ("*", String::new())
+    };
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>application-identifier</key><string>{equipe}.{identifiant}</string>
+<key>com.apple.developer.team-identifier</key><string>{equipe}</string>
+<key>get-task-allow</key><true/>
+<key>keychain-access-groups</key><array><string>{equipe}.{groupe}</string></array>
+{vpn}</dict></plist>"#
+    ))
+}
+
+fn equipe_du_profil(infos: &plist::Dictionary) -> Result<String> {
+    infos
         .get("TeamIdentifier")
         .and_then(|t| t.as_array())
         .and_then(|t| t.first())
         .and_then(|t| t.as_string())
-        .ok_or_else(|| anyhow!("profil sans équipe"))?
-        .to_owned();
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("profil sans équipe"))
+}
+
+fn identifiant_du_bundle(bundle: &Path) -> Result<String> {
+    let info: plist::Value = plist::from_file(bundle.join("Info.plist"))?;
+    info.as_dictionary()
+        .and_then(|d| d.get("CFBundleIdentifier"))
+        .and_then(|v| v.as_string())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("Info.plist sans identifiant"))
+}
+
+/// Re-signe une IPA (ex. WDA) : nouveau profil embarqué, droits tirés du profil, certificat de scx.
+pub fn signer_ipa(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u8]) -> Result<Signee> {
+    signer_ipa_et_extensions(entree, sortie, identite, profil, &[])
+}
+
+/// Pareil, avec des extensions qui ont chacune leur profil et leurs droits : (chemin dans l'app, profil), par exemple
+/// (« PlugIns/TunnelExtension.appex », …).
+pub fn signer_ipa_et_extensions(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u8], extensions: &[(&str, &[u8])]) -> Result<Signee> {
+    let infos = plist_du_profil(profil)?;
+    let equipe = equipe_du_profil(&infos)?;
     let iphones = infos.get("ProvisionedDevices").and_then(|d| d.as_array()).map_or(0, |d| d.len());
     let travail = dossier_temporaire();
     let resultat = (|| -> Result<Signee> {
@@ -148,28 +203,21 @@ pub fn signer_ipa(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u
             .find(|p| p.extension().is_some_and(|x| x == "app"))
             .ok_or_else(|| anyhow!("pas d'app dans l'IPA"))?;
         std::fs::write(app.join("embedded.mobileprovision"), profil)?;
-        let info: plist::Value = plist::from_file(app.join("Info.plist"))?;
-        let identifiant = info
-            .as_dictionary()
-            .and_then(|d| d.get("CFBundleIdentifier"))
-            .and_then(|v| v.as_string())
-            .ok_or_else(|| anyhow!("Info.plist sans identifiant"))?
-            .to_owned();
-        let droits = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>application-identifier</key><string>{equipe}.{identifiant}</string>
-<key>com.apple.developer.team-identifier</key><string>{equipe}</string>
-<key>get-task-allow</key><true/>
-<key>keychain-access-groups</key><array><string>{equipe}.*</string></array>
-</dict></plist>"#
-        );
+        let identifiant = identifiant_du_bundle(&app)?;
         let mut reglages = SigningSettings::default();
         reglages.set_signing_key(&identite.cle, identite.certificat.clone());
         reglages.chain_apple_certificates();
         reglages.set_team_id_from_signing_certificate();
-        reglages.set_entitlements_xml(SettingsScope::Main, droits)?;
+        reglages.set_entitlements_xml(SettingsScope::Main, droits(&infos, &equipe, &identifiant)?)?;
+        for (chemin, profil) in extensions {
+            let bundle = app.join(chemin);
+            let infos = plist_du_profil(profil)?;
+            if equipe_du_profil(&infos)? != equipe {
+                bail!("le profil de {chemin} est d'une autre équipe");
+            }
+            std::fs::write(bundle.join("embedded.mobileprovision"), profil).with_context(|| format!("{chemin} absent de l'app"))?;
+            reglages.set_entitlements_xml(SettingsScope::Path((*chemin).to_owned()), droits(&infos, &equipe, &identifiant_du_bundle(&bundle)?)?)?;
+        }
         let signe = travail.join("signe");
         let destination = signe.join("Payload").join(app.file_name().unwrap());
         std::fs::create_dir_all(destination.parent().unwrap())?;
@@ -191,6 +239,16 @@ pub fn signer_ipa(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u
     })();
     let _ = std::fs::remove_dir_all(&travail);
     resultat
+}
+
+/// L'extension, dans l'app du tunnel (wda/tunnel/construire.sh).
+pub const EXTENSION_TUNNEL: &str = "PlugIns/TunnelExtension.appex";
+
+/// Signe l'app du tunnel et son extension avec leurs deux profils, rangés dans `dossier`.
+pub fn signer_tunnel(entree: &Path, sortie: &Path, dossier: &Path) -> Result<Signee> {
+    let profil = |f: &str| std::fs::read(dossier.join(f)).with_context(|| format!("{f} absent : « scx apple tunnel »"));
+    let (app, extension) = (profil("tunnel.mobileprovision")?, profil("tunnel-extension.mobileprovision")?);
+    signer_ipa_et_extensions(entree, sortie, &Identite::charger(dossier)?, &app, &[(EXTENSION_TUNNEL, &extension)])
 }
 
 /// Les UDID du profil embarqué dans une IPA (les iPhones sur lesquels elle s'installe).

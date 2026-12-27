@@ -100,24 +100,16 @@ impl Chef {
         if let Some(actif) = corps["actif"].as_bool()
             && actif != t.proxy.lock().unwrap().is_some()
         {
-            let _verrou = self.verrou_config.lock().await;
-            let mut config: Value = serde_json::from_slice(&std::fs::read(&self.reglages.config)?)?;
-            let ligne = config
-                .get_mut("telephones")
-                .and_then(|l| l.as_array_mut())
-                .and_then(|l| l.iter_mut().find(|l| l.get("udid").and_then(|u| u.as_str()).map(cle_de) == Some(t.cle.clone())))
-                .and_then(|l| l.as_object_mut())
-                .ok_or_else(|| anyhow!("absent de ferme.json"))?;
+            if actif && t.a_un_tunnel() {
+                anyhow::bail!("cet iPhone sort déjà par un proxy (tunnel) : retire-le d'abord");
+            }
             let conf = if actif {
                 let port = t.port_voulu.checked_add(ECART_PORT).context("port")?;
                 json!({"port": port, "utilisateur": "iphone", "mdp": jeton_aleatoire()})
             } else {
                 Value::Null
             };
-            if actif { ligne.insert("proxy_4g".into(), conf.clone()) } else { ligne.remove("proxy_4g") };
-            let provisoire = self.reglages.config.with_extension("json.nouveau");
-            std::fs::write(&provisoire, serde_json::to_vec_pretty(&config)?)?;
-            std::fs::rename(&provisoire, &self.reglages.config)?;
+            self.ecrire_ligne(t, "proxy_4g", actif.then(|| conf.clone())).await?;
             let neuf = Proxy::ouvrir(&t.udid, &conf);
             *t.proxy.lock().unwrap() = neuf;
             self.noter(&t.nom(), if actif { "proxy 4G ouvert" } else { "proxy 4G fermé" }, "");

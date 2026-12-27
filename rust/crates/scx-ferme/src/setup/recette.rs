@@ -78,6 +78,7 @@ const RECETTES: &[(&str, &str)] = recettes![
     "cellulaire_faibles_donnees_ios18" "cellulaire_icloud_coupe" "cellulaire_icloud_coupe_ios18" "en_veille_coupe"
     "face_id_app_store_coupe" "maj_apps_coupees" "maj_ios" "maj_ios_coupees" "mode_lune" "nom_ferme" "police_petite"
     "rotation" "suivi_coupe" "touch_id_coupe" "touch_id_supprime" "toucher" "true_tone_coupe"
+    "tunnel_autoriser" "tunnel_retirer"
     "verrouillage_auto_jamais" "widgets_gauche_retires" "wifi_auto_coupe" "wifi_rejoindre"
 ];
 

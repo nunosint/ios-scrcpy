@@ -1375,7 +1375,7 @@ function droiteTel(t) {
       ${tuile("Santé", m.sante != null ? m.sante + " %" : "—", m.sante != null && m.sante < 80 ? "warn" : "")}
       ${tuile("Stockage libre", inf.stockage_libre_go != null ? Math.round(inf.stockage_libre_go) + " Go" : "—")}
       ${tuileSignature(t)}
-    </div>${panneauForfait(t)}${panneauProxy4g(t)}
+    </div>${panneauForfait(t)}${panneauTunnel(t)}${panneauProxy4g(t)}
     <div class="onglets-tel">${ONGLETS_TEL.map(([k, icone, texte]) => `<button class="${k === onglet ? "actif" : ""}" data-onglet-tel="${k}">${ic(icone)}${texte.replace(" installées", `<span class="sauf-mobile"> installées</span>`)}</button>`).join("")}</div>
     <div class="corps-tel ${["outils", "tests"].includes(onglet) ? "" : "panneau"}" data-onglet="${onglet}">${corps}</div>`;
 }
@@ -2202,6 +2202,57 @@ function panneauForfait(t) {
   return forfaits().filter((f) => f.udid && cleDe(f.udid) === cleDe(t.udid)).map((f) => `<div class="panneau forfait"><div class="tete-forfait"><div><small>${ic("antenne")}${OPERATEURS[f.operateur]}</small>${consoForfait(f)}</div>${boutonForfait(f)}</div>
     <p class="detail-forfait">${detailForfait(f)}</p>${codeForfait(f)}</div>`).join("");
 }
+// Tunnel : tout le Wi-Fi de l'iPhone sort par un proxy, ou ne sort pas. En 4G, l'iPhone sort par sa puce.
+function panneauTunnel(t) {
+  const p = t.tunnel;
+  if (p === undefined) return ""; // ferme pas à jour
+  const cle = `tunnel:${t.machine}/${t.nom}`, occ = etat.occupe[cle] || p?.en_cours, saisie = etat.saisieTunnel === cle;
+  const titre = `<small>${ic("bouclier")}Proxy en Wi-Fi</small>`;
+  const champs = `<form class="form-serveur" data-tunnel-form><div class="champs champs-tunnel">
+      <div class="champ"><label>Hôte et port</label><input name="adresse" required autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="hôte:port" value="${p?.hote ? esc(`${p.hote}:${p.port}`) : ""}"></div>
+      <div class="champ"><label>Nom d'utilisateur</label><input name="utilisateur" autocomplete="off" spellcheck="false" autocapitalize="off" value="${esc(p?.utilisateur || "")}"></div>
+      <div class="champ"><label>Mot de passe</label><input name="mdp" type="password" autocomplete="new-password" placeholder="${p?.hote ? "gardé" : ""}"></div>
+    </div><div class="pied-form"><span class="muet">La première fois, l'iPhone s'ouvre pour autoriser le VPN.</span><button class="btn" type="button" data-tunnel="annuler">Annuler</button><button class="btn bleu" type="submit">Enregistrer</button></div></form>`;
+  if (!p) return `<div class="panneau forfait proxy4g"><div class="tete-forfait"><div>${titre}${saisie ? "" : `<p class="detail-forfait">Tout le Wi-Fi de cet iPhone sort par un proxy. En 4G, il sort par sa puce.</p>`}</div>${saisie ? "" : `<button class="btn" data-tunnel="saisir">Régler</button>`}</div>${saisie ? champs : ""}</div>`;
+  const vu = p.ip && p.ip_vue ? new Date(p.ip_vue * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "";
+  const mal = p.erreur || p.souci;
+  return `<div class="panneau forfait proxy4g"><div class="tete-forfait"><div>${titre}<b class="go-forfait" data-brut>${p.actif && p.ip ? esc(p.ip) : "—"}</b></div>${p.en_cours ? `<span class="muet">${ic("relance", "tourne")}${esc(p.en_cours)}</span>` : ""}</div>
+    ${p.hote ? `<p class="detail-forfait"><span data-brut>${esc(`${p.hote}:${p.port}`)}</span>${p.actif ? ` · <span>${octetsProxy(p.recus || 0)} reçus</span> · <span>${octetsProxy(p.envoyes || 0)} envoyés</span>` : ""}${vu ? ` · <span>adresse vue à ${vu}</span>` : ""}</p>` : ""}
+    ${mal && !p.en_cours ? `<p class="detail-forfait warn">${esc(mal)}</p>` : ""}
+    ${saisie ? champs : `<div class="actions-proxy"><button class="btn" data-tunnel="saisir" ${occ ? "disabled" : ""}>Changer</button><button class="btn" data-tunnel="verifier" ${occ ? "disabled" : ""}>${ic("relance", occ ? "tourne" : "")}Vérifier</button>${p.maj ? `<button class="btn" data-tunnel="maj" ${occ ? "disabled" : ""}>Mettre à jour</button>` : ""}<button class="btn" data-tunnel="retirer" ${occ ? "disabled" : ""}>Retirer</button></div>`}</div>`;
+}
+async function agirTunnel(t, demande) {
+  const cle = `tunnel:${t.machine}/${t.nom}`;
+  etat.occupe[cle] = true; rendre();
+  try { await invoke("tunnel", { machine: t.machine, tel: t.nom, ...demande }); } catch (err) { toast(String(err), 7000); }
+  delete etat.occupe[cle];
+  await lireFlotte(); rendre();
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-tunnel]"), t = b && !b.disabled && trouverTel(etat.machine, etat.tel);
+  if (!t) return;
+  const quoi = b.dataset.tunnel;
+  if (quoi === "saisir" || quoi === "annuler") {
+    document.activeElement?.blur();
+    etat.saisieTunnel = quoi === "saisir" ? `tunnel:${t.machine}/${t.nom}` : null;
+    return rendre();
+  }
+  if (quoi === "retirer" && !(await confirmer({ titre: "Retirer le proxy ?", texte: "L'iPhone sortira directement par la connexion du Wi-Fi.", bouton: "Retirer", danger: true }))) return;
+  if (quoi === "maj" && !(await confirmer({ titre: "Mettre à jour le tunnel ?", texte: "L'iPhone s'ouvre, et sort sans proxy le temps du changement : quelques secondes, parfois plus d'une minute.", bouton: "Mettre à jour" }))) return;
+  agirTunnel(t, { [quoi]: true });
+});
+document.addEventListener("submit", (e) => {
+  if (!e.target.matches("[data-tunnel-form]")) return;
+  e.preventDefault();
+  const t = trouverTel(etat.machine, etat.tel), f = new FormData(e.target);
+  // « hôte:port:identifiant:mot de passe », tel que les vendeurs le donnent, se colle d'un coup
+  const [hote, port, u, ...m] = String(f.get("adresse")).trim().replace(/^https?:\/\//, "").split(":");
+  if (!t || !hote || !/^\d+$/.test(port || "")) return toast("Écris l'adresse comme ceci : hôte:port", 5000);
+  const proxy = { hote, port: +port, utilisateur: u || String(f.get("utilisateur")).trim() }, mdp = m.join(":") || f.get("mdp");
+  if (mdp) proxy.mdp = mdp; // vide : la ferme garde l'ancien
+  etat.saisieTunnel = null; document.activeElement?.blur();
+  agirTunnel(t, { proxy });
+});
 // Proxy 4G : sortir sur internet par la puce de l'iPhone (la ferme le tient ouvert, avec ou sans WDA)
 const octetsProxy = (n) => n >= 1e9 ? `${(n / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} Go` : n >= 1e6 ? `${(n / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo` : `${Math.round(n / 1e3)} Ko`;
 function panneauProxy4g(t) {

@@ -23,6 +23,7 @@ use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdConnection};
 use serde::Serialize;
 
 pub mod mandataire;
+pub mod vpn;
 pub mod systeme;
 
 /// L'app ios-scrcpy de l'iPhone : l'app mère (état, proxy 4G), qui porte aussi WDA quand la ferme en a besoin.
@@ -262,6 +263,11 @@ impl Iphone {
     /// Ouvre l'app ios-scrcpy de l'iPhone sans XCTest ni WDA, en arrière-plan : rien ne change à l'écran. Déjà ouverte
     /// (avec ou sans WDA), elle reste comme elle est, sauf avec `relancer`.
     pub async fn ouvrir_app_mere(&self, bundle: &str, relancer: bool) -> Result<()> {
+        self.lancer_app(bundle, relancer, true, Some(environnement_runner(&nom_machine()))).await
+    }
+
+    /// Ouvre une app par CoreDevice, à l'écran ou (`fond`) sans rien y changer.
+    async fn lancer_app(&self, bundle: &str, relancer: bool, fond: bool, environnement: Option<plist::Dictionary>) -> Result<()> {
         let (provider, bundle) = (self.provider.clone(), bundle.to_owned());
         // à part, sur un fil d'attente : le client RSD ne passe pas dans une tâche partagée entre fils
         let ici = tokio::runtime::Handle::current();
@@ -272,9 +278,8 @@ impl Iphone {
             let flux = tunnel.connect_to_service_port(port).await.context("port RSD")?;
             let mut rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
             let mut apps = AppServiceClient::connect_rsd(&mut tunnel, &mut rsd).await.context("service des apps")?;
-            let mut fond = plist::Dictionary::new();
-            fond.insert("__ActivateSuspended".into(), plist::Value::Boolean(true));
-            apps.launch_application(bundle, &[], relancer, false, Some(environnement_runner(&nom_machine())), Some(fond), None).await.map_err(|e| refus_ouverture(&e.to_string()))?;
+            let options = fond.then(|| plist::Dictionary::from_iter([("__ActivateSuspended".to_owned(), plist::Value::Boolean(true))]));
+            apps.launch_application(bundle, &[], relancer, false, environnement, options, None).await.map_err(|e| refus_ouverture(&e.to_string()))?;
             anyhow::Ok(())
         }));
         tokio::time::timeout(Duration::from_secs(15), travail).await.map_err(|_| anyhow!("l'iPhone n'a pas ouvert l'app en 15 s"))??

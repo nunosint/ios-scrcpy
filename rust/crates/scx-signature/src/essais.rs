@@ -115,3 +115,24 @@ fn ipa_refaite_a_l_identique() {
     assert!(noms(&f).contains(&"Payload/WDA.app/".to_owned()));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn droits_selon_le_profil() {
+    let wda = plist_du_profil(&profil_factice()).unwrap();
+    let d = droits(&wda, "FAUXTEAM01", "com.nunosint.iphonecontrol.wda.xctrunner").unwrap();
+    assert!(d.contains("<string>FAUXTEAM01.*</string>") && !d.contains("networkextension"), "WDA garde ses droits : {d}");
+    assert!(droits(&wda, "FAUXTEAM01", "fr.autre.app").is_err(), "profil d'une autre app");
+
+    let profil = |id: &str| {
+        let x = format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Entitlements</key><dict><key>application-identifier</key><string>E.{id}</string><key>com.apple.developer.networking.networkextension</key><array><string>app-proxy-provider</string><string>packet-tunnel-provider</string></array></dict></dict></plist>");
+        plist_du_profil(x.as_bytes()).unwrap()
+    };
+    let app = droits(&profil("a.b.tunnel"), "E", "a.b.tunnel").unwrap();
+    let ext = droits(&profil("a.b.tunnel.extension"), "E", "a.b.tunnel.extension").unwrap();
+    for d in [&app, &ext] {
+        plist::from_bytes::<plist::Value>(d.as_bytes()).unwrap();
+        assert!(d.contains("<array><string>packet-tunnel-provider</string></array>"));
+        assert!(d.contains("<array><string>E.a.b.tunnel</string></array>"), "trousseau commun : {d}");
+    }
+    assert!(droits(&profil("a.b.tunnel"), "E", "a.b.tunnel.extension").is_err(), "profils inversés");
+}

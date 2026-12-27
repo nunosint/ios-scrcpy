@@ -25,5 +25,8 @@ DDI=${DDI:-$HOME/.local/share/scx/ddi}
 cp "$ICI/pilote-apple.ps1" "$ICI/filtre-usb.ps1" "$D/Resources/"
 for f in Image.dmg Image.trustcache BuildManifest.plist; do cp "$DDI/$f" "$D/Resources/ddi/"; done
 [ -f "${WDA_NON_SIGNE:-}" ] && cp "$WDA_NON_SIGNE" "$D/Resources/wda.ipa" || { echo "WDA_NON_SIGNE manque" >&2; exit 1; }
+# App du tunnel, faite par wda/tunnel/construire.sh
+TUNNEL=${TUNNEL_NON_SIGNE:-wda/sortie/tunnel-non-signe.ipa}
+[ -f "$TUNNEL" ] && cp "$TUNNEL" "$D/Resources/tunnel.ipa" || { echo "app du tunnel absente : wda/tunnel/construire.sh" >&2; exit 1; }
 LC_ALL=en_US.UTF-8 makensis -V2 -INPUTCHARSET UTF8 -DVERSION="$VERSION" -DDOSSIER="$PWD/$D" -DICONE="$ICI/icons/icon.ico" -DSORTIE="$SORTIE/ios-scrcpy-windows-setup.exe" "$ICI/windows.nsi"
 echo "$SORTIE/ios-scrcpy-windows-setup.exe"

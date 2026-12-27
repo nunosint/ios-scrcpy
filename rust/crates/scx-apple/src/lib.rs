@@ -326,6 +326,13 @@ pub const PROFIL_WDA: &str = "scx WDA";
 /// Identifiant d'app (générique) couvert par le profil de WDA.
 pub const IDENTIFIANT_WDA: &str = "com.nunosint.iphonecontrol.*";
 
+/// L'app du tunnel (wda/tunnel) et son extension. Le droit « Network Extension » exige des identifiants exacts : le
+/// générique de WDA ne peut pas l'avoir.
+pub const IDENTIFIANT_TUNNEL: &str = "com.nunosint.iphonecontrol.tunnel";
+pub const IDENTIFIANT_EXTENSION: &str = "com.nunosint.iphonecontrol.tunnel.extension";
+/// Leurs profils, dans le dossier de signature.
+pub const PROFILS_TUNNEL: [(&str, &str); 2] = [(IDENTIFIANT_TUNNEL, "tunnel.mobileprovision"), (IDENTIFIANT_EXTENSION, "tunnel-extension.mobileprovision")];
+
 /// Clé RSA 2048 et demande de certificat (CSR) : ce qu'Apple attend pour un certificat de développement.
 pub(crate) fn creer_demande() -> Result<(String, String)> {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
@@ -441,5 +448,51 @@ impl Apple {
         let contenu = STANDARD.decode(texte(v, "/attributes/profileContent")).context("profil illisible")?;
         std::fs::write(dossier.join("wda.mobileprovision"), &contenu)?;
         Ok((profil_de(v), nombre))
+    }
+
+    /// L'identifiant exact d'une app, avec le droit de faire un tunnel ; créé s'il n'existe pas. Rend son id Apple.
+    async fn assurer_identifiant_tunnel(&self, identifiant: &str) -> Result<String> {
+        let liste = self.tout(&format!("/v1/bundleIds?filter[identifier]={identifiant}&limit=200")).await?;
+        // Apple rend aussi les identifiants qui commencent pareil
+        let id = match liste.iter().find(|v| texte(v, "/attributes/identifier") == identifiant) {
+            Some(v) => texte(v, "/id"),
+            None => {
+                let nom = if identifiant.ends_with(".extension") { "ios-scrcpy tunnel extension" } else { "ios-scrcpy tunnel" };
+                let corps = json!({"data": {"type": "bundleIds", "attributes": {"identifier": identifiant, "name": nom, "platform": "IOS"}}});
+                texte(&self.appel(reqwest::Method::POST, "/v1/bundleIds", Some(corps)).await?["data"], "/id")
+            }
+        };
+        let droits = self.tout(&format!("/v1/bundleIds/{id}/bundleIdCapabilities")).await?;
+        if !droits.iter().any(|d| texte(d, "/attributes/capabilityType") == "NETWORK_EXTENSIONS") {
+            let corps = json!({"data": {"type": "bundleIdCapabilities", "attributes": {"capabilityType": "NETWORK_EXTENSIONS"},
+                "relationships": {"bundleId": {"data": {"type": "bundleIds", "id": id}}}}});
+            self.appel(reqwest::Method::POST, "/v1/bundleIdCapabilities", Some(corps)).await.context("droit « Network Extensions »")?;
+        }
+        Ok(id)
+    }
+
+    /// Les deux profils du tunnel (l'app et son extension) : tous les iPhones actifs, le certificat de scx. Comme pour
+    /// WDA, les anciens restent chez Apple.
+    pub async fn refaire_profils_tunnel(&self) -> Result<usize> {
+        let dossier = dossier_signature();
+        let certificat = std::fs::read_to_string(dossier.join("certificat.id"))
+            .context("pas de certificat scx : lance d'abord « scx apple certificat »")?;
+        let appareils = self.appareils().await?;
+        let date = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let (mut nombre, mut faits) = (0, Vec::new());
+        for (identifiant, fichier) in PROFILS_TUNNEL {
+            let app = self.assurer_identifiant_tunnel(identifiant).await?;
+            let nom = format!("scx tunnel {}{date}", if identifiant == IDENTIFIANT_EXTENSION { "extension " } else { "" });
+            let (corps, n) = demande_profil_wda(&nom, &app, &certificat, &appareils);
+            let reponse = self.appel(reqwest::Method::POST, "/v1/profiles", Some(corps)).await?;
+            let contenu = STANDARD.decode(texte(&reponse["data"], "/attributes/profileContent")).context("profil illisible")?;
+            faits.push((dossier.join(fichier), contenu));
+            nombre = n;
+        }
+        // écrits ensemble : jamais un profil neuf à côté d'un ancien
+        for (f, contenu) in faits {
+            std::fs::write(f, contenu)?;
+        }
+        Ok(nombre)
     }
 }

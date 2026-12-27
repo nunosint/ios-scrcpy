@@ -1824,6 +1824,45 @@ fn sessions_d_une_ferme_d_avant_reconnues_a_leur_jeton() {
     assert!(sessions_orphelines(ps, &jetons, 610).iter().all(|(_, pid, _)| *pid != 610), "jamais la ferme elle-même");
 }
 
+/// Le proxy du tunnel : vérifié, gardé même si l'iPhone est débranché, jamais montré avec son mot de passe ; retirer se
+/// demande en clair, et le proxy 4G ne s'ouvre pas à côté.
+#[tokio::test]
+async fn api_tunnel() {
+    let banc = Banc::nouveau("tunnel");
+    let chef = banc.chef(json!({"telephones": [{"nom": "01", "udid": "00008101-000A1B2C3D4E5F60", "port": 21000}]}));
+    let port = api(&chef).await;
+    let garde = || serde_json::from_slice::<Value>(&std::fs::read(banc.config()).unwrap()).unwrap()["telephones"][0]["tunnel"].clone();
+    let envoyer = async |c: Value| poster(port, "/api/tunnel", c).await;
+    assert_eq!(envoyer(json!({"tel": "inconnu"})).await.0, 404);
+    assert_eq!(envoyer(json!({"tel": "01"})).await, (200, json!({"tunnel": null})));
+    for faux in [json!(null), json!({"hote": "http://a", "port": 1}), json!({"hote": "a", "port": 0})] {
+        assert_eq!(envoyer(json!({"tel": "01", "proxy": faux})).await.0, 400);
+    }
+    assert_eq!(envoyer(json!({"tel": "01", "verifier": true})).await.0, 400);
+    assert!(garde().is_null());
+
+    let (code, v) = envoyer(json!({"tel": "01", "proxy": {"hote": "203.0.113.5", "port": 8080, "utilisateur": "u", "mdp": "tres-secret"}})).await;
+    let e = &v["tunnel"];
+    assert_eq!((code, &e["hote"], &e["actif"], &e["ip"]), (200, &json!("203.0.113.5"), &json!(false), &Value::Null), "{v}");
+    assert_ne!(e["erreur"], json!(""), "iPhone débranché : dit");
+    assert_eq!((&e["pose"], &garde()["pose"]), (&json!(false), &json!(false)), "pas encore sur l'iPhone, même après un redémarrage de la ferme");
+    let jeton = garde()["jeton"].as_str().unwrap().to_owned();
+    assert!(garde()["proxy"]["mdp"] == json!("tres-secret") && jeton.len() >= 12);
+    let public = chef.resume()["telephones"][0]["tunnel"].to_string();
+    assert!(!v.to_string().contains("tres-secret") && !public.contains("tres-secret") && !public.contains(&jeton), "{public}");
+
+    // sans mot de passe : l'ancien reste pour ce proxy, jamais pour un autre
+    envoyer(json!({"tel": "01", "proxy": {"hote": "203.0.113.5", "port": 8081, "utilisateur": "u"}})).await;
+    assert_eq!((garde()["proxy"]["port"].clone(), garde()["proxy"]["mdp"].clone(), garde()["jeton"].clone()), (json!(8081), json!("tres-secret"), json!(jeton)));
+    envoyer(json!({"tel": "01", "proxy": {"hote": "203.0.113.6", "port": 8081, "utilisateur": "u"}})).await;
+    assert!(garde()["proxy"]["mdp"].is_null());
+
+    assert_eq!(poster(port, "/api/proxy_4g", json!({"tel": "01", "actif": true})).await.0, 502);
+    // l'iPhone n'est pas là : le tunnel y tourne peut-être encore, on ne l'oublie pas
+    envoyer(json!({"tel": "01", "retirer": true})).await;
+    assert!(!garde().is_null());
+}
+
 /// Le proxy 4G s'ouvre, se garde dans ferme.json, ne montre son mot de passe qu'à qui le demande, et se referme.
 #[tokio::test]
 async fn api_proxy_4g() {

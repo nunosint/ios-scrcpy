@@ -1,0 +1,10 @@
+{
+  "nom": "Retrait du tunnel",
+  "etapes": [],
+  "fini": ["~pas encore réglé|~not set up yet"],
+  "patience": 20,
+  "regles": [
+    {"quand": ["~Impossible de vérifier l|~Unable to Verify", "Annuler|Cancel"], "max": 5, "faire": [{"toucher": ["Annuler", "Cancel"]}, {"attendre": 1000}]},
+    {"quand": ["~Saisissez le code|~Enter iPhone Passcode|~Enter Passcode for"], "max": 2, "faire": [{"secret": "code_iphone"}, {"attendre": 3000}]}
+  ]
+}

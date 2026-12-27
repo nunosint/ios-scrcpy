@@ -103,6 +103,16 @@ enum ActionApple {
         #[arg(long)]
         sortie: String,
     },
+    /// Prépare le tunnel (wda/tunnel) : ses deux identifiants d'app et ses deux profils, avec tous les iPhones actifs
+    Tunnel,
+    /// Signe l'app du tunnel et son extension
+    SignerTunnel {
+        /// IPA non signée (wda/sortie/tunnel-non-signe.ipa)
+        #[arg(long)]
+        ipa: String,
+        #[arg(long)]
+        sortie: String,
+    },
     /// Profils et certificats périmés ou invalides du compte (tous types) ; --supprimer les retire chez Apple
     Menage {
         #[arg(long)]
@@ -118,6 +128,26 @@ enum ActionApple {
         #[arg(long, default_value_t = 60)]
         pas: u64,
     },
+}
+
+#[derive(Subcommand)]
+enum ActionTunnel {
+    /// Version installée et état réel du tunnel
+    Etat,
+    /// Installe ou met à jour l'app du tunnel (IPA signée)
+    Installer { ipa: PathBuf },
+    /// Donne le proxy à l'app et l'ouvre à l'écran : iOS demande l'autorisation la première fois
+    Poser,
+    /// Où en est l'app depuis « poser » ou « retirer »
+    Etape,
+    /// Change le proxy d'un tunnel qui tourne, sans rien ouvrir
+    Changer,
+    /// Adresse IP vue de l'extérieur, à travers le proxy
+    Verifier,
+    /// Remonte un tunnel tombé, sans rien ouvrir à l'écran
+    Relancer,
+    /// Enlève le tunnel : l'iPhone ressort alors par son propre réseau
+    Retirer,
 }
 
 #[derive(Subcommand)]
@@ -233,6 +263,16 @@ enum Commande {
         /// Fichier « utilisateur:motdepasse » ; sans lui, pas de mot de passe
         #[arg(long)]
         acces: Option<std::path::PathBuf>,
+    },
+    /// Tunnel d'un iPhone : tout son trafic sort par un proxy HTTP, sinon rien ne sort
+    Tunnel {
+        #[arg(short, long)]
+        udid: String,
+        /// Fichier JSON {"proxy": {"hote", "port", "utilisateur", "mdp"}, "jeton"} ; le jeton y est ajouté au premier « poser »
+        #[arg(long, global = true, default_value = "")]
+        config: String,
+        #[command(subcommand)]
+        action: ActionTunnel,
     },
     /// Fiche de l'iPhone : iOS, stockage, batterie, Wi-Fi, opérateur
     Infos {
@@ -385,7 +425,8 @@ async fn superviser(commande: Commande) -> Result<()> {
                 }
                 return Ok(());
             }
-            let provider = iphone(cible.udid.as_deref()).await?.provider();
+            let telephone = iphone(cible.udid.as_deref()).await?;
+            let provider = telephone.provider();
             match action {
                 ActionApps::Liste => afficher_apps(&scx_session::outils::apps(&*provider).await?, json)?,
                 ActionApps::Installer { ipa } => {
@@ -393,6 +434,9 @@ async fn superviser(commande: Commande) -> Result<()> {
                     println!("Installé : {}", ipa.display());
                 }
                 ActionApps::Desinstaller { bundle } => {
+                    if bundle == scx_device::vpn::APP_TUNNEL {
+                        telephone.tunnel_remplacable().await?;
+                    }
                     supervision::desinstaller(&*provider, &bundle).await?;
                     println!("Désinstallé : {bundle}");
                 }
@@ -545,6 +589,7 @@ async fn executer() -> Result<()> {
             }
         }
         Commande::Apple { action } => apple(action).await?,
+        Commande::Tunnel { udid, config, action } => tunnel(&udid, &config, action).await?,
         Commande::Session(o) => scx_session::lancer(o).await?,
         Commande::WdaGarde { udid, bundle } => scx_session::garde::garder(&udid, &bundle).await?,
         Commande::Ferme { config, port, ecoute, jeton, python, script, images, ipa_wda } => {
@@ -671,6 +716,61 @@ fn date_courte(iso: &str) -> String {
     iso.get(..16).unwrap_or(iso).replace('T', " ")
 }
 
+async fn tunnel(udid: &str, config: &str, action: ActionTunnel) -> Result<()> {
+    let i = iphone(Some(udid)).await?;
+    if let ActionTunnel::Installer { ipa } = &action {
+        let t0 = std::time::Instant::now();
+        i.installer_tunnel(ipa, |p| println!("{:>5.1} s  {p} %", t0.elapsed().as_secs_f32())).await?;
+        println!("installée : version {}", i.version_tunnel().await?.unwrap_or_default());
+        return Ok(());
+    }
+    if let ActionTunnel::Etape = action {
+        match i.etape_tunnel().await? {
+            Some((e, erreur)) => println!("{e} {erreur}"),
+            None => println!("commande pas encore lue par l'app"),
+        }
+        return Ok(());
+    }
+    let fichier = scx_ferme::chemin(config);
+    let mut c: serde_json::Value = match std::fs::read(&fichier) {
+        Ok(o) => serde_json::from_slice(&o).context("--config illisible")?,
+        Err(_) if matches!(action, ActionTunnel::Etat | ActionTunnel::Retirer) => serde_json::Value::Null,
+        Err(e) => return Err(e).context("--config"),
+    };
+    let proxy = c["proxy"].clone();
+    if matches!(action, ActionTunnel::Poser | ActionTunnel::Changer) {
+        scx_device::vpn::proxy_valide(&proxy).map_err(|e| anyhow!("{e}"))?;
+    }
+    let jeton = c["jeton"].as_str().unwrap_or_default().to_owned();
+    let etat = match action {
+        ActionTunnel::Poser => {
+            let jeton = if jeton.is_empty() { scx_ferme::jeton_aleatoire() } else { jeton };
+            c["jeton"] = jeton.clone().into();
+            std::fs::write(&fichier, serde_json::to_vec_pretty(&c)?)?;
+            i.regler_tunnel(&jeton, Some(&proxy)).await?;
+            println!("proxy donné, app ouverte à l'écran");
+            return Ok(());
+        }
+        ActionTunnel::Retirer => {
+            i.regler_tunnel("", None).await?;
+            println!("retrait demandé, app ouverte à l'écran");
+            return Ok(());
+        }
+        ActionTunnel::Relancer => {
+            i.relancer_tunnel(&jeton).await?;
+            i.commander_tunnel(&jeton, "verifier", None).await?
+        }
+        ActionTunnel::Changer => i.commander_tunnel(&jeton, "proxy", Some(&proxy)).await?,
+        ActionTunnel::Verifier => i.commander_tunnel(&jeton, "verifier", None).await?,
+        _ => {
+            println!("version installée : {}", i.version_tunnel().await?.unwrap_or_else(|| "aucune".into()));
+            i.commander_tunnel(&jeton, "etat", None).await?
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&etat)?);
+    Ok(())
+}
+
 async fn apple(action: ActionApple) -> Result<()> {
     use scx_apple::{Apple, Config, LIMITE_IPHONES};
     if let ActionApple::Configurer { cle, id, emetteur } = action {
@@ -701,9 +801,18 @@ async fn apple(action: ActionApple) -> Result<()> {
             s.identifiant, s.equipe, s.iphones);
         return Ok(());
     }
+    if let ActionApple::SignerTunnel { ipa, sortie } = &action {
+        let s = scx_signature::signer_tunnel(&scx_ferme::chemin(ipa), &scx_ferme::chemin(sortie), &scx_apple::dossier_signature())?;
+        println!("tunnel signé : {} (équipe {}, {} iPhones)", s.identifiant, s.equipe, s.iphones);
+        return Ok(());
+    }
     let apple = Apple::depuis_config()?;
     match action {
-        ActionApple::Configurer { .. } | ActionApple::SignerWda { .. } => unreachable!(),
+        ActionApple::Configurer { .. } | ActionApple::SignerWda { .. } | ActionApple::SignerTunnel { .. } => unreachable!(),
+        ActionApple::Tunnel => {
+            let n = apple.refaire_profils_tunnel().await?;
+            println!("tunnel prêt chez Apple : 2 identifiants, 2 profils, {n} iPhones");
+        }
         ActionApple::Menage { supprimer, avant } => {
             let (profils, certificats) = apple.perimes(avant.as_deref()).await?;
             if profils.is_empty() && certificats.is_empty() {

@@ -1,0 +1,12 @@
+{
+  "nom": "Autorisation du tunnel",
+  "etapes": [],
+  "fini": ["~Tunnel actif|~Tunnel on"],
+  "patience": 30,
+  "regles": [
+    {"quand": ["~Impossible de vérifier l|~Unable to Verify", "Annuler|Cancel"], "max": 5, "faire": [{"toucher": ["Annuler", "Cancel"]}, {"attendre": 1000}]},
+    {"quand": ["~Saisissez le code|~Enter iPhone Passcode|~Enter Passcode for"], "max": 2, "faire": [{"secret": "code_iphone"}, {"attendre": 3000}]},
+    {"quand": ["Saisir le code|Utiliser le code|Use Passcode|Enter Passcode"], "max": 2, "faire": [{"toucher": ["Saisir le code", "Utiliser le code", "Use Passcode", "Enter Passcode"]}, {"attendre": 1500}]},
+    {"quand": ["~configurations VPN|~VPN Configurations", "Autoriser|Allow"], "max": 3, "faire": [{"toucher": ["Autoriser", "Allow"]}, {"attendre": 2000}]}
+  ]
+}

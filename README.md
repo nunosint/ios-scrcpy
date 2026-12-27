@@ -43,6 +43,8 @@ farm. The app has an English interface; this documentation is in French.*
 - **Interrupteurs** : mode Avion, Wi-Fi, données cellulaires, Bluetooth, économie d'énergie, partage de connexion,
   VPN.
 - **Wi-Fi et proxy de toute la flotte** : tu saisis le réseau une fois, chaque iPhone le reçoit, un à la fois.
+- **Un proxy par iPhone** : tout son Wi-Fi sort par ton proxy HTTP. Si le proxy tombe, rien ne sort. En 4G, l'iPhone
+  sort par sa puce. Il faut la signature automatique et une autorisation VPN sur l'iPhone, que l'app passe toute seule.
 
 ### Sans prise de tête
 - **Signature automatique** : avec un compte développeur Apple, l'app signe et installe son app sur l'iPhone, puis

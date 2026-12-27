@@ -17,6 +17,7 @@ mod livree;
 mod mesures;
 mod signature;
 mod tunnel;
+mod vpn;
 mod usb;
 pub mod http;
 #[cfg(test)]
@@ -140,6 +141,8 @@ pub struct Chef {
     fichier_historique: PathBuf,
     /// Une signature de WDA à la fois
     verrou_signature: tokio::sync::Mutex<()>,
+    /// Autorisation du tunnel : un seul iPhone ouvert à la fois (Apple Pay)
+    verrou_tunnel: tokio::sync::Mutex<()>,
     /// Inscrire chez Apple (puis signer WDA pour eux) les nouveaux iPhones tout seuls (« signer_auto », oui par
     /// défaut). Sinon seulement ceux demandés depuis l'app (a_signer).
     signer_auto: std::sync::atomic::AtomicBool,
@@ -206,6 +209,8 @@ pub struct Telephone {
     vu_usb: std::sync::atomic::AtomicBool,
     /// Proxy 4G ouvert (proxy4g.rs)
     proxy: Mutex<Option<Arc<proxy4g::Proxy>>>,
+    /// Tunnel : tout le trafic par un proxy (vpn.rs)
+    vpn: Mutex<vpn::Suivi>,
 }
 
 struct Etat {
@@ -428,7 +433,7 @@ fn maintenant_texte() -> String {
     chrono::Local::now().format("%F %T").to_string()
 }
 
-fn jeton_aleatoire() -> String {
+pub fn jeton_aleatoire() -> String {
     let mut octets = [0u8; 9];
     getrandom::fill(&mut octets).expect("aléa du système");
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -563,6 +568,7 @@ impl Chef {
             historique: Mutex::new(historique),
             fichier_historique,
             verrou_signature: tokio::sync::Mutex::new(()),
+            verrou_tunnel: tokio::sync::Mutex::new(()),
             signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             wda_maj_auto: std::sync::atomic::AtomicBool::new(config.get("wda_maj_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
@@ -653,6 +659,7 @@ impl Chef {
             video_lancee: Mutex::new(None),
             vu_usb: std::sync::atomic::AtomicBool::new(false),
             proxy: Mutex::new(None),
+            vpn: Mutex::default(),
             nom: Mutex::new(nom),
             udid,
             port_voulu: port,
@@ -1299,11 +1306,13 @@ impl Chef {
         let tels: Vec<_> = self.telephones.lock().unwrap().clone();
         for t in tels {
             t.reprendre_proxy();
+            t.reprendre_tunnel();
             tokio::spawn(t.boucle(self.clone()));
         }
         tokio::spawn(mesures::boucle(self.clone()));
         tokio::spawn(self.clone().oublier_les_debranches());
         tokio::spawn(tunnel::boucle(self.clone()));
+        tokio::spawn(vpn::boucle(self.clone()));
         if self.adopter_nouveaux {
             tokio::spawn(adoption::boucle(self.clone()));
         }
@@ -1797,6 +1806,16 @@ impl Chef {
                     Err(e) => http::repondre(flux, 502, &json!({"erreur": format!("{e:#}")})).await,
                 }
             }
+            ("POST", "/api/tunnel") => {
+                let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
+                let Some(t) = self.trouver(tel) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
+                };
+                match self.tunnel(&t, &requete.corps).await {
+                    Ok(r) => http::repondre(flux, 200, &r).await,
+                    Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
             ("POST", "/api/renommer") => {
                 let tel = requete.corps.get("tel").and_then(|t| t.as_str()).unwrap_or_default();
                 let nom = requete.corps.get("nom").and_then(|t| t.as_str()).unwrap_or_default();
@@ -1990,6 +2009,8 @@ impl Telephone {
             "sans_flux_coredevice": self.sans_flux_coredevice.load(std::sync::atomic::Ordering::Relaxed),
             // proxy 4G ouvert (null : fermé), sans son mot de passe (/api/proxy_4g)
             "proxy_4g": self.proxy_resume(),
+            // tunnel posé (null : aucun), sans son mot de passe (/api/tunnel)
+            "tunnel": self.tunnel_resume(),
         })
     }
 
