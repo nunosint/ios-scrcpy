@@ -1682,3 +1682,7 @@ html.windows { color-scheme: dark; scrollbar-color: rgb(255 255 255 / 18%) trans
 .liste-diag { margin: 0 0 14px; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.5; max-width: 560px; }
 .liste-diag li { margin: 6px 0; }
 .pref .liste-diag { margin: 6px 0 4px; }
+/* Windows : pas de fond flouté. La vidéo y est dans la page (iframe), et la carte graphique refaisait le flou de la
+   carte à chaque image : +70 % de travail (mesuré dans Edge, 2026-12-27), trop pour une petite puce Intel en 4K. */
+html.windows *, html.windows *::before, html.windows *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+:where(html.windows) :is(.tuile, .panneau, .tel, .assistant, .groupe-affichage, .cloche) { background-color: rgb(28 28 31 / 94%); }

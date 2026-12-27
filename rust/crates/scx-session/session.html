@@ -344,6 +344,51 @@ function reduire(source, l, h) {
   relaisCtx.drawImage(source, 0, 0, L, H);
   return relais;
 }
+// Relire des pixels attend que la carte graphique ait fini TOUT ce qu'on lui a donné : 100 à 200 ms chez le même client
+// après la réduction, une à deux fois par seconde, autant d'à-coups. WebGL sait relire sans attendre : la copie
+// est demandée, et lue quand la carte graphique dit qu'elle est prête. Rend faux si ce n'est pas possible.
+let gl = null, glPret = false, lecture = null, lectureCtx = null, lectureEnCours = false, lectureMs = { total: 0, n: 0, max: 0 };
+function lireEnFond(source, l, h, fini) {
+  if (!relais || lectureEnCours) return !!relais && !!gl;
+  try {
+    if (!glPret) {
+      glPret = true;
+      const g = api.toile(1, 1).getContext('webgl2', { antialias: false, depth: false });
+      if (!g || !g.fenceSync) return false;
+      g.bindTexture(g.TEXTURE_2D, g.createTexture());
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST);
+      g.bindFramebuffer(g.FRAMEBUFFER, g.createFramebuffer());
+      g.bindBuffer(g.PIXEL_PACK_BUFFER, g.createBuffer());
+      lecture = api.toile(1, 1); lectureCtx = lecture.getContext('2d', { willReadFrequently: true });
+      gl = g;
+    }
+    if (!gl || gl.isContextLost()) { gl = null; return false; }
+    const g = gl, r = reduire(source, l, h), L = r.width, H = r.height, t0 = performance.now();
+    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, r);
+    g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, g.getParameter(g.TEXTURE_BINDING_2D), 0);
+    g.bufferData(g.PIXEL_PACK_BUFFER, L * H * 4, g.STREAM_READ);
+    g.readPixels(0, 0, L, H, g.RGBA, g.UNSIGNED_BYTE, 0);
+    const barriere = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    g.flush();
+    lectureEnCours = true;
+    const voir = () => {
+      const etat = g.isContextLost() ? g.WAIT_FAILED : g.clientWaitSync(barriere, 0, 0), dt = performance.now() - t0;
+      if (etat === g.TIMEOUT_EXPIRED && dt < 3000) { setTimeout(voir, 8); return; }
+      lectureEnCours = false;
+      g.deleteSync(barriere);
+      // carte graphique perdue ou muette : la lecture d'avant prend le relais
+      if (etat === g.WAIT_FAILED || etat === g.TIMEOUT_EXPIRED) { gl = null; fini(null); return; }
+      const px = new Uint8ClampedArray(L * H * 4);
+      g.getBufferSubData(g.PIXEL_PACK_BUFFER, 0, px);
+      if (lecture.width !== L || lecture.height !== H) { lecture.width = L; lecture.height = H; }
+      lectureCtx.putImageData(new ImageData(px, L, H), 0, 0);
+      lectureMs.total += dt; lectureMs.n++; lectureMs.max = Math.max(lectureMs.max, dt);
+      fini(lecture, dt);
+    };
+    setTimeout(voir, 8);
+    return true;
+  } catch (e) { gl = null; lectureEnCours = false; return false; }
+}
 
 // Le rectangle utile d'une image : la vidéo de l'iPhone arrive complétée de noir à droite et en bas, et sa
 // taille change selon la session (l'iPhone envoie tantôt l'image qu'il dessine, tantôt celle de sa dalle).
@@ -424,14 +469,14 @@ function imageReduite(frame) {
     return noirs / (d.length / 4) > 0.97;
   } catch (e) { return false; }
 }
-let rognageCache = null, rognageA = 0, rognageVu = undefined;
+let rognageCache = null, rognageVu = undefined, figee = false;
 function rognage(frame, utileL, utileH, copie) {
   // Mesuré sur chaque image (petite copie de 80 px) : quand l'écran se fige, CoreDevice n'envoie plus qu'une
   // image pleine ; sautée, le recadrage du mouvement restait collé (écran zoomé).
   const m = rognageMesure(frame, utileL, utileH, copie);
   // Plein écran : tout de suite. Un recadrage différent : seulement vu deux fois de suite (une image isolée ne
-  // fait pas sauter l'écran), sauf le tout premier.
-  if (m === null || rognageVu === undefined || JSON.stringify(m) === JSON.stringify(rognageVu)) rognageCache = m;
+  // fait pas sauter l'écran), sauf le tout premier, et sauf sur l'image restée à l'écran (`figee`) : elle n'est pas de passage.
+  if (m === null || figee || rognageVu === undefined || JSON.stringify(m) === JSON.stringify(rognageVu)) rognageCache = m;
   rognageVu = m;
   return rognageCache;
 }
@@ -472,34 +517,82 @@ function rognageMesure(frame, utileL, utileH, copie) {
   // refaite au plus toutes les 250 ms, et une dernière fois 150 ms après la dernière image (écran qui se fige :
   // CoreDevice n'envoie plus rien, l'image finale doit être bien cadrée).
   let entreMesures = 250, mesureAvant = 0, mesureMs = { total: 0, n: 0, max: 0 };
-  let cadrage = null, cadrageA = 0, minuteCadrage = null, enAttente = null;
-  function cadrer(frame) {
+  let cadrage = null, cadragePeint = null, cadrageA = 0, minuteCadrage = null, enAttente = null;
+  // `lue` : la copie déjà rapatriée (lireEnFond) ; `frame` n'est alors que sa taille
+  function cadrer(frame, lue, derniere) {
     const t0 = performance.now();
-    let reduite = null;
+    figee = !!derniere;
+    let reduite = lue || null;
     const copie = () => reduite || (reduite = reduire(frame, frame.displayWidth, frame.displayHeight));
     const [utileL, utileH] = contenu(frame, copie);
     const r = codec.startsWith('h') ? rognage(frame, utileL, utileH, copie) : null;
+    if (codec.startsWith('h')) direQuarts(frame, utileL, utileH, r);
     const dt = performance.now() - t0;
     mesureMs.total += dt; mesureMs.n++; mesureMs.max = Math.max(mesureMs.max, dt);
     // une mesure lente s'espace : jamais plus du dixième du temps (deux de suite : une lenteur isolée ne compte pas)
     entreMesures = Math.max(250, Math.min(2000, 10 * Math.min(dt, mesureAvant))); mesureAvant = dt;
     return { L: frame.displayWidth, H: frame.displayHeight, utileL, utileH, r };
   }
+  // Au journal, quand l'image a un quart presque tout noir ou presque tout gris (image réduite, app sombre, « zoom »
+  // signalé) ou qu'elle est recadrée : la part de noir et de gris de chaque quart, arrondie. Aucune image.
+  let quartsDits = '', quartsA = -1e4;
+  function direQuarts(frame, utileL, utileH, r) {
+    if (!api.integre) return;
+    try {
+      // la sonde porte encore la petite copie de rognageMesure
+      const W = sonde.width, H = sonde.height, uW = Math.floor(W * utileL / frame.displayWidth), uH = Math.floor(H * utileH / frame.displayHeight);
+      const d = sondeCtx.getImageData(0, 0, W, H).data, q = [0, 1, 2, 3].map(() => [0, 0, 0]);
+      for (let y = 0; y < uH; y++) for (let x = 0; x < uW; x++) {
+        const i = (y * W + x) * 4, c = q[(y * 2 >= uH ? 2 : 0) + (x * 2 >= uW ? 1 : 0)];
+        c[2]++;
+        if (d[i] < 18 && d[i + 1] < 18 && d[i + 2] < 18) c[0]++;
+        else if (Math.abs(d[i] - 128) < 7 && Math.abs(d[i + 1] - 128) < 7 && Math.abs(d[i + 2] - 128) < 7) c[1]++;
+      }
+      const part = (k) => q.map((c) => Math.round(c[k] / c[2] * 5) * 20).join('/');
+      const net = !r && !q.some((c) => c[0] > c[2] * 0.9 || c[1] > c[2] * 0.9);
+      const texte = net ? '' : `${r ? `agrandi depuis ${r[0]}×${r[1]}` : 'non agrandi'}, quarts noirs ${part(0)} %, gris ${part(1)} %`;
+      if (texte === quartsDits || performance.now() - quartsA < 2000) return;
+      quartsDits = texte; quartsA = performance.now();
+      signaler(`cadrage : ${texte || 'image pleine'}`);
+    } catch (e) {}
+  }
   const memeCadrage = (a, b) => a && b && a.utileL === b.utileL && a.utileH === b.utileH && JSON.stringify(a.r) === JSON.stringify(b.r);
+  // Mesure sans attendre : le nouveau cadrage s'applique à l'image suivante, ou tout de suite à la dernière (`derniere`)
+  let imagesVues = 0;
+  function enFond(frame, derniere) {
+    const taille = { displayWidth: frame.displayWidth, displayHeight: frame.displayHeight }, vues = imagesVues;
+    return lireEnFond(frame, taille.displayWidth, taille.displayHeight, (lue, dt) => {
+      try {
+        if (lue && cadrage && cadrage.L === taille.displayWidth && cadrage.H === taille.displayHeight) {
+          const c = cadrer(taille, lue, derniere && vues === imagesVues);
+          entreMesures = Math.max(250, Math.min(1000, 4 * dt));
+          cadrage = c;
+          if (derniere && vues === imagesVues && !memeCadrage(c, cadragePeint)) peindre(frame);
+        }
+      } finally { if (derniere) frame.close(); }
+    });
+  }
   function afficherFrame(frame) {
     const t = performance.now();
+    imagesVues++;
     clearTimeout(minuteCadrage);
     if (enAttente) { try { enAttente.close(); } catch (e) {} enAttente = null; }
-    if (!cadrage || cadrage.L !== frame.displayWidth || cadrage.H !== frame.displayHeight || t - cadrageA >= entreMesures) {
-      cadrage = cadrer(frame); cadrageA = t;
-    } else {
+    const neuf = !cadrage || cadrage.L !== frame.displayWidth || cadrage.H !== frame.displayHeight;
+    if (neuf || t - cadrageA >= entreMesures) {
+      cadrageA = t;
+      if (neuf || !enFond(frame)) cadrage = cadrer(frame);
+    }
+    if (cadrageA !== t || (gl && !neuf)) {
       try { enAttente = frame.clone(); } catch (e) { enAttente = null; }
       minuteCadrage = setTimeout(() => {
         const f = enAttente; enAttente = null;
         if (!f) return;
+        cadrageA = performance.now();
+        if (!lectureEnCours && enFond(f, true)) return; // il la fermera
         try {
-          const c = cadrer(f); cadrageA = performance.now();
-          if (!memeCadrage(c, cadrage)) { cadrage = c; peindre(f); }
+          const c = cadrer(f, null, true);
+          cadrage = c;
+          if (!memeCadrage(c, cadragePeint)) peindre(f);
         } finally { f.close(); }
       }, 150);
     }
@@ -508,6 +601,7 @@ function rognageMesure(frame, utileL, utileH, copie) {
   function peindre(frame) {
     // La vidéo CoreDevice arrive complétée de bandes noires à droite et en bas : on ne garde que l'écran.
     const { utileL, utileH, r } = cadrage;
+    cadragePeint = cadrage;
     if (r || utileL < frame.displayWidth || utileH < frame.displayHeight) {
       if (ecran.width !== utileL || ecran.height !== utileH) { ecran.width = utileL; ecran.height = utileH; }
       // Dessiné agrandi puis coupé par le bord du canevas : la fenêtre native ignore le rectangle source
@@ -595,6 +689,8 @@ function rognageMesure(frame, utileL, utileH, copie) {
         : 'Page non sécurisée : le navigateur réserve le décodage vidéo au https. Ouvre l’adresse https, ou lance avec --video wda' });
       return;
     }
+    // la première lecture prépare WebGL (0,4 s sur une carte graphique chargée) : avant le flux, pas pendant
+    if (relais && !glPret) lireEnFond(api.toile(8, 8), 8, 8, () => {});
     reglage = { codec, optimizeForLatency: true };
     if (c.description) reglage.description = Uint8Array.from(atob(c.description), x => x.charCodeAt(0));
     // Chromium sous Windows ne lit pas la taille dans le flux : sans elle, il coupe l'image à 1280×720
@@ -700,8 +796,9 @@ function rognageMesure(frame, utileL, utileH, copie) {
     if (api.integre && !api.apercu && performance.now() - cadence.depuis >= 10000) {
       if (cadence.s >= 2) signaler(`cadence (fiche, ${api.ou}) : ${Math.round(cadence.recues / cadence.s)} reçues/s, ${Math.round(cadence.dessinees / cadence.s)} dessinées/s, max ${cadence.max}/s, sur ${cadence.s} s de mouvement ; `
         + `décodeur ${cadence.dec.n ? Math.round(cadence.dec.total / cadence.dec.n) : '-'}/${Math.round(cadence.dec.max)} ms, dessin ${cadence.dessin.n ? Math.round(cadence.dessin.total / cadence.dessin.n) : '-'}/${Math.round(cadence.dessin.max)} ms, `
-        + `sautées ${cadence.sautees}, dépassées ${cadence.depassees}, mesure ${mesureMs.n ? Math.round(mesureMs.total / mesureMs.n) : '-'}/${Math.round(mesureMs.max)} ms, arrêt du fil ${Math.round(cadence.arret)} ms`);
-      mesureMs = { total: 0, n: 0, max: 0 };
+        + `sautées ${cadence.sautees}, dépassées ${cadence.depassees}, mesure ${mesureMs.n ? Math.round(mesureMs.total / mesureMs.n) : '-'}/${Math.round(mesureMs.max)} ms, `
+        + `lecture ${lectureMs.n ? Math.round(lectureMs.total / lectureMs.n) : '-'}/${Math.round(lectureMs.max)} ms, arrêt du fil ${Math.round(cadence.arret)} ms`);
+      mesureMs = { total: 0, n: 0, max: 0 }; lectureMs = { total: 0, n: 0, max: 0 };
       cadence = cadenceNeuve();
     }
     retardDec = { total: 0, n: 0, max: 0 }; dessinMs = { total: 0, n: 0, max: 0 };
