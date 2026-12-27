@@ -1,6 +1,6 @@
 //! Quand iOS va-t-il demander le code pour XCTest ? Son journal le dit au moment même du lancement de WDA, sans
 //! attendre un délai : « automationmode-writer » écrit « Previous authentication has not expired » quand l'accord
-//! d'avant tient encore (aucune invite), sinon il demande une authentification et l'invite s'ouvre (SE 4E5F60,
+//! d'avant tient encore (aucune invite), sinon il demande une authentification et l'invite s'ouvre (SE,
 //! iOS 27.2.1, 2026-12-17). Sans ces lignes (autre version d'iOS), la session garde son délai.
 
 use idevice::IdeviceService;

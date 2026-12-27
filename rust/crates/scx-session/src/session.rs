@@ -701,7 +701,7 @@ impl Session {
                 if home {
                     // « Appuyez sur le bouton principal pour déverrouiller » : le 1er appui allume, le 2e ouvre
                     // « Touch ID / Utiliser le code » (mesuré sur un SE 3 : à 150 ms le 2e appui est perdu, 400 passe
-                    // écran allumé). Écran éteint, le SE 4E5F60 perdait encore le 2e appui à 400 ms (2026-12-12) :
+                    // écran allumé). Écran éteint, un SE perdait encore le 2e appui à 400 ms (2026-12-12) :
                     // 1,1 s, assez loin aussi du double appui qui ouvre Wallet.
                     tokio::time::sleep(Duration::from_millis(if eteint { 1100 } else { 400 })).await;
                     hid.bouton("accueil").await?;
@@ -1377,7 +1377,7 @@ impl Session {
         if let Some(r) = reste.filter(|r| !r.is_zero()) {
             tokio::time::sleep(r + Duration::from_millis(200)).await;
         }
-        // une autre alerte a pu se poser par-dessus (« Terminer de configurer l'iPhone », 4E5F60, 2026-12-24) : le code
+        // une autre alerte a pu se poser par-dessus (« Terminer de configurer l'iPhone », 2026-12-24) : le code
         // ne part que devant sa demande
         let mut vu = self.pave_vide().await?;
         for _ in 0..3 {
@@ -1461,7 +1461,7 @@ impl Session {
         // part d'un écran allumé (pas deux codes en 10 s : la session attend)
         // Deux façons : les boutons (réveil, Accueil ou glissé, le code), ou Réglages ouvert par son URL, qui
         // fait paraître l'invite « Ouvrir Réglages avec Touch ID / Utiliser le code », où un chiffre tapé ouvre le
-        // pavé et compte. Sur le SE 4E5F60 (iOS 27), l'appui Accueil du HID allume l'écran sans jamais ouvrir le
+        // pavé et compte. Sur un SE (iOS 27), l'appui Accueil du HID allume l'écran sans jamais ouvrir le
         // code : l'URL d'abord pour les iPhone à bouton, en second essai pour les autres.
         let home = self.bouton_home.load(Ordering::Relaxed);
         for essai in 0..2 {

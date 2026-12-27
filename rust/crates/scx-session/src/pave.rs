@@ -1,4 +1,4 @@
-//! Le pavé du code vu sur une capture. iOS 26.6 n'écrit pas dans son journal que le pavé s'ouvre (SE 4E5F60 et 4E5F60,
+//! Le pavé du code vu sur une capture. iOS 26.6 n'écrit pas dans son journal que le pavé s'ouvre (deux SE,
 //! 2026-12-24) : on déclarait « iOS attend un doigt » devant un pavé ouvert. Les touches n'apparaissent pas sur une
 //! capture, mais la ligne de 4 ou 6 ronds, si : même taille, même écart, centrée. Vides, rien n'est encore tapé.
 

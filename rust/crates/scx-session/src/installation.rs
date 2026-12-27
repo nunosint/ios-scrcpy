@@ -211,7 +211,7 @@ pub async fn verifier_wda_installe(
         verifier_profil(&p, udid, &ipa, SystemTime::now())?;
     }
     // Ouverte (elle se tient éveillée pour le proxy 4G), iOS n'arrive pas à la fermer pour la remplacer et
-    // l'installation ne finit jamais (SE 4E5F60, 2026-12-17) : fermée d'abord, par CoreDevice.
+    // l'installation ne finit jamais (SE, 2026-12-17) : fermée d'abord, par CoreDevice.
     if present {
         for b in installes.iter().filter(|x| bundle.is_none_or(|b| b == x.as_str())) {
             if let Err(e) = crate::outils::fermer_app(provider, b).await {

@@ -2120,7 +2120,7 @@ impl Telephone {
                 None
             }
             Some(m) => {
-                // « garder déverrouillé » réessayait toutes les 3 s, sans fin (4E5F60, 2026-12-24)
+                // « garder déverrouillé » réessayait toutes les 3 s, sans fin (2026-12-24)
                 e.ouvertures_ratees += 1;
                 if e.ouvertures_ratees >= ESSAIS_OUVERTURE {
                     e.garder_jusqua = None;

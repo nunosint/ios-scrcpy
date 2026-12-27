@@ -1,6 +1,6 @@
 //! L'app « ios-scrcpy » de l'iPhone (WDA) livrée avec cette version, signée ici dès qu'elle change. Avant, seules les
 //! mises à jour des serveurs le faisaient : le Mac gardait celle d'il y a des jours, qui plantait à l'ouverture
-//! (SE 4E5F60, 2026-12-17). Les sessions la posent ensuite sur les iPhones (scx-session, garder_app_a_jour).
+//! (SE, 2026-12-17). Les sessions la posent ensuite sur les iPhones (scx-session, garder_app_a_jour).
 
 use crate::Chef;
 use anyhow::{Context, Result};

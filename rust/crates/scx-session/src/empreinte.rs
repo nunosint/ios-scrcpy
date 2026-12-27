@@ -1,7 +1,7 @@
 //! L'invite « Enable UI Automation — Utilisez Touch ID pour utiliser XCTest » : iOS la montre au lancement de WDA
 //! sur un iPhone à bouton home qui a une empreinte enregistrée. Elle n'a qu'un bouton, « Annuler » : le code tapé au
 //! clavier HID n'y fait rien, même avec Réglages › Développement › « Activer l'automatisation de l'IU » allumé
-//! (mesuré sur le SE 4E5F60, iOS 27.2.1, 2026-12-17), et chaque relance de WDA en empile une de plus. L'empreinte
+//! (mesuré sur un SE, iOS 27.2.1, 2026-12-17), et chaque relance de WDA en empile une de plus. L'empreinte
 //! retirée de l'iPhone, l'invite demande le code, que la session tape (même SE, même jour). On la reconnaît donc, on
 //! laisse le temps de poser le doigt ; sinon on les ferme toutes et on se passe de WDA (la ferme prend la vidéo CoreDevice).
 
