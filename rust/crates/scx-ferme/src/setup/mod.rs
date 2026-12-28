@@ -964,13 +964,17 @@ async fn copier(chef: &Arc<Chef>, tel: &str) -> Result<Value> {
 
 /// Donne son proxy à l'app du tunnel (None : le retire) et répond à iOS : ouvre l'iPhone, touche « Autoriser », fait
 /// taper le code par la session, puis le reverrouille.
-pub(crate) async fn regler_tunnel(chef: &Arc<Chef>, t: &Arc<Telephone>, jeton: &str, proxy: Option<&Value>) -> Result<()> {
+pub(crate) async fn regler_tunnel(chef: &Arc<Chef>, t: &Arc<Telephone>, jeton: &str, proxy: Option<&Value>, installer: Option<&std::path::Path>) -> Result<()> {
     if chef.setup.course.lock().unwrap().tels.iter().any(|x| x.cle == t.cle && x.etat == "en_cours") {
         bail!("un setup est en cours sur cet iPhone");
     }
     let p = Pilote { t: t.clone(), refuse: AtomicBool::new(false), ouvert_ici: AtomicBool::new(false) };
     let r = async {
         p.assurer_ouvert().await?;
+        if let Some(ipa) = installer {
+            // iPhone ouvert d'abord : verrouillé, iOS peut refuser une nouvelle app
+            p.usb().await?.installer_tunnel(ipa, |_| ()).await?;
+        }
         p.usb().await?.regler_tunnel(jeton, proxy).await?;
         let recette = recette::charger(if proxy.is_some() { "tunnel_autoriser" } else { "tunnel_retirer" })?;
         Moteur { a: &p, variables: HashMap::new(), dire: &|_| {}, rythme: 1.0 }.jouer(&recette).await

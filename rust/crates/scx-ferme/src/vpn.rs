@@ -9,6 +9,9 @@ use anyhow::bail;
 use scx_device::vpn::{VERSION, proxy_valide};
 
 const RONDE: Duration = Duration::from_secs(60);
+/// Pose toute seule ratée : on ne rouvre pas l'iPhone sans arrêt
+const REPRISE: Duration = Duration::from_secs(20 * 60);
+const ESSAIS: u8 = 3;
 
 #[derive(Default)]
 pub(crate) struct Suivi {
@@ -19,6 +22,8 @@ pub(crate) struct Suivi {
     /// Dernière réponse de l'extension, et quand
     etat: Option<(Value, Instant)>,
     erreur: String,
+    /// Poses lancées toutes seules pour ce réglage, et la dernière
+    seules: (u8, Option<Instant>),
 }
 
 impl Suivi {
@@ -61,9 +66,14 @@ impl Telephone {
         liste.into_iter().find(|i| cle_de(&i.udid) == self.cle).ok_or_else(|| anyhow!("l'iPhone n'est pas sur l'USB"))
     }
 
+    /// None : pas su
+    async fn wifi_lu(&self) -> Option<bool> {
+        let i = self.usb_tunnel().await.ok()?;
+        tokio::time::timeout(Duration::from_secs(8), i.sur_wifi()).await.ok().flatten()
+    }
+
     async fn en_wifi(&self) -> bool {
-        let Ok(i) = self.usb_tunnel().await else { return false };
-        tokio::time::timeout(Duration::from_secs(8), i.sur_wifi()).await.ok().flatten() == Some(true)
+        self.wifi_lu().await == Some(true)
     }
 
     fn dire_tunnel(&self, quoi: &'static str) {
@@ -185,28 +195,46 @@ impl Chef {
             s.en_cours = Some("démarre");
             s.erreur.clear();
         }
+        t.vpn.lock().unwrap().seules = (0, None);
         let (chef, tel) = (self.clone(), t.clone());
-        let travail = tokio::spawn(async move {
-            let r = async {
-                if retirer { chef.enlever_tunnel(&tel).await } else { chef.poser_tunnel(&tel, conf, maj).await }
-            }
-            .await;
-            let mut s = tel.vpn.lock().unwrap();
-            s.en_cours = None;
-            let (cause, suite) = match &r {
-                Ok(()) if retirer => ("tunnel retiré".to_owned(), "l'iPhone sort par son propre réseau"),
-                Ok(()) => (format!("tunnel posé, sort par {}", s.etat.as_ref().and_then(|(e, _)| e["ip"].as_str()).unwrap_or("une adresse pas encore vue")), ""),
-                Err(e) => {
-                    s.erreur = format!("{e:#}");
-                    (format!("tunnel : {e:#}"), "")
-                }
-            };
-            drop(s);
-            chef.noter(&tel.nom(), &cause, suite);
-        });
+        let travail = tokio::spawn(async move { chef.travailler(&tel, conf, retirer, maj).await });
         // un simple changement de proxy est fini bien avant ; une première pose se suit dans l'état
         let _ = tokio::time::timeout(Duration::from_secs(8), travail).await;
         rendre()
+    }
+
+    /// Fait le réglage (« en_cours » déjà posé par l'appelant), puis en note l'issue.
+    async fn travailler(self: &Arc<Self>, tel: &Arc<Telephone>, conf: Value, retirer: bool, maj: bool) {
+        let r = if retirer { self.enlever_tunnel(tel).await } else { self.poser_tunnel(tel, conf, maj).await };
+        let mut s = tel.vpn.lock().unwrap();
+        s.en_cours = None;
+        let (cause, suite) = match &r {
+            Ok(()) if retirer => ("tunnel retiré".to_owned(), "l'iPhone sort par son propre réseau"),
+            Ok(()) => (format!("tunnel posé, sort par {}", s.etat.as_ref().and_then(|(e, _)| e["ip"].as_str()).unwrap_or("une adresse pas encore vue")), ""),
+            Err(e) => {
+                s.erreur = format!("{e:#}");
+                (format!("tunnel : {e:#}"), "")
+            }
+        };
+        drop(s);
+        self.noter(&tel.nom(), &cause, suite);
+    }
+
+    /// Pourquoi le proxy enregistré n'est pas encore posé tout seul sur cet iPhone. None : c'est le moment.
+    async fn pas_encore(&self, t: &Telephone) -> Option<&'static str> {
+        let (pret, regarde) = {
+            let e = t.etat.lock().unwrap();
+            (e.etat == "prêt", e.regardee)
+        };
+        if self.branche(&t.cle) != Some(true) || !pret {
+            Some("l'iPhone n'est pas prêt")
+        } else if regarde {
+            Some("quelqu'un regarde l'iPhone")
+        } else if t.wifi_lu().await == Some(false) {
+            Some("l'iPhone n'est pas en Wi-Fi")
+        } else {
+            None
+        }
     }
 
     async fn garder_tunnel(&self, t: &Telephone, conf: &Value, pose: bool) -> Result<()> {
@@ -220,7 +248,14 @@ impl Chef {
     async fn poser_tunnel(self: &Arc<Self>, t: &Arc<Telephone>, conf: Value, maj: bool) -> Result<()> {
         // gardé d'abord : si la suite échoue, l'app montre ce qui était voulu
         self.garder_tunnel(t, &conf, false).await?;
+        if self.branche(&t.cle) == Some(false) {
+            bail!("proxy enregistré : il sera posé tout seul quand l'iPhone sera rebranché");
+        }
         if maj || t.commander("proxy", Some(&conf["proxy"])).await.is_err() {
+            // en 4G, le tunnel est arrêté exprès : rouvrir l'iPhone n'y changerait rien
+            if t.wifi_lu().await == Some(false) {
+                bail!("proxy enregistré : il sera posé tout seul quand l'iPhone sera en Wi-Fi");
+            }
             self.installer_et_autoriser(t, &conf).await?;
         }
         self.garder_tunnel(t, &conf, true).await?;
@@ -244,13 +279,19 @@ impl Chef {
         if version.as_deref() != Some(VERSION) {
             if version.is_some() {
                 t.dire_tunnel("retire l'ancienne version");
-                crate::setup::regler_tunnel(self, t, "", None).await?;
+                crate::setup::regler_tunnel(self, t, "", None, None).await?;
             }
             t.dire_tunnel("installe l'app du tunnel");
-            i.installer_tunnel(&ipa, |_| ()).await?;
+        } else {
+            // déjà autorisé, juste arrêté : il remonte sans ouvrir l'iPhone
+            let autorise = i.etape_tunnel().await.ok().flatten().is_some_and(|(e, _)| e == "pose");
+            if autorise && i.relancer_tunnel(jeton).await.is_ok() && t.commander("proxy", Some(&conf["proxy"])).await.is_ok() {
+                return Ok(());
+            }
+            t.dire_tunnel("demande l'autorisation à l'iPhone");
         }
-        t.dire_tunnel("demande l'autorisation à l'iPhone");
-        crate::setup::regler_tunnel(self, t, jeton, Some(&conf["proxy"])).await?;
+        let ipa = (version.as_deref() != Some(VERSION)).then_some(ipa.as_path());
+        crate::setup::regler_tunnel(self, t, jeton, Some(&conf["proxy"]), ipa).await?;
         t.dire_tunnel("attend le tunnel");
         let fin = Instant::now() + Duration::from_secs(25);
         loop {
@@ -269,7 +310,7 @@ impl Chef {
         if t.usb_tunnel().await?.version_tunnel().await?.is_some() {
             t.dire_tunnel("retire le tunnel");
             let _seul = self.verrou_tunnel.lock().await;
-            crate::setup::regler_tunnel(self, t, "", None).await?;
+            crate::setup::regler_tunnel(self, t, "", None, None).await?;
         }
         self.ecrire_ligne(t, "tunnel", None).await?;
         let mut s = t.vpn.lock().unwrap();
@@ -280,8 +321,10 @@ impl Chef {
 
 /// Relit chaque minute les tunnels en place.
 pub(crate) async fn boucle(chef: Arc<Chef>) {
+    let mut poses: Option<tokio::task::JoinHandle<()>> = None;
     while !chef.arrete() {
         let tels: Vec<_> = chef.telephones.lock().unwrap().clone();
+        let mut a_poser: Vec<Arc<Telephone>> = Vec::new();
         for t in tels.iter().filter(|t| t.a_un_tunnel() && chef.branche(&t.cle) == Some(true) && t.vpn.lock().unwrap().en_cours.is_none()) {
             // proxy changé pendant que l'iPhone était débranché : il le reçoit maintenant
             let conf = t.vpn.lock().unwrap().conf.clone();
@@ -291,7 +334,14 @@ pub(crate) async fn boucle(chef: Arc<Chef>) {
                     Err(e) => Err(e),
                 };
                 if let Err(e) = r {
-                    t.vpn.lock().unwrap().erreur = format!("proxy pas encore posé sur l'iPhone : {e:#}");
+                    let attente = chef.pas_encore(t).await;
+                    let mut s = t.vpn.lock().unwrap();
+                    let (n, dernier) = s.seules;
+                    match attente {
+                        None if n < ESSAIS && dernier.is_none_or(|d| d.elapsed() > REPRISE) => a_poser.push(t.clone()),
+                        None if n > 0 => {} // l'erreur de la dernière pose reste affichée
+                        x => s.erreur = format!("proxy pas encore posé sur l'iPhone : {}", x.map_or_else(|| format!("{e:#}"), str::to_owned)),
+                    }
                     continue;
                 }
                 t.vpn.lock().unwrap().etat = None;
@@ -316,6 +366,28 @@ pub(crate) async fn boucle(chef: Arc<Chef>) {
                 // le tunnel ne tourne qu'en Wi-Fi : arrêté n'est pas forcément une panne
                 Err(_) => s.erreur = "tunnel arrêté : l'iPhone n'est pas en Wi-Fi, ou son VPN a été coupé dans Réglages".into(),
             }
+        }
+        // iPhones revenus avec un proxy enregistré : posés l'un après l'autre, sans arrêter la ronde
+        if !a_poser.is_empty() && poses.as_ref().is_none_or(|p| p.is_finished()) {
+            let chef = chef.clone();
+            poses = Some(tokio::spawn(async move {
+                for t in a_poser {
+                    if chef.arrete() || chef.pas_encore(&t).await.is_some() {
+                        continue;
+                    }
+                    let conf = {
+                        let mut s = t.vpn.lock().unwrap();
+                        if s.en_cours.is_some() || s.conf.is_null() || s.conf["pose"] == true {
+                            continue;
+                        }
+                        s.en_cours = Some("démarre");
+                        s.erreur.clear();
+                        s.seules = (s.seules.0 + 1, Some(Instant::now()));
+                        s.conf.clone()
+                    };
+                    chef.travailler(&t, conf, false, false).await;
+                }
+            }));
         }
         tokio::time::sleep(RONDE).await;
     }

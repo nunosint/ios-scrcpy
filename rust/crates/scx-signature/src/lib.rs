@@ -182,6 +182,10 @@ fn identifiant_du_bundle(bundle: &Path) -> Result<String> {
         .ok_or_else(|| anyhow!("Info.plist sans identifiant"))
 }
 
+fn contient(ou: &[u8], quoi: &[u8]) -> bool {
+    ou.windows(quoi.len()).any(|f| f == quoi)
+}
+
 /// Re-signe une IPA (ex. WDA) : nouveau profil embarqué, droits tirés du profil, certificat de scx.
 pub fn signer_ipa(entree: &Path, sortie: &Path, identite: &Identite, profil: &[u8]) -> Result<Signee> {
     signer_ipa_et_extensions(entree, sortie, identite, profil, &[])
@@ -209,6 +213,7 @@ pub fn signer_ipa_et_extensions(entree: &Path, sortie: &Path, identite: &Identit
         reglages.chain_apple_certificates();
         reglages.set_team_id_from_signing_certificate();
         reglages.set_entitlements_xml(SettingsScope::Main, droits(&infos, &equipe, &identifiant)?)?;
+        let mut attendus = Vec::new();
         for (chemin, profil) in extensions {
             let bundle = app.join(chemin);
             let infos = plist_du_profil(profil)?;
@@ -216,7 +221,13 @@ pub fn signer_ipa_et_extensions(entree: &Path, sortie: &Path, identite: &Identit
                 bail!("le profil de {chemin} est d'une autre équipe");
             }
             std::fs::write(bundle.join("embedded.mobileprovision"), profil).with_context(|| format!("{chemin} absent de l'app"))?;
-            reglages.set_entitlements_xml(SettingsScope::Path((*chemin).to_owned()), droits(&infos, &equipe, &identifiant_du_bundle(&bundle)?)?)?;
+            let identifiant = identifiant_du_bundle(&bundle)?;
+            let siens = droits(&infos, &equipe, &identifiant)?;
+            // sous Windows, le chemin s'y compare avec des « \\ »
+            for c in [(*chemin).to_owned(), chemin.replace('/', "\\")] {
+                reglages.set_entitlements_xml(SettingsScope::Path(c), siens.clone())?;
+            }
+            attendus.push((*chemin, format!("<string>{equipe}.{identifiant}</string>")));
         }
         let signe = travail.join("signe");
         let destination = signe.join("Payload").join(app.file_name().unwrap());
@@ -234,6 +245,15 @@ pub fn signer_ipa_et_extensions(entree: &Path, sortie: &Path, identite: &Identit
         let mut signataire = BundleSigner::new_from_path(&premiere)?;
         signataire.collect_nested_bundles()?;
         signataire.write_signed_bundle(&destination, &reglages)?;
+        // sans ses droits, une extension s'installe mais plante dès qu'iOS l'ouvre
+        for (chemin, marque) in attendus {
+            let bundle = destination.join(chemin);
+            let info: plist::Value = plist::from_file(bundle.join("Info.plist"))?;
+            let nom = info.as_dictionary().and_then(|d| d.get("CFBundleExecutable")).and_then(|v| v.as_string()).context("extension sans exécutable")?;
+            if !contient(&std::fs::read(bundle.join(nom))?, marque.as_bytes()) {
+                bail!("{chemin} : signé sans ses droits");
+            }
+        }
         compresser(&signe, sortie)?;
         Ok(Signee { identifiant, equipe: equipe.clone(), iphones })
     })();
