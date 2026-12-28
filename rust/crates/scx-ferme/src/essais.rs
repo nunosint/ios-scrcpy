@@ -1835,6 +1835,11 @@ async fn api_tunnel() {
     let envoyer = async |c: Value| poster(port, "/api/tunnel", c).await;
     assert_eq!(envoyer(json!({"tel": "inconnu"})).await.0, 404);
     assert_eq!(envoyer(json!({"tel": "01"})).await, (200, json!({"tunnel": null})));
+    // code à distance : jamais hors du réseau local
+    assert_eq!(poster(port, "/api/code_distance", json!({"tel": "inconnu", "adresse": "192.168.1.2"})).await.0, 404);
+    for faux in ["", "8.8.8.8", "exemple.fr"] {
+        assert_eq!(poster(port, "/api/code_distance", json!({"tel": "01", "adresse": faux})).await.0, 400);
+    }
     for faux in [json!(null), json!({"hote": "http://a", "port": 1}), json!({"hote": "a", "port": 0})] {
         assert_eq!(envoyer(json!({"tel": "01", "proxy": faux})).await.0, 400);
     }

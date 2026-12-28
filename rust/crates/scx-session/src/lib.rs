@@ -9,6 +9,7 @@ pub mod raccourci;
 pub mod coredevice;
 pub mod developpeur;
 pub mod diffusion;
+pub mod distance;
 pub mod doigt;
 pub mod empreinte;
 pub mod garde;

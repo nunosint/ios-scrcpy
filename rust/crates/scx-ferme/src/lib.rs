@@ -26,7 +26,7 @@ mod essais;
 /// Lecture d'un écran d'iPhone, pour les essais (exemple « lire_ecran »).
 pub use setup::lire_capture;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -143,6 +143,7 @@ pub struct Chef {
     verrou_signature: tokio::sync::Mutex<()>,
     /// Autorisation du tunnel : un seul iPhone ouvert à la fois (Apple Pay)
     verrou_tunnel: tokio::sync::Mutex<()>,
+    code_distance: tokio::sync::Mutex<Option<Instant>>,
     /// Inscrire chez Apple (puis signer WDA pour eux) les nouveaux iPhones tout seuls (« signer_auto », oui par
     /// défaut). Sinon seulement ceux demandés depuis l'app (a_signer).
     signer_auto: std::sync::atomic::AtomicBool,
@@ -569,6 +570,7 @@ impl Chef {
             fichier_historique,
             verrou_signature: tokio::sync::Mutex::new(()),
             verrou_tunnel: tokio::sync::Mutex::new(()),
+            code_distance: tokio::sync::Mutex::new(None),
             signer_auto: std::sync::atomic::AtomicBool::new(config.get("signer_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             mode_dev_auto: std::sync::atomic::AtomicBool::new(config.get("mode_dev_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
             wda_maj_auto: std::sync::atomic::AtomicBool::new(config.get("wda_maj_auto").and_then(|v| v.as_bool()).unwrap_or(true)),
@@ -686,6 +688,20 @@ impl Chef {
             .and_then(|f| std::fs::read_to_string(f).ok())
             .map(|c| c.trim().to_owned())
             .unwrap_or_else(|| std::env::var("IPHONE_CODE").unwrap_or_default())
+    }
+
+    async fn code_distance(&self, t: &Telephone, adresse: &str) -> Result<()> {
+        let adresse = scx_session::distance::adresse_locale(adresse)?;
+        // un à la fois, et jamais deux essais coup sur coup
+        let mut dernier = self.code_distance.try_lock().map_err(|_| anyhow!("un code est déjà en train d'être tapé"))?;
+        if dernier.is_some_and(|d| d.elapsed() < Duration::from_secs(10)) {
+            bail!("un code vient d'être tapé : réessaie dans 10 s");
+        }
+        let code = self.code(t.config.get("fichier_code").and_then(|f| f.as_str()));
+        let r = scx_session::distance::taper_code(adresse, &code).await;
+        *dernier = Some(Instant::now());
+        self.noter(&t.nom(), &r.as_ref().map_or_else(|e| format!("code à distance : {e:#}"), |()| "code tapé à distance".to_owned()), "");
+        r
     }
 
     fn arrete(&self) -> bool {
@@ -1813,6 +1829,18 @@ impl Chef {
                 };
                 match self.tunnel(&t, &requete.corps).await {
                     Ok(r) => http::repondre(flux, 200, &r).await,
+                    Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
+                }
+            }
+            // iPhone sans câble : le code que la ferme garde, tapé par le Wi-Fi à travers XCTest
+            ("POST", "/api/code_distance") => {
+                let lire = |c: &str| requete.corps.get(c).and_then(|t| t.as_str()).unwrap_or_default();
+                let tel = lire("tel");
+                let Some(t) = self.trouver(tel) else {
+                    return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
+                };
+                match self.code_distance(&t, lire("adresse")).await {
+                    Ok(()) => http::repondre(flux, 200, &json!({"ok": true})).await,
                     Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
                 }
             }

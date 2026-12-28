@@ -6236,6 +6236,7 @@ dependencies = [
  "ring",
  "scx-apple",
  "scx-device",
+ "scx-session",
  "scx-signature",
  "serde_json",
  "tokio",
