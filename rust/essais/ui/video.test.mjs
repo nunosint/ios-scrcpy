@@ -59,3 +59,14 @@ test("vidéo : sous Chromium, la mesure ne rapatrie jamais l'image entière", as
   await new Promise((r) => setTimeout(r, 30));
   assert.ok(copies.length >= 2, "mesurée"); assert.ok(copies.every((l) => l <= 288), copies.join());
 });
+
+test("doigt : placé sur l'image, pas sur le noir autour (écran 16/9 dans un cadre d'iPhone long)", () => {
+  const debut = page.indexOf("function placeImage("), ctx = vm.createContext({});
+  vm.runInContext(page.slice(debut, page.indexOf("function frac(")) + "\nglobalThis.placeImage = placeImage;", ctx);
+  const cadre = { left: 10, top: 20, width: 390, height: 844 };
+  const p = ctx.placeImage(cadre, 750, 1334);
+  assert.deepEqual([p.left, Math.round(p.top), p.width, Math.round(p.height)], [10, 95, 390, 694]);
+  const large = ctx.placeImage({ left: 0, top: 0, width: 1000, height: 844 }, 390, 844);
+  assert.deepEqual([large.left, large.top, large.width], [305, 0, 390]);
+  assert.deepEqual({ ...ctx.placeImage(cadre, 0, 0) }, cadre, "taille pas encore connue : tout le cadre");
+});

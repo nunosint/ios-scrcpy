@@ -2156,9 +2156,7 @@ pub async fn lancer(mut o: Options) -> Result<()> {
     // l'iPhone (il peut arriver quelques secondes après le lancement : relance USB, branchement)
     let mut iphone = None;
     for _ in 0..20 {
-        if let Ok(l) = scx_device::lister().await
-            && let Some(i) = l.into_iter().find(|i| i.udid == o.udid)
-        {
+        if let Ok(Some(i)) = scx_device::trouver(&o.udid).await {
             iphone = Some(i);
             break;
         }

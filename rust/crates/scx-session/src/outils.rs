@@ -43,8 +43,7 @@ fn nombre(v: Option<&P>) -> Option<f64> {
 
 /// La fiche de l'iPhone, mêmes clefs que la session Python : {infos, etiquettes}
 pub async fn infos(provider: &dyn IdeviceProvider) -> Result<Value> {
-    let mut ld = LockdownClient::connect(provider).await?;
-    ld.start_session(&provider.get_pairing_file().await?).await?;
+    let mut ld = LockdownClient::connect_session(provider).await?;
     let tout = ld.get_value(None, None).await?;
     let v = tout.as_dictionary().ok_or_else(|| anyhow!("lockdown : réponse inattendue"))?.clone();
     let disque = ld.get_value(None, Some("com.apple.disk_usage")).await.ok().and_then(|d| d.as_dictionary().cloned()).unwrap_or_default();

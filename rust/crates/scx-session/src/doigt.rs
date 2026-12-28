@@ -5,7 +5,7 @@
 //! réduite au DERNIER (poser, lever et le reste ne sont jamais sautés) : sinon le retard grandit tant qu'on bouge.
 
 use anyhow::{Context, Result, anyhow, bail};
-use idevice::provider::{IdeviceProvider, RsdProvider};
+use idevice::provider::IdeviceProvider;
 use idevice::services::core_device::AppServiceClient;
 use idevice::services::core_device::{ButtonState, IndigoHidClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE, UniversalHidServiceClient};
 use idevice::services::core_device::{OrientationServiceClient, RotationDirection};
@@ -14,7 +14,7 @@ use idevice::services::dvt::location_simulation::LocationSimulationClient;
 use idevice::services::dvt::remote_server::RemoteServerClient;
 use idevice::services::core_device_proxy::CoreDeviceProxy;
 use idevice::services::rsd::RsdHandshake;
-use idevice::{IdeviceService, ReadWrite, RsdService};
+use idevice::{ReadWrite, RsdService};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -128,11 +128,7 @@ impl Tunnel {
 }
 
 pub async fn tunnel(provider: &dyn IdeviceProvider) -> Result<Tunnel> {
-    let proxy = CoreDeviceProxy::connect(provider).await.context("tunnel CoreDevice")?;
-    let port = proxy.tunnel_info().server_rsd_port;
-    let mut adaptateur = proxy.create_software_tunnel()?.to_async_handle();
-    let flux = adaptateur.connect_to_service_port(port).await.context("port RSD")?;
-    let rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
+    let (adaptateur, rsd) = CoreDeviceProxy::open_tunnel(provider).await.context("tunnel CoreDevice")?;
     Ok(Tunnel { adaptateur, rsd })
 }
 

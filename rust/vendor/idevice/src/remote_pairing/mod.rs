@@ -131,6 +131,58 @@ impl<R: RpPairingSocketProvider> RemotePairingClient<R> {
             ))
     }
 
+    /// Which device answers, without telling it who we are: the identifier it sends, encrypted,
+    /// in its half of pair-verify. Call after `attempt_pair_verify`; drop the client afterwards.
+    pub async fn peer_identifier(&mut self) -> Result<String, IdeviceError> {
+        let unexpected = |m: &str| IdeviceError::UnexpectedResponse(m.into());
+        let secret = EphemeralSecret::random_from_rng(OsRng);
+        let public = X25519PublicKey::from(&secret);
+        let hello = tlv::serialize_tlv8(&[
+            tlv::TLV8Entry {
+                tlv_type: tlv::PairingDataComponentType::State,
+                data: vec![0x01],
+            },
+            tlv::TLV8Entry {
+                tlv_type: tlv::PairingDataComponentType::PublicKey,
+                data: public.to_bytes().to_vec(),
+            },
+        ]);
+        self.send_pairing_data(plist!({
+            "data": R::serialize_bytes(&hello),
+            "kind": "verifyManualPairing",
+            "startNewSession": true
+        }))
+        .await?;
+        let answer = R::deserialize_bytes(self.receive_pairing_data().await?)
+            .ok_or_else(|| unexpected("pair-verify bytes"))?;
+        let answer = tlv::deserialize_tlv8(&answer)?;
+        let find = |l: &[tlv::TLV8Entry], t: tlv::PairingDataComponentType| {
+            let v: Vec<u8> = l.iter().filter(|x| x.tlv_type == t).flat_map(|x| x.data.clone()).collect();
+            if v.is_empty() { None } else { Some(v) }
+        };
+        let peer: [u8; 32] = find(&answer, tlv::PairingDataComponentType::PublicKey)
+            .and_then(|k| k.try_into().ok())
+            .ok_or_else(|| unexpected("pair-verify public key"))?;
+        let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(peer));
+        let hk = Hkdf::<sha2::Sha512>::new(Some(b"Pair-Verify-Encrypt-Salt"), shared.as_bytes());
+        let mut okm = [0u8; 32];
+        hk.expand(b"Pair-Verify-Encrypt-Info", &mut okm).unwrap();
+        let sealed = find(&answer, tlv::PairingDataComponentType::EncryptedData)
+            .ok_or_else(|| unexpected("pair-verify without encrypted data"))?;
+        let opened = ChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&okm))
+            .decrypt(
+                Nonce::from_slice(b"\x00\x00\x00\x00PV-Msg02"),
+                Payload {
+                    msg: &sealed,
+                    aad: &[],
+                },
+            )
+            .map_err(|_| unexpected("pair-verify data unreadable"))?;
+        find(&tlv::deserialize_tlv8(&opened)?, tlv::PairingDataComponentType::Identifier)
+            .and_then(|i| String::from_utf8(i).ok())
+            .ok_or_else(|| unexpected("pair-verify without identifier"))
+    }
+
     pub async fn validate_pairing(
         &mut self,
         pairing_file: &mut RpPairingFile,

@@ -97,6 +97,19 @@ pub trait IdeviceService: Sized {
     // │ │ │    `#[warn(async_fn_in_trait)]` on by default rustc (async_fn_in_trait) [66, 5]
     #[allow(async_fn_in_trait)]
     async fn connect(provider: &dyn IdeviceProvider) -> Result<Self, IdeviceError> {
+        #[cfg(all(feature = "rsd", feature = "tunnel_tcp_stack"))]
+        if let Some(tunnel) = provider.own_tunnel(false) {
+            let (mut adapter, handshake) = tunnel.await?;
+            let name = format!("{}.shim.remote", Self::service_name());
+            let port = handshake.services.get(&name).ok_or(IdeviceError::ServiceNotFound)?.port;
+            let stream = adapter.connect(port).await?;
+            let mut idevice = Idevice::new(Box::new(stream), provider.label().to_owned());
+            idevice.rsd_checkin().await?;
+            if let Some(udid) = handshake.properties.get("UniqueDeviceID").and_then(|u| u.as_string()) {
+                idevice.set_udid(udid.to_owned());
+            }
+            return Self::from_stream(idevice).await;
+        }
         let mut lockdown = LockdownClient::connect(provider).await?;
 
         let legacy = lockdown

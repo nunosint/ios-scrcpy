@@ -62,8 +62,8 @@ impl Telephone {
     }
 
     async fn usb_tunnel(&self) -> Result<scx_device::Iphone> {
-        let liste = tokio::time::timeout(Duration::from_secs(5), scx_device::lister()).await.map_err(|_| anyhow!("liste USB sans réponse"))??;
-        liste.into_iter().find(|i| cle_de(&i.udid) == self.cle).ok_or_else(|| anyhow!("l'iPhone n'est pas sur l'USB"))
+        let i = tokio::time::timeout(Duration::from_secs(8), scx_device::trouver(&self.udid)).await.map_err(|_| anyhow!("liste USB sans réponse"))??;
+        i.ok_or_else(|| anyhow!("l'iPhone n'est ni sur l'USB, ni joignable par le Wi-Fi"))
     }
 
     /// None : pas su
@@ -230,6 +230,8 @@ impl Chef {
             Some("l'iPhone n'est pas prêt")
         } else if regarde {
             Some("quelqu'un regarde l'iPhone")
+        } else if !self.sur_usb(&t.cle) {
+            Some("l'iPhone n'est pas branché")
         } else if t.wifi_lu().await == Some(false) {
             Some("l'iPhone n'est pas en Wi-Fi")
         } else {

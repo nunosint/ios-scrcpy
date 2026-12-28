@@ -14,8 +14,11 @@ const PAS: Duration = Duration::from_secs(60);
 pub async fn boucle(chef: Arc<Chef>) {
     tokio::time::sleep(Duration::from_secs(3)).await;
     while !chef.arrete() {
-        if let Ok(Ok(branches)) = tokio::time::timeout(Duration::from_secs(5), scx_device::lister()).await {
+        if let Ok(Ok(mut branches)) = tokio::time::timeout(Duration::from_secs(5), scx_device::lister()).await {
             let tels: Vec<_> = chef.telephones.lock().unwrap().clone();
+            for t in tels.iter().filter(|t| t.par_wifi.load(std::sync::atomic::Ordering::Relaxed)) {
+                branches.extend(scx_device::sans_fil::trouver(&t.udid).await);
+            }
             for iphone in branches {
                 let Some(t) = tels.iter().find(|t| t.cle == crate::cle_de(&iphone.udid)) else { continue };
                 let infos = tokio::time::timeout(Duration::from_secs(8), iphone.infos()).await.ok().and_then(|r| r.ok());
@@ -41,7 +44,7 @@ pub async fn boucle(chef: Arc<Chef>) {
                     let d = decharge(&t.cle, pct, b.en_charge == Some(true));
                     m["decharge"] = d.as_ref().map(|d| json!({"perte": d.perte, "minutes": d.minutes, "par_heure": d.par_heure})).unwrap_or(Value::Null);
                     let (active, seuil) = *chef.relance_decharge.lock().unwrap();
-                    d.filter(|_| active && pct <= seuil && relance_permise(&t.cle)).map(|d| (d, pct))
+                    d.filter(|_| active && iphone.id_usb != scx_device::sans_fil::SANS_CABLE && pct <= seuil && relance_permise(&t.cle)).map(|d| (d, pct))
                 });
                 if let Some(b) = batterie {
                     m["batterie"] = json!(b.pourcent);

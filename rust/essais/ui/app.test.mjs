@@ -260,3 +260,11 @@ test("vidéo : machine lente, le retard ne s'accumule pas et la dernière image 
   assert.ok(Math.max(...r.retards) < 400, `retard ${Math.round(Math.max(...r.retards))} ms`);
   assert.ok(r.ouvertes <= 1, `${r.ouvertes} images gardées en mémoire`);
 });
+
+test("cadre de l'iPhone : change quand son modèle arrive après l'ouverture de la fiche", async () => {
+  const { js } = await charger();
+  const forme = js("formeCadre");
+  assert.deepEqual([forme(undefined), forme("iPhone14,6"), forme("iPhone13,1")], ["", "home", "plein"]);
+  const html = js("gaucheTel")({ nom: "x", machine: "m", etat: "prêt", mesures: { modele: "iPhone14,6" } });
+  assert.ok(html.includes('data-forme="home"'));
+});

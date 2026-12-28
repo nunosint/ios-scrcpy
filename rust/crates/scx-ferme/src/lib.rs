@@ -18,6 +18,7 @@ mod mesures;
 mod signature;
 mod tunnel;
 mod vpn;
+mod sans_fil;
 mod usb;
 pub mod http;
 #[cfg(test)]
@@ -208,6 +209,10 @@ pub struct Telephone {
     /// Vu sur l'USB depuis le démarrage de la ferme : sinon, absent, il est « débranché » tout de suite
     /// (pas « recherche » à chaque ouverture de l'app pour un iPhone rangé)
     vu_usb: std::sync::atomic::AtomicBool,
+    /// Son adresse sur le Wi-Fi, quand il n'a pas de câble (sans_fil.rs)
+    wifi: Mutex<Option<std::net::IpAddr>>,
+    /// Session demandée sans câble
+    par_wifi: std::sync::atomic::AtomicBool,
     /// Proxy 4G ouvert (proxy4g.rs)
     proxy: Mutex<Option<Arc<proxy4g::Proxy>>>,
     /// Tunnel : tout le trafic par un proxy (vpn.rs)
@@ -660,6 +665,8 @@ impl Chef {
             sans_flux_coredevice: std::sync::atomic::AtomicBool::new(false),
             video_lancee: Mutex::new(None),
             vu_usb: std::sync::atomic::AtomicBool::new(false),
+            wifi: Mutex::new(None),
+            par_wifi: std::sync::atomic::AtomicBool::new(false),
             proxy: Mutex::new(None),
             vpn: Mutex::default(),
             nom: Mutex::new(nom),
@@ -706,6 +713,11 @@ impl Chef {
 
     fn arrete(&self) -> bool {
         self.arret.load(Ordering::Relaxed)
+    }
+
+    /// Le câble, vraiment (une session par le Wi-Fi compte aussi comme branchée ailleurs).
+    fn sur_usb(&self, cle: &str) -> bool {
+        self.ids_usb.lock().unwrap().get(cle).is_some_and(|i| *i != scx_device::sans_fil::SANS_CABLE) && self.branche(cle) == Some(true)
     }
 
     /// Some(vrai/faux), ou None si usbmuxd ne répond pas.
@@ -873,6 +885,7 @@ impl Chef {
             std::fs::rename(&provisoire, &self.reglages.config)?;
         }
         self.telephones.lock().unwrap().retain(|x| !Arc::ptr_eq(x, t));
+        scx_device::sans_fil::oublier(&t.udid);
         *t.proxy.lock().unwrap() = None;
         self.acceptes.lock().unwrap().remove(&t.cle);
         self.adoptions.lock().unwrap().remove(&t.cle);
@@ -1273,7 +1286,16 @@ impl Chef {
                             }
                         }
                     }
-                    Some(liste.iter().map(|i| cle_de(&i.udid)).collect())
+                    let mut vus: HashSet<String> = liste.iter().map(|i| cle_de(&i.udid)).collect();
+                    for t in self.telephones.lock().unwrap().iter() {
+                        if vus.contains(&t.cle) {
+                            t.sur_cable();
+                        } else if t.par_wifi.load(Ordering::Relaxed) {
+                            ids.insert(t.cle.clone(), scx_device::sans_fil::SANS_CABLE);
+                            vus.insert(t.cle.clone());
+                        }
+                    }
+                    Some(vus)
                 }
                 _ => None,
             };
@@ -1327,6 +1349,7 @@ impl Chef {
         }
         tokio::spawn(mesures::boucle(self.clone()));
         tokio::spawn(self.clone().oublier_les_debranches());
+        tokio::spawn(sans_fil::boucle(self.clone()));
         tokio::spawn(tunnel::boucle(self.clone()));
         tokio::spawn(vpn::boucle(self.clone()));
         if self.adopter_nouveaux {
@@ -1465,7 +1488,15 @@ impl Chef {
                     }
                     _ => {
                         for t in &tels {
-                            if chemin == "/api/ouvrir" { t.ouvrir() } else { t.fermer() }
+                            if chemin == "/api/ouvrir" {
+                                // un seul : quelqu'un le veut ; « tous » ne réveille pas ceux qui n'ont pas de câble
+                                if tels.len() == 1 {
+                                    t.passer_par_le_wifi();
+                                }
+                                t.ouvrir()
+                            } else {
+                                t.fermer()
+                            }
                         }
                         let attendre = requete.corps.get("attendre");
                         if chemin == "/api/ouvrir" && tels.len() == 1 && attendre.is_some_and(|a| a.as_bool() != Some(false)) {
@@ -1983,7 +2014,10 @@ impl Telephone {
     }
 
     pub fn fermer(&self) {
-        self.etat.lock().unwrap().voulu = false;
+        // sans câble : il redevient « joignable », prêt à être redemandé
+        if !self.par_wifi.swap(false, Ordering::Relaxed) {
+            self.etat.lock().unwrap().voulu = false;
+        }
         self.reveil.notify_one();
     }
 
@@ -2039,6 +2073,9 @@ impl Telephone {
             "proxy_4g": self.proxy_resume(),
             // tunnel posé (null : aucun), sans son mot de passe (/api/tunnel)
             "tunnel": self.tunnel_resume(),
+            // sans câble : joignable par le Wi-Fi ; session en cours par le Wi-Fi
+            "wifi": self.en_wifi_seul(),
+            "par_wifi": self.par_wifi.load(Ordering::Relaxed),
         })
     }
 
@@ -2524,7 +2561,9 @@ impl Telephone {
                 // débranché ou redémarré (mise à jour d'iOS…) : CoreDevice sera réessayé à son retour
                 self.sans_flux_coredevice.store(false, std::sync::atomic::Ordering::Relaxed);
                 let absent = *self.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
-                if absent.elapsed() >= GRACE_USB || !self.vu_usb.load(std::sync::atomic::Ordering::Relaxed) {
+                if self.en_wifi_seul() {
+                    self.regler("débranché", "sans câble, mais sur le même Wi-Fi : tu peux le piloter quand même");
+                } else if absent.elapsed() >= GRACE_USB || !self.vu_usb.load(std::sync::atomic::Ordering::Relaxed) {
                     self.regler("débranché", "absent de l'USB : s'il vient de redémarrer, déverrouille-le une fois avec le code (iOS coupe l'USB avant) ; sinon rebranche-le (câble, hub)");
                 } else if self.etat.lock().unwrap().etat != "débranché" {
                     self.regler("recherche", "pas vu sur l'USB, on attend quelques secondes");
@@ -2770,9 +2809,11 @@ impl Telephone {
                 let absent = *self.etat.lock().unwrap().absent_depuis.get_or_insert_with(Instant::now);
                 // dit tout de suite (l'app l'affiche), sans attendre que la session se taise
                 self.regler("débranché", "plus sur l'USB : rebranche-le, ou déverrouille-le avec le code s'il redémarre ; il repart seul");
-                if absent.elapsed() >= GRACE_USB {
-                    self.tuer(enfant, false).await;
-                    chef.noter(&self.nom(), "débranché de l'USB", "session arrêtée, reprise au retour");
+                // session sans câble rendue exprès : arrêt poli, l'iPhone répond encore
+                let rendu = self.en_wifi_seul();
+                if rendu || absent.elapsed() >= GRACE_USB {
+                    self.tuer(enfant, rendu).await;
+                    chef.noter(&self.nom(), if rendu { "session sans câble fermée" } else { "débranché" }, "session arrêtée, reprise au retour");
                     return;
                 }
                 continue;

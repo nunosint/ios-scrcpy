@@ -564,14 +564,7 @@ async fn rsd_connect(
 async fn connect_rsd_stack_once(
     provider: &dyn IdeviceProvider,
 ) -> Result<TestManagerConnections, IdeviceError> {
-    let proxy = CoreDeviceProxy::connect(provider).await?;
-    let rsd_port = proxy.tunnel_info().server_rsd_port;
-    let adapter = proxy.create_software_tunnel()?;
-    let mut handle = adapter.to_async_handle();
-
-    debug!("[rsd] connecting to shared RSD port {}", rsd_port);
-    let rsd_stream = handle.connect_to_service_port(rsd_port).await?;
-    let handshake = RsdHandshake::new(rsd_stream).await?;
+    let (mut handle, handshake) = CoreDeviceProxy::open_tunnel(provider).await?;
     debug!(
         "[rsd] shared RSD handshake OK — {} services advertised",
         handshake.services.len()
@@ -1997,10 +1990,7 @@ impl XCUITestService {
 
         // 2. iOS major version (needed for service selection and launch env)
         let ios_major_version: u8 = {
-            let mut lockdown = LockdownClient::connect(&*self.provider).await?;
-            lockdown
-                .start_session(&self.provider.get_pairing_file().await?)
-                .await?;
+            let mut lockdown = LockdownClient::connect_session(&*self.provider).await?;
             let ver = lockdown.get_value(Some("ProductVersion"), None).await?;
             ver.as_string()
                 .and_then(|s| s.split('.').next())

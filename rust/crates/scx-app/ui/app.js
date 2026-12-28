@@ -85,7 +85,7 @@ function ton(t) {
   if (t.etat === "prêt") return "ok";
   if (["en panne", "clignote"].includes(t.etat)) return "bad";
   if (["attend Apple", "recherche"].includes(t.etat)) return "warn";
-  if (["démarrage", "en file"].includes(t.etat)) return "info";
+  if (["démarrage", "en file"].includes(t.etat) || (t.etat === "débranché" && t.wifi)) return "info";
   return "neutre";
 }
 // Démarrage d'une session, étape par étape (étapes lues dans son journal par la ferme)
@@ -100,7 +100,7 @@ function suiviDemarrage(t) {
 function libelle(t) {
   if (t.regardee) return "En direct";
   const e = t.etat || "";
-  if (e === "débranché") return "Liaison USB perdue";
+  if (e === "débranché") return t.wifi ? "Joignable en Wi-Fi" : "Liaison USB perdue";
   return e.charAt(0).toUpperCase() + e.slice(1);
 }
 function details(t) {
@@ -648,7 +648,7 @@ function carteTel(t) {
     : pret
     // prêt, mais pas encore de capture : on la charge (pas un sablier qui fait croire à une attente de la ferme)
     ? `<span class="attente-carte"><span class="rond-attente"></span><small>Connexion à l'écran…</small></span>`
-    : `<span class="vide-ecran ${ton(t)}">${ic(pret ? "sablier" : t.etat === "débranché" ? "prise" : ton(t) === "bad" ? "alerte" : ton(t) === "warn" ? "sablier" : "tel")}<small>${esc(details(t))}</small></span>`;
+    : `<span class="vide-ecran ${ton(t)}">${ic(pret ? "sablier" : t.etat === "débranché" ? (t.wifi ? "wifi" : "prise") : ton(t) === "bad" ? "alerte" : ton(t) === "warn" ? "sablier" : "tel")}<small>${esc(details(t))}</small></span>`;
   const b = (action, icone, titre, nom = "") =>
     `<button class="btn" title="${titre}" data-carte="${action}" data-nom="${nom}" data-m="${esc(t.machine)}" data-t="${esc(t.nom)}" ${pret && !etat.occupe[cle + action] ? "" : "disabled"}>${etat.occupe[cle + action] ? ic("relance", "tourne") : ic(icone)}</button>`;
   return `<div class="tel ${ton(t)}" data-tel="${esc(t.nom)}" data-m="${esc(t.machine)}" title="${esc(t.message || "")}">
@@ -1220,6 +1220,8 @@ function teteTel(t) {
   return `<div class="entete entete-tel" data-tauri-drag-region>${retour}<div class="titre-tel" data-tauri-drag-region>${titre}</div>
     <div class="actions-flotte">${boutonSigner(t)}<div class="groupe-affichage">${selecteurTel(t)}</div>${verrou}${pastilleEnCours(t.machine)}</div></div>`;
 }
+// Le cadre dépend du modèle, connu parfois après l'ouverture de la fiche (iPhone qu'on vient de brancher)
+const formeCadre = (mod) => (aBoutonHome(mod) ? "home" : mod ? "plein" : "");
 function gaucheTel(t) {
   const cle = t.machine + "/" + t.nom;
   const pret = t.etat === "prêt";
@@ -1227,7 +1229,7 @@ function gaucheTel(t) {
   // dans l'app : une place vide, la vue séparée de l'écran est posée dessus (placerVueEcran)
   const ecran = pret && url ? (VUE_SEPAREE ? `<div class="place-ecran" data-url="${esc(url)}"></div>` : `<iframe src="${esc(url)}" allow="autoplay" data-url="${esc(url)}"></iframe>`)
     : ["démarrage", "en file"].includes(t.etat) ? `<div class="rien">${suiviDemarrage(t)}</div>`
-    : `<div class="rien">${ic(pret ? "sablier" : t.etat === "débranché" ? "prise" : ton(t) === "bad" ? "alerte" : "sablier")}${pret ? "Connexion à l'écran…" : `<b>${esc(libelle(t))}</b>${t.message ? `<small>${esc(t.message)}</small>` : ""}`}</div>`;
+    : `<div class="rien">${ic(pret ? "sablier" : t.etat === "débranché" ? (t.wifi ? "wifi" : "prise") : ton(t) === "bad" ? "alerte" : "sablier")}${pret ? "Connexion à l'écran…" : `<b>${esc(libelle(t))}</b>${t.message ? `<small>${esc(t.message)}</small>` : ""}${t.etat === "débranché" && t.wifi ? `<button class="btn bleu" data-g="ouvrir" ${etat.occupe[cle + "ouvrir"] ? "disabled" : ""}>${ic("wifi")}Piloter en Wi-Fi</button>` : ""}`}</div>`;
   const b = (action, icone, texte, nom = "") =>
     `<button class="btn" data-g="${action}" data-nom="${nom}" title="${texte}" aria-label="${texte}" ${pret && !etat.occupe[cle + action] ? "" : "disabled"}>${etat.occupe[cle + action + nom] ? ic("relance", "tourne") : ic(icone)}</button>`;
   const lat = (cls, action, texte, nom = "") => `<button class="lat ${cls}" data-g="${action}" data-nom="${nom}" title="${texte}" aria-label="${texte}" ${pret ? "" : "disabled"}></button>`;
@@ -1237,7 +1239,7 @@ function gaucheTel(t) {
   // iPhone à bouton home (SE, 8 et avant) : écran 16/9, écouteur en haut, bouton home cliquable en bas
   const home = aBoutonHome(mod);
   const face = home ? `<i class="ecouteur"></i><button class="home-tel" data-home-tel title="Accueil (double clic : apps ouvertes)" aria-label="Accueil" ${pret ? "" : "disabled"}></button>` : "";
-  return `<div class="cadre ${home ? "a-home" : ""}" style="--coin:${coin.toFixed(4)}" data-cle="${esc(cle)}" data-url="${esc(url || "")}">${face}${lat("vol-plus", "bouton", "Volume +", "volumeUp")}${lat("vol-moins", "bouton", "Volume −", "volumeDown")}${lat("lateral", "verrouiller", "Bouton latéral : verrouiller")}<div class="vitre">${ecran}${htmlCamera(t)}${pret && url && etat.cliches[cle] ? `<img class="cliche" src="${etat.cliches[cle]}" alt="" draggable="false">` : ""}<div class="voile" ${pret && url ? "" : "hidden"}><span class="rond-attente"></span><span class="texte">Connexion à l'écran…</span></div><div class="panne" hidden>${ic("alerte")}<b></b><p></p><button class="btn" data-reessayer>Réessayer</button></div><div class="eteint-direct" hidden>${ic("cadenas")}<b>Écran éteint</b><p>L'iPhone est en veille. Allume-le pour voir son écran.</p><button class="btn" data-g="deverrouiller">${ic("ouvert")}Déverrouiller</button></div></div></div>
+  return `<div class="cadre ${home ? "a-home" : ""}" style="--coin:${coin.toFixed(4)}" data-forme="${formeCadre(mod)}" data-cle="${esc(cle)}" data-url="${esc(url || "")}">${face}${lat("vol-plus", "bouton", "Volume +", "volumeUp")}${lat("vol-moins", "bouton", "Volume −", "volumeDown")}${lat("lateral", "verrouiller", "Bouton latéral : verrouiller")}<div class="vitre">${ecran}${htmlCamera(t)}${pret && url && etat.cliches[cle] ? `<img class="cliche" src="${etat.cliches[cle]}" alt="" draggable="false">` : ""}<div class="voile" ${pret && url ? "" : "hidden"}><span class="rond-attente"></span><span class="texte">Connexion à l'écran…</span></div><div class="panne" hidden>${ic("alerte")}<b></b><p></p><button class="btn" data-reessayer>Réessayer</button></div><div class="eteint-direct" hidden>${ic("cadenas")}<b>Écran éteint</b><p>L'iPhone est en veille. Allume-le pour voir son écran.</p><button class="btn" data-g="deverrouiller">${ic("ouvert")}Déverrouiller</button></div></div></div>
     <div class="boutons-tel">${b("bouton", "apps", "Apps (sélecteur)", "apps")}${b("bouton", "maison", "Accueil", "accueil")}${etat.sombre[cle] === false ? b("verrouiller", "cadenas", "Verrouiller") : b("deverrouiller", "ouvert", "Déverrouiller")}</div>`;
 }
 // La caméra avant à dessiner sur l'écran, selon le modèle (le direct la pose sur l'image) : Dynamic Island, encoche
@@ -2757,7 +2759,7 @@ function rendre() {
   if (etat.vue === "tel") {
     const t = trouverTel(etat.machine, etat.tel);
     const cadre = page.querySelector(".cadre");
-    if (t && cadre && cadre.dataset.cle === t.machine + "/" + t.nom && cadre.dataset.url === (etat.directs[t.machine + "/" + t.nom] ? etat.directs[t.machine + "/" + t.nom] + paramCamera(t) : "")) {
+    if (t && cadre && cadre.dataset.cle === t.machine + "/" + t.nom && cadre.dataset.forme === formeCadre(t.mesures?.modele) && cadre.dataset.url === (etat.directs[t.machine + "/" + t.nom] ? etat.directs[t.machine + "/" + t.nom] + paramCamera(t) : "")) {
       page.querySelector(".boutons-tel").outerHTML = gaucheTel(t).match(/<div class="boutons-tel">[\s\S]*?<\/div>/)[0];
       const tete = document.getElementById("tete-tel");
       // en place (morph) : la bulle de signature survolée ne se refait pas, donc ne clignote pas, à chaque seconde

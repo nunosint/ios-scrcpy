@@ -105,7 +105,7 @@ pub fn signe_bfu(erreur: &str) -> bool {
 
 /// L'iPhone du même UDID tel qu'usbmuxd le voit maintenant (son numéro change à chaque branchement).
 pub async fn retrouver(udid: &str) -> Option<scx_device::Iphone> {
-    scx_device::lister().await.ok()?.into_iter().find(|i| i.udid == udid)
+    scx_device::trouver(udid).await.ok()?
 }
 
 async fn statut(iphone: &scx_device::Iphone) -> Result<bool> {
@@ -121,8 +121,7 @@ async fn a_un_code(iphone: &scx_device::Iphone) -> bool {
 /// Verrouillé par son code en ce moment ? None : pas de réponse.
 pub async fn verrouille(provider: &dyn idevice::provider::IdeviceProvider) -> Option<bool> {
     let r = async {
-        let mut ld = LockdownClient::connect(provider).await?;
-        ld.start_session(&provider.get_pairing_file().await?).await?;
+        let mut ld = LockdownClient::connect_session(provider).await?;
         ld.get_value(Some("PasswordProtected"), None).await
     };
     tokio::time::timeout(Duration::from_secs(3), r).await.ok()?.ok()?.as_boolean()

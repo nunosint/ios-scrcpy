@@ -52,6 +52,11 @@ impl IdeviceService for LockdownClient {
     async fn connect(
         provider: &dyn crate::provider::IdeviceProvider,
     ) -> Result<Self, IdeviceError> {
+        #[cfg(all(feature = "rsd", feature = "tunnel_tcp_stack"))]
+        if let Some(tunnel) = provider.own_tunnel(false) {
+            let (mut adapter, mut handshake) = tunnel.await?;
+            return <Self as crate::RsdService>::connect_rsd(&mut adapter, &mut handshake).await;
+        }
         let idevice = provider.connect(Self::LOCKDOWND_PORT).await?;
         Ok(Self::new(idevice))
     }
@@ -62,6 +67,19 @@ impl IdeviceService for LockdownClient {
 }
 
 impl LockdownClient {
+    /// Connects and opens a session. Through a tunnel, lockdown already trusts us: no session needed.
+    pub async fn connect_session(
+        provider: &dyn crate::provider::IdeviceProvider,
+    ) -> Result<Self, IdeviceError> {
+        let mut client = <Self as IdeviceService>::connect(provider).await?;
+        #[cfg(all(feature = "rsd", feature = "tunnel_tcp_stack"))]
+        if provider.own_tunnel(false).is_some() {
+            return Ok(client);
+        }
+        client.start_session(&provider.get_pairing_file().await?).await?;
+        Ok(client)
+    }
+
     /// The default TCP port for the lockdown service
     pub const LOCKDOWND_PORT: u16 = 62078;
 

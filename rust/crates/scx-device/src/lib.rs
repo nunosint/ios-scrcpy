@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use idevice::{IdeviceError, IdeviceService, RsdService};
-use idevice::provider::{IdeviceProvider, RsdProvider};
+use idevice::provider::IdeviceProvider;
 use idevice::services::amfi::AmfiClient;
 use idevice::services::core_device::AppServiceClient;
 use idevice::services::core_device_proxy::CoreDeviceProxy;
@@ -18,11 +18,11 @@ use idevice::services::dvt::xctest::{TestConfig, WdaBridgedRunHandle, XCUITestSe
 use idevice::services::installation_proxy::InstallationProxyClient;
 use idevice::services::lockdown::LockdownClient;
 use idevice::services::mobile_image_mounter::ImageMounter;
-use idevice::services::rsd::RsdHandshake;
 use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdConnection};
 use serde::Serialize;
 
 pub mod mandataire;
+pub mod sans_fil;
 pub mod vpn;
 pub mod systeme;
 
@@ -60,6 +60,18 @@ pub async fn lister() -> Result<Vec<Iphone>> {
     liste.sort_by(|a, b| a.udid.cmp(&b.udid));
     liste.dedup_by(|a, b| a.udid == b.udid);
     Ok(liste)
+}
+
+/// Un iPhone par le câble ou, à défaut, par le Wi-Fi s'il a une clé. SCX_SANS_CABLE (essais) : jamais par le câble.
+pub async fn trouver(udid: &str) -> Result<Option<Iphone>> {
+    let cable = if std::env::var_os("SCX_SANS_CABLE").is_some() { Ok(Vec::new()) } else { lister().await };
+    if let Ok(Some(i)) = cable.as_ref().map(|l| l.iter().find(|i| i.udid == udid)) {
+        return Ok(Some(i.clone()));
+    }
+    match sans_fil::trouver(udid).await {
+        Some(i) => Ok(Some(i)),
+        None => cable.map(|_| None),
+    }
 }
 
 pub mod details;
@@ -149,8 +161,7 @@ impl Iphone {
 
     /// Nom, modèle, version d'iOS : demande une session lockdown, donc un iPhone qui nous fait confiance.
     pub async fn infos(&self) -> Result<Infos> {
-        let mut lockdown = LockdownClient::connect(&*self.provider).await?;
-        lockdown.start_session(&self.provider.get_pairing_file().await?).await?;
+        let mut lockdown = LockdownClient::connect_session(&*self.provider).await?;
         let mut lire = async |cle: &str| lockdown.get_value(Some(cle), None).await.map(texte).unwrap_or_default();
         let (nom, modele, ios) = (lire("DeviceName").await, lire("ProductType").await, lire("ProductVersion").await);
         let (boitier, avant, numero, region, serie) =
@@ -228,8 +239,7 @@ impl Iphone {
         }
         let lire = |nom: &str| std::fs::read(dossier.join(nom)).with_context(|| format!("{} illisible", dossier.join(nom).display()));
         let (image, confiance, manifeste) = (lire("Image.dmg")?, lire("Image.trustcache")?, lire("BuildManifest.plist")?);
-        let mut lockdown = LockdownClient::connect(&*self.provider).await?;
-        lockdown.start_session(&self.provider.get_pairing_file().await?).await?;
+        let mut lockdown = LockdownClient::connect_session(&*self.provider).await?;
         let puce = lockdown
             .get_value(Some("UniqueChipID"), None)
             .await?
@@ -242,11 +252,7 @@ impl Iphone {
 
     /// Les processus de l'iPhone tels que les instruments les donnent (toutes les clés), par le tunnel CoreDevice.
     pub async fn processus_bruts(&self) -> Result<Vec<plist::Dictionary>> {
-        let proxy = CoreDeviceProxy::connect(&*self.provider).await.context("tunnel")?;
-        let port = proxy.tunnel_info().server_rsd_port;
-        let mut tunnel = proxy.create_software_tunnel()?.to_async_handle();
-        let flux = tunnel.connect_to_service_port(port).await.context("port RSD")?;
-        let mut rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
+        let (mut tunnel, mut rsd) = CoreDeviceProxy::open_tunnel(&*self.provider).await.context("tunnel")?;
         for _ in 0..4 {
             let essai = async {
                 let mut dvt = RemoteServerClient::connect_rsd(&mut tunnel, &mut rsd).await?;
@@ -272,11 +278,7 @@ impl Iphone {
         // à part, sur un fil d'attente : le client RSD ne passe pas dans une tâche partagée entre fils
         let ici = tokio::runtime::Handle::current();
         let travail = tokio::task::spawn_blocking(move || ici.block_on(async move {
-            let proxy = CoreDeviceProxy::connect(&*provider).await.context("tunnel")?;
-            let port = proxy.tunnel_info().server_rsd_port;
-            let mut tunnel = proxy.create_software_tunnel()?.to_async_handle();
-            let flux = tunnel.connect_to_service_port(port).await.context("port RSD")?;
-            let mut rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
+            let (mut tunnel, mut rsd) = CoreDeviceProxy::open_tunnel(&*provider).await.context("tunnel")?;
             let mut apps = AppServiceClient::connect_rsd(&mut tunnel, &mut rsd).await.context("service des apps")?;
             let options = fond.then(|| plist::Dictionary::from_iter([("__ActivateSuspended".to_owned(), plist::Value::Boolean(true))]));
             apps.launch_application(bundle, &[], relancer, false, environnement, options, None).await.map_err(|e| refus_ouverture(&e.to_string()))?;
@@ -391,11 +393,7 @@ impl Iphone {
     /// Tunnel CoreDevice (iOS 17+) monté en espace utilisateur, puis poignée de main RSD.
     /// Renvoie le nombre de services annoncés par l'iPhone.
     pub async fn tunnel(&self) -> Result<usize> {
-        let proxy = CoreDeviceProxy::connect(&*self.provider).await?;
-        let port = proxy.tunnel_info().server_rsd_port;
-        let mut poignee = proxy.create_software_tunnel()?.to_async_handle();
-        let flux = poignee.connect_to_service_port(port).await?;
-        Ok(RsdHandshake::new(flux).await?.services.len())
+        Ok(CoreDeviceProxy::open_tunnel(&*self.provider).await?.1.services.len())
     }
 
     /// Une requête HTTP brute vers un port de l'iPhone (WDA écoute sur 8100), sans redirection de port.
@@ -427,11 +425,7 @@ impl Iphone {
         // avec ce seul canal pour le signal (sinon le lecteur de la connexion meurt en recevant un message pour
         // le canal de la liste déjà jeté, et l'ordre se perd). sendSignal:toPid: (SIGKILL) attend la réponse de
         // l'iPhone, contrairement à killPid:.
-        let proxy = CoreDeviceProxy::connect(&*self.provider).await.context("tunnel")?;
-        let port = proxy.tunnel_info().server_rsd_port;
-        let mut tunnel = proxy.create_software_tunnel()?.to_async_handle();
-        let flux = tunnel.connect_to_service_port(port).await.context("port RSD")?;
-        let mut rsd = RsdHandshake::new(flux).await.context("poignée RSD")?;
+        let (mut tunnel, mut rsd) = CoreDeviceProxy::open_tunnel(&*self.provider).await.context("tunnel")?;
         // L'iPhone ignore parfois une demande aux instruments (surtout après la mort du testeur XCTest) et la
         // suivante passe aussitôt : 3 s par essai, 4 essais.
         let mut liste = None;

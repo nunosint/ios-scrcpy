@@ -563,6 +563,33 @@ fn echec_note_dans_le_journal_de_la_ferme() {
     assert_eq!(fichier.lines().count(), 2, "une ligne JSON par événement dans ferme.log");
 }
 
+#[tokio::test]
+async fn sans_cable_joignable_puis_demande_puis_rendu() {
+    let banc = Banc::nouveau("sans-cable");
+    let chef = banc.chef(json!({"telephones": [{"udid": "A", "nom": "01"}]}));
+    let t = tel(&chef, 0);
+    *chef.branches.lock().unwrap() = Some(HashSet::new());
+    *t.wifi.lock().unwrap() = Some("192.168.1.9".parse().unwrap());
+    t.ouvrir();
+    tokio::spawn(t.clone().boucle(chef.clone()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = t.resume(&chef);
+    // il attend qu'on le demande : pas de session dans une poche
+    assert_eq!((r["etat"].as_str(), r["wifi"].as_bool(), r["par_wifi"].as_bool()), (Some("débranché"), Some(true), Some(false)), "{r}");
+    assert!(r["message"].as_str().unwrap().contains("Wi-Fi"));
+    t.passer_par_le_wifi();
+    assert!(t.par_wifi.load(Ordering::Relaxed));
+    // rendu : il redevient joignable, sans être « fermé »
+    t.fermer();
+    assert!(t.voulu() && !t.par_wifi.load(Ordering::Relaxed));
+    // le câble revient : il passe devant
+    t.passer_par_le_wifi();
+    t.sur_cable();
+    assert!(!t.en_wifi_seul() && !t.par_wifi.load(Ordering::Relaxed));
+    t.passer_par_le_wifi();
+    assert!(!t.par_wifi.load(Ordering::Relaxed), "pas joignable : rien à demander");
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // États sans session : débranché, attente d'Apple, en panne
 

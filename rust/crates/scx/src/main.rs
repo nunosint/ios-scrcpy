@@ -538,7 +538,10 @@ fn main() -> Result<()> {
         eprintln!("[{}] PLANTAGE de scx {} : {p}", chrono::Local::now().format("%F %T"), env!("CARGO_PKG_VERSION"));
         avant(p);
     }));
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(executer())
+    // Windows ne donne que 1 Mo de pile au premier fil : trop peu pour les échanges avec un iPhone
+    let travail = || tokio::runtime::Builder::new_multi_thread().thread_stack_size(8 << 20).enable_all().build()?.block_on(executer());
+    let fil = std::thread::Builder::new().name("main".into()).stack_size(16 << 20).spawn(travail)?;
+    fil.join().unwrap_or_else(|_| std::process::exit(101))
 }
 
 async fn executer() -> Result<()> {

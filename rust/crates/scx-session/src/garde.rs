@@ -86,10 +86,8 @@ pub async fn lancer(udid: &str, bundle: &str, wda: &Wda, delai: Duration) -> Res
 
 /// Le corps de `scx wda-garde` : lance le testeur et le tient jusqu'à sa fin (ou SIGTERM).
 pub async fn garder(udid: &str, bundle: &str) -> Result<()> {
-    let iphone = scx_device::lister()
+    let iphone = scx_device::trouver(udid)
         .await?
-        .into_iter()
-        .find(|i| i.udid == udid)
         .ok_or_else(|| anyhow!("iPhone {udid} pas branché"))?;
     let h = iphone.lancer_wda(bundle, Duration::from_secs(90)).await.with_context(|| format!("WDA ({bundle})"))?;
     eprintln!("WDA prêt ({bundle}), gardé en vie");

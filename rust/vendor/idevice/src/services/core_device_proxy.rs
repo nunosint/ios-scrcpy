@@ -69,6 +69,23 @@ impl CoreDeviceProxy {
         self.tunnel
     }
 
+    /// A software tunnel and its RSD handshake, over the cable or the provider's own tunnel.
+    #[cfg(all(feature = "rsd", feature = "tunnel_tcp_stack"))]
+    pub async fn open_tunnel(
+        provider: &dyn crate::provider::IdeviceProvider,
+    ) -> Result<(crate::tcp::handle::AdapterHandle, crate::services::rsd::RsdHandshake), IdeviceError>
+    {
+        if let Some(tunnel) = provider.own_tunnel(true) {
+            return tunnel.await;
+        }
+        let proxy = <Self as IdeviceService>::connect(provider).await?;
+        let port = proxy.tunnel_info().server_rsd_port;
+        let mut handle = proxy.create_software_tunnel()?.to_async_handle();
+        let stream = handle.connect(port).await?;
+        let handshake = crate::services::rsd::RsdHandshake::new(stream).await?;
+        Ok((handle, handshake))
+    }
+
     /// Creates a software-based TCP tunnel adapter using jktcp.
     #[cfg(feature = "tunnel_tcp_stack")]
     pub fn create_software_tunnel(self) -> Result<crate::tcp::adapter::Adapter, IdeviceError> {

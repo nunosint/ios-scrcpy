@@ -45,7 +45,27 @@ pub trait IdeviceProvider: Unpin + Send + Sync + std::fmt::Debug {
     fn get_pairing_file(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<PairingFile, IdeviceError>> + Send>>;
+
+    /// A CoreDevice tunnel this provider opens by itself (no cable, no lockdown pairing): every
+    /// service then goes through it. `fresh`: a tunnel of its own, for long-lived streams.
+    #[cfg(all(feature = "rsd", feature = "tunnel_tcp_stack"))]
+    fn own_tunnel(&self, _fresh: bool) -> Option<TunnelFuture> {
+        None
+    }
 }
+
+/// What [`IdeviceProvider::own_tunnel`] resolves to.
+#[cfg(all(feature = "rsd", feature = "tunnel_tcp_stack"))]
+pub type TunnelFuture = Pin<
+    Box<
+        dyn Future<
+                Output = Result<
+                    (crate::tcp::handle::AdapterHandle, crate::services::rsd::RsdHandshake),
+                    IdeviceError,
+                >,
+            > + Send,
+    >,
+>;
 
 pub trait RsdProvider: Unpin + Send + Sync + std::fmt::Debug {
     fn connect_to_service_port(
