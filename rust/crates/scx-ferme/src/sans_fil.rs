@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-const PAS: Duration = Duration::from_secs(8);
+const PAS: Duration = Duration::from_secs(3);
 /// Chercher sur tout le réseau un iPhone qui n'est plus à son adresse
 const TOUR_COMPLET: Duration = Duration::from_secs(45);
 /// Muet ce nombre de fois de suite : plus sur le Wi-Fi
@@ -45,8 +45,11 @@ pub(crate) async fn boucle(chef: Arc<Chef>) {
         let (cable, sans): (Vec<_>, Vec<_>) = tels.into_iter().partition(|t| chef.sur_usb(&t.cle));
         creer_cles(&chef, &cable, &mut cles).await;
 
-        let udids: Vec<String> = sans.iter().filter(|t| sans_fil::a_une_cle(&t.udid)).map(|t| t.udid.clone()).collect();
-        let complet = tour.is_none_or(|t| t.elapsed() >= TOUR_COMPLET);
+        let avec_cle: Vec<_> = sans.iter().filter(|t| sans_fil::a_une_cle(&t.udid)).collect();
+        let udids: Vec<String> = avec_cle.iter().map(|t| t.udid.clone()).collect();
+        // tout juste débranché : quelqu'un l'attend, on cherche partout sans attendre le prochain tour
+        let attendu = avec_cle.iter().any(|t| !t.en_wifi_seul() && t.etat.lock().unwrap().absent_depuis.is_some_and(|d| d.elapsed() < TOUR_COMPLET));
+        let complet = attendu || tour.is_none_or(|t| t.elapsed() >= TOUR_COMPLET);
         if complet {
             tour = Some(Instant::now());
         }
