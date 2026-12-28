@@ -77,11 +77,14 @@ pub fn adresse_locale(adresse: &str) -> Result<Ipv4Addr> {
 
 /// Tape le code là où l'iPhone le demande, une seule fois. Rien n'est tapé sans demande à l'écran, ni dans un champ
 /// déjà entamé, ni si la longueur ne va pas : ce serait un essai faux.
-pub async fn taper_code(adresse: Ipv4Addr, code: &str) -> Result<()> {
+pub async fn taper_code(adresse: Ipv4Addr, code: &str) -> Result<&'static str> {
     taper_sur(Arc::new(Reseau(adresse)), code).await
 }
 
-async fn taper_sur(iphone: Arc<dyn IdeviceProvider>, code: &str) -> Result<()> {
+/// iOS valide au dernier chiffre : si le code autorise un tunnel, il démarre là et coupe le réseau local, donc WDA.
+const COUPE: &str = "Code tapé, puis liaison coupée : normal si un tunnel vient de démarrer. À vérifier sur l'iPhone";
+
+async fn taper_sur(iphone: Arc<dyn IdeviceProvider>, code: &str) -> Result<&'static str> {
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_digit()) {
         bail!("la ferme n'a pas le code de cet iPhone");
     }
@@ -102,13 +105,18 @@ async fn taper_sur(iphone: Arc<dyn IdeviceProvider>, code: &str) -> Result<()> {
     for (n, point) in chemin.iter().enumerate() {
         // sans le détail : une erreur citerait la touche
         if wda.geste(&[*point], 60).await.is_err() {
+            if n + 1 == chemin.len() && !wda.pret(Duration::from_secs(4)).await {
+                return Ok(COUPE);
+            }
             bail!("liaison perdue après {n} chiffres : efface-les sur l'iPhone avant de recommencer");
         }
     }
     for _ in 0..4 {
         tokio::time::sleep(Duration::from_millis(900)).await;
-        if demande(&wda).await?.champ.is_none() {
-            return Ok(());
+        match demande(&wda).await {
+            Ok(d) if d.champ.is_none() => return Ok("Code accepté"),
+            Ok(_) => {}
+            Err(_) => return Ok(COUPE),
         }
     }
     bail!("la demande de code est toujours là : est-ce bien le code de cet iPhone ?")
@@ -145,7 +153,7 @@ mod essais {
     }
 
     /// Faux WDA : rend les touches reçues.
-    async fn essai(saisis: usize, code: &str) -> (Result<()>, Vec<i64>) {
+    async fn essai(saisis: usize, code: &str, coupe_apres: usize) -> (Result<&'static str>, Vec<i64>) {
         let (prise, port) = {
             let p = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let n = p.local_addr().unwrap().port();
@@ -156,6 +164,9 @@ mod essais {
         let serveur = tokio::spawn(async move {
             loop {
                 let (mut c, _) = prise.accept().await.unwrap();
+                if r.lock().unwrap().len() >= coupe_apres {
+                    continue;
+                }
                 let mut t = Vec::new();
                 loop {
                     let mut b = [0; 4096];
@@ -172,6 +183,9 @@ mod essais {
                     } else if tete.contains("/actions") {
                         let v: Value = serde_json::from_str(corps).unwrap();
                         r.lock().unwrap().push(v["actions"][0]["actions"][0]["x"].as_f64().unwrap() as i64 / 10);
+                        if r.lock().unwrap().len() >= coupe_apres {
+                            break; // reçu, mais la réponse n'arrive jamais
+                        }
                         serde_json::json!({})
                     } else {
                         serde_json::json!({"sessionId": "s", "value": {"width": 375, "height": 667}})
@@ -205,12 +219,15 @@ mod essais {
 
     #[tokio::test]
     async fn frappe() {
-        let (r, t) = essai(0, "120394").await;
-        assert!(r.is_ok(), "{r:?}");
+        let (r, t) = essai(0, "120394", 99).await;
+        assert_eq!(r.unwrap(), "Code accepté");
         assert_eq!(t, [1, 2, 0, 3, 9, 4]);
         for (saisis, code) in [(2, "120394"), (0, "1234"), (0, ""), (0, "12a394")] {
-            let (r, t) = essai(saisis, code).await;
+            let (r, t) = essai(saisis, code, 99).await;
             assert!(r.is_err() && t.is_empty(), "{saisis} {code}");
         }
+        // le tunnel démarre au dernier chiffre ; plus tôt, c'est une vraie perte
+        assert_eq!(essai(0, "120394", 6).await.0.unwrap(), COUPE);
+        assert!(essai(0, "120394", 3).await.0.unwrap_err().to_string().contains("après 2 chiffres"));
     }
 }

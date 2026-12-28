@@ -690,7 +690,7 @@ impl Chef {
             .unwrap_or_else(|| std::env::var("IPHONE_CODE").unwrap_or_default())
     }
 
-    async fn code_distance(&self, t: &Telephone, adresse: &str) -> Result<()> {
+    async fn code_distance(&self, t: &Telephone, adresse: &str) -> Result<&'static str> {
         let adresse = scx_session::distance::adresse_locale(adresse)?;
         // un à la fois, et jamais deux essais coup sur coup
         let mut dernier = self.code_distance.try_lock().map_err(|_| anyhow!("un code est déjà en train d'être tapé"))?;
@@ -700,7 +700,7 @@ impl Chef {
         let code = self.code(t.config.get("fichier_code").and_then(|f| f.as_str()));
         let r = scx_session::distance::taper_code(adresse, &code).await;
         *dernier = Some(Instant::now());
-        self.noter(&t.nom(), &r.as_ref().map_or_else(|e| format!("code à distance : {e:#}"), |()| "code tapé à distance".to_owned()), "");
+        self.noter(&t.nom(), &r.as_ref().map_or_else(|e| format!("code à distance : {e:#}"), |m| format!("code à distance : {m}")), "");
         r
     }
 
@@ -1840,7 +1840,7 @@ impl Chef {
                     return http::repondre(flux, 404, &json!({"erreur": format!("téléphone inconnu : {tel}")})).await;
                 };
                 match self.code_distance(&t, lire("adresse")).await {
-                    Ok(()) => http::repondre(flux, 200, &json!({"ok": true})).await,
+                    Ok(m) => http::repondre(flux, 200, &json!({"ok": true, "message": m})).await,
                     Err(e) => http::repondre(flux, 400, &json!({"erreur": format!("{e:#}")})).await,
                 }
             }
