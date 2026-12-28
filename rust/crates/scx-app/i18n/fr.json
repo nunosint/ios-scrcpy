@@ -1730,6 +1730,8 @@
  "trois é\\n",
  "trop d'essais : attends un peu avant de réessayer",
  "tunnel SSH vers {0} pas ouvert",
+ "proxy pas encore posé sur l'iPhone : rebranche-le pour qu'il le reçoive",
+ "état du proxy illisible sans câble : rebranche l'iPhone pour le vérifier",
  "tunnel arrêté : l'iPhone n'est pas en Wi-Fi, ou son VPN a été coupé dans Réglages",
  "tunnel go-ios arrêté (port {0})",
  "tunnel go-ios arrêté au démarrage",

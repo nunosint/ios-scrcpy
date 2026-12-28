@@ -1718,6 +1718,8 @@
  "Retirer le proxy ?": "Remove the proxy?",
  "L'iPhone sortira directement par la connexion du Wi-Fi.": "The iPhone will use the Wi-Fi connection directly.",
  "Écris l'adresse comme ceci : hôte:port": "Write the address like this: host:port",
+ "proxy pas encore posé sur l'iPhone : rebranche-le pour qu'il le reçoive": "proxy not set on the iPhone yet: plug it back in so it gets it",
+ "état du proxy illisible sans câble : rebranche l'iPhone pour le vérifier": "proxy status can't be read without the cable: plug the iPhone back in to check it",
  "tunnel arrêté : l'iPhone n'est pas en Wi-Fi, ou son VPN a été coupé dans Réglages": "tunnel stopped: the iPhone is not on Wi-Fi, or its VPN was turned off in Settings",
  "proxy : identifiant ou mot de passe refusé": "proxy: username or password rejected",
  "l'iPhone n'a pas de réseau": "the iPhone has no network",

@@ -321,6 +321,15 @@ impl Chef {
     }
 }
 
+/// Ce que la ferme peut dire du proxy d'un iPhone joint par le Wi-Fi seul.
+fn sans_cable(pose: bool) -> &'static str {
+    if pose {
+        "état du proxy illisible sans câble : rebranche l'iPhone pour le vérifier"
+    } else {
+        "proxy pas encore posé sur l'iPhone : rebranche-le pour qu'il le reçoive"
+    }
+}
+
 /// Relit chaque minute les tunnels en place.
 pub(crate) async fn boucle(chef: Arc<Chef>) {
     let mut poses: Option<tokio::task::JoinHandle<()>> = None;
@@ -328,6 +337,13 @@ pub(crate) async fn boucle(chef: Arc<Chef>) {
         let tels: Vec<_> = chef.telephones.lock().unwrap().clone();
         let mut a_poser: Vec<Arc<Telephone>> = Vec::new();
         for t in tels.iter().filter(|t| t.a_un_tunnel() && chef.branche(&t.cle) == Some(true) && t.vpn.lock().unwrap().en_cours.is_none()) {
+            // sans câble, iOS ferme le port de l'extension : son silence ne dit pas que le tunnel est arrêté, et le relancer
+            // à chaque tour ne le ferait pas parler
+            if t.en_wifi_seul() {
+                let mut s = t.vpn.lock().unwrap();
+                s.erreur = sans_cable(s.conf["pose"] == true).into();
+                continue;
+            }
             // proxy changé pendant que l'iPhone était débranché : il le reçoit maintenant
             let conf = t.vpn.lock().unwrap().conf.clone();
             if conf["pose"] != true {
