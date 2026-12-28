@@ -3,7 +3,7 @@ name = "scx-tunnel"
 description = "Tunnel de l'iPhone : tout le trafic sort par un proxy HTTP, sinon rien ne sort"
 # Sa propre version : la monter seulement quand le tunnel change (avec VERSION dans scx-device/src/vpn.rs), l'app
 # propose alors la mise à jour de chaque iPhone.
-version = "1.0.1"
+version = "1.0.2"
 edition.workspace = true
 license.workspace = true
 

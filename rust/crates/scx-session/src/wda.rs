@@ -216,6 +216,11 @@ impl Wda {
             .map(|_| ())
     }
 
+    /// Texte tapé d'un bloc au clavier, là où est le curseur.
+    pub async fn clavier(&self, texte: &str) -> Result<()> {
+        self.session("POST", "/wda/keys", Some(&json!({"value": [texte], "frequency": 60}))).await.map(|_| ())
+    }
+
     /// Le texte de l'alerte ouverte (app ou système), None s'il n'y en a pas.
     pub async fn texte_alerte(&self) -> Option<String> {
         tokio::time::timeout(Duration::from_secs(4), self.session("GET", "/alert/text", None)).await.ok()?.ok()?["value"].as_str().map(str::to_owned)

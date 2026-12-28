@@ -21,7 +21,7 @@ pub const APP_TUNNEL: &str = "com.nunosint.iphonecontrol.tunnel";
 pub const PORT: u16 = 18427;
 
 /// Version de l'app livrée (crates/scx-tunnel/Cargo.toml) : un iPhone qui en a une autre se met à jour à la demande.
-pub const VERSION: &str = "1.0.1";
+pub const VERSION: &str = "1.0.2";
 
 /// Un proxy tel que saisi : vérifié avant d'aller sur l'iPhone.
 pub fn proxy_valide(p: &Value) -> Result<(), &'static str> {

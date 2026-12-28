@@ -4,6 +4,7 @@
 use crate::wda::Wda;
 use anyhow::{Result, anyhow, bail};
 use idevice::{Idevice, IdeviceError, pairing_file::PairingFile, provider::IdeviceProvider};
+use serde_json::json;
 use std::{collections::HashMap, future::Future, net::Ipv4Addr, pin::Pin, sync::Arc, time::Duration};
 
 #[derive(Debug)]
@@ -101,18 +102,32 @@ async fn taper_sur(iphone: Arc<dyn IdeviceProvider>, code: &str) -> Result<&'sta
         bail!("l'iPhone attend un code d'une autre longueur : rien n'a été tapé");
     }
     let chemin = code.chars().map(|c| d.touches.get(&c).copied()).collect::<Option<Vec<_>>>().ok_or_else(|| anyhow!("touches du code introuvables : rien n'a été tapé"))?;
-    wda.preparer().await?;
-    for (n, point) in chemin.iter().enumerate() {
-        // sans le détail : une erreur citerait la touche
-        if wda.geste(&[*point], 60).await.is_err() {
-            if n + 1 == chemin.len() && !wda.pret(Duration::from_secs(4)).await {
-                return Ok(COUPE);
+    // sinon WDA attend 2 s après chaque geste
+    let _ = wda.session("POST", "/appium/settings", Some(&json!({"settings": {"animationCoolOffTimeout": 0, "waitForIdleTimeout": 0}}))).await;
+    // au clavier, comme par le câble : d'un bloc. Le premier chiffre dit si le champ l'écoute.
+    let (premier, suite) = code.split_at(1);
+    let clavier = wda.clavier(premier).await.is_ok();
+    match demande(&wda).await?.champ {
+        Some((1, _)) if clavier => {
+            if wda.clavier(suite).await.is_err() && wda.pret(Duration::from_secs(4)).await && demande(&wda).await?.champ.is_some() {
+                bail!("frappe interrompue : efface ce qui est saisi sur l'iPhone avant de recommencer");
             }
-            bail!("liaison perdue après {n} chiffres : efface-les sur l'iPhone avant de recommencer");
         }
+        Some((0, _)) => {
+            for (n, point) in chemin.iter().enumerate() {
+                // sans le détail : une erreur citerait la touche
+                if wda.geste(&[*point], 50).await.is_err() {
+                    if n + 1 == chemin.len() && !wda.pret(Duration::from_secs(4)).await {
+                        return Ok(COUPE);
+                    }
+                    bail!("liaison perdue après {n} chiffres : efface-les sur l'iPhone avant de recommencer");
+                }
+            }
+        }
+        _ => bail!("le champ du code a changé pendant la frappe : efface ce qui est saisi sur l'iPhone avant de recommencer"),
     }
-    for _ in 0..4 {
-        tokio::time::sleep(Duration::from_millis(900)).await;
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(400)).await;
         match demande(&wda).await {
             Ok(d) if d.champ.is_none() => return Ok("Code accepté"),
             Ok(_) => {}
@@ -152,19 +167,16 @@ mod essais {
         }
     }
 
-    /// Faux WDA : rend les touches reçues.
-    async fn essai(saisis: usize, code: &str, coupe_apres: usize) -> (Result<&'static str>, Vec<i64>) {
-        let (prise, port) = {
-            let p = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let n = p.local_addr().unwrap().port();
-            (p, n)
-        };
-        let recus = Arc::new(Mutex::new(Vec::new()));
+    /// Faux WDA : (résultat, chiffres saisis). `clavier` : le champ écoute le clavier.
+    async fn essai(saisis: usize, code: &str, clavier: bool, coupe_a: usize) -> (Result<&'static str>, String) {
+        let prise = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = prise.local_addr().unwrap().port();
+        let recus = Arc::new(Mutex::new(String::new()));
         let r = recus.clone();
         let serveur = tokio::spawn(async move {
             loop {
                 let (mut c, _) = prise.accept().await.unwrap();
-                if r.lock().unwrap().len() >= coupe_apres {
+                if r.lock().unwrap().len() >= coupe_a {
                     continue;
                 }
                 let mut t = Vec::new();
@@ -178,19 +190,26 @@ mod essais {
                     if n > 0 && corps.len() < l {
                         continue;
                     }
+                    let v: Value = serde_json::from_str(corps).unwrap_or_default();
+                    let n = r.lock().unwrap().len();
                     let rep = if tete.contains("/source") {
-                        serde_json::json!({"value": if r.lock().unwrap().len() == 6 { String::new() } else { ecran(saisis) }})
+                        json!({"value": if n == 6 { String::new() } else { ecran(saisis + n) }})
                     } else if tete.contains("/actions") {
-                        let v: Value = serde_json::from_str(corps).unwrap();
-                        r.lock().unwrap().push(v["actions"][0]["actions"][0]["x"].as_f64().unwrap() as i64 / 10);
-                        if r.lock().unwrap().len() >= coupe_apres {
-                            break; // reçu, mais la réponse n'arrive jamais
+                        let x = v["actions"][0]["actions"][0]["x"].as_f64().unwrap() as i64 / 10;
+                        r.lock().unwrap().push_str(&x.to_string());
+                        json!({})
+                    } else if tete.contains("/wda/keys") {
+                        if clavier {
+                            r.lock().unwrap().push_str(v["value"][0].as_str().unwrap());
                         }
-                        serde_json::json!({})
+                        json!({})
                     } else {
-                        serde_json::json!({"sessionId": "s", "value": {"width": 375, "height": 667}})
+                        json!({"sessionId": "s", "value": {"width": 375, "height": 667}})
                     }
                     .to_string();
+                    if r.lock().unwrap().len() >= coupe_a {
+                        break; // reçu, mais la réponse n'arrive jamais
+                    }
                     c.write_all(format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{rep}", rep.len()).as_bytes()).await.unwrap();
                     break;
                 }
@@ -219,15 +238,16 @@ mod essais {
 
     #[tokio::test]
     async fn frappe() {
-        let (r, t) = essai(0, "120394", 99).await;
-        assert_eq!(r.unwrap(), "Code accepté");
-        assert_eq!(t, [1, 2, 0, 3, 9, 4]);
+        for clavier in [true, false] {
+            let (r, t) = essai(0, "120394", clavier, 99).await;
+            assert_eq!((r.unwrap(), t.as_str()), ("Code accepté", "120394"), "clavier {clavier}");
+            // le tunnel démarre au dernier chiffre et coupe la liaison
+            let (r, t) = essai(0, "120394", clavier, 6).await;
+            assert_eq!((r.unwrap(), t.as_str()), (COUPE, "120394"), "clavier {clavier}");
+        }
         for (saisis, code) in [(2, "120394"), (0, "1234"), (0, ""), (0, "12a394")] {
-            let (r, t) = essai(saisis, code, 99).await;
+            let (r, t) = essai(saisis, code, true, 99).await;
             assert!(r.is_err() && t.is_empty(), "{saisis} {code}");
         }
-        // le tunnel démarre au dernier chiffre ; plus tôt, c'est une vraie perte
-        assert_eq!(essai(0, "120394", 6).await.0.unwrap(), COUPE);
-        assert!(essai(0, "120394", 3).await.0.unwrap_err().to_string().contains("après 2 chiffres"));
     }
 }

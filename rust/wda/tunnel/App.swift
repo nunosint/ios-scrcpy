@@ -25,9 +25,10 @@ private enum Reglage {
         let p = NETunnelProviderProtocol()
         p.providerBundleIdentifier = extensionTunnel
         p.serverAddress = "Proxy"
-        // rien ne sort sans le tunnel, réseau local compris
+        // rien ne sort vers internet sans le tunnel. Le réseau local reste direct : sans lui, l'iPhone débranché ne
+        // répond plus au Mac ni à la ferme. Les noms n'y passent pas : le DNS est celui du tunnel.
         p.includeAllNetworks = true
-        p.excludeLocalNetworks = false
+        p.excludeLocalNetworks = true
         p.disconnectOnSleep = false
         if #available(iOS 16.4, *) {
             p.excludeAPNs = false            // les notifications passent aussi par le proxy
